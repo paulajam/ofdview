@@ -13,8 +13,8 @@
 ## Global Constraints
 
 - 语言/编译：C++20，`/std:c++20 /permissive- /W4 /WX`，MSVC 工具集 v145（v143 亦可）。
-- 依赖白名单：C++ 标准库 + Windows SDK（Win32、`d2d1_1.h`、`dwrite_3.h`、`wincodec.h`）+ **zlib**（deflate/CRC32）+ **pugixml**（XML）。其他第三方一律禁止，且不 vendor 源码。
-- 依赖获取：vcpkg manifest（`vcpkg.json` + `builtin-baseline` 锁版本）+ 三元组 `x64-windows-static-md`（静态库 + `/MD` 动态 CRT，宿主不必用 `/MT`）；`VCPKG_ROOT` 指向本机 vcpkg（`F:\vcpkg`）。对外交付物仍是单个 `ofdview.lib` + 头文件。
+- 依赖白名单：C++ 标准库 + Windows SDK（Win32、`d2d1_1.h`、`dwrite_3.h`、`wincodec.h`）+ **zlib v1.3.1** + **pugixml v1.14**。其他第三方一律禁止。
+- 依赖获取：git submodule（`third_party/zlib`、`third_party/pugixml`，已固定在上述 tag）。**不用 vcpkg，也不用 `add_subdirectory`**：两个库都以我们自己的 STATIC 目标编译（`ofd_zlib`、`ofd_pugixml`），避免它们的 CMake 选项、安装规则和共享库目标泄漏到我们的构建，并确保 CRT 跟随本工程（`/MD`）。
 - 平台：Windows 10 1809+ / Windows 11，x64。`src/ofd` 下任何文件**不得** include Windows 头文件。
 - 单位：解析层用毫米（OFD 规范单位），排版层乘 `96.0f/25.4f` 转 DIP；渲染层只认 DIP。
 - 文本编码：内部 UTF-8（`std::string`），Win32 边界 UTF-16（`std::wstring`/`wchar_t*`）。
@@ -24,12 +24,11 @@
 - 提交粒度：每个 Task 一次提交，信息格式 `feat:` / `test:` / `build:` / `fix:`。
 - 构建命令（全文统一）：
   ```bash
-  export VCPKG_ROOT=F:/vcpkg
   cmake --preset vs2026-x64
   cmake --build build --config Debug --parallel
   ctest --test-dir build -C Debug --output-on-failure
   ```
-  首次配置由 vcpkg 构建 zlib + pugixml（仅首次需要网络）。
+  首次检出后需 `git submodule update --init --recursive`（依赖已在工作区时不需）。
   单测筛选：`./build/Debug/ofdview_tests.exe --filter <子串>`。
 
 ## Review Focus
@@ -44,25 +43,54 @@
 
 ---
 
-### Task 1: 项目骨架、依赖接入、构建与测试框架
+### Task 1: 项目骨架、依赖编译、构建与测试框架
 
 **Files:**
-- Create: `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.gitignore`, `tests/test_framework.hpp`, `tests/main.cpp`, `tests/test_smoke.cpp`, `README.md`
+- Create: `CMakeLists.txt`, `CMakePresets.json`, `tests/test_framework.hpp`, `tests/main.cpp`, `tests/test_smoke.cpp`, `README.md`
+- Existing: `.gitmodules` + `third_party/zlib`（v1.3.1）、`third_party/pugixml`（v1.14）已作为 submodule 提交；`.gitignore` 已忽略 `build/`
 
 **Interfaces:**
 - Consumes: 无。
-- Produces: 可用的依赖链（`ZLIB::ZLIB`、`pugixml::pugixml` 已链接进 `ofdview`）；CMake 预设 `vs2026-x64`；`ofd::test::Registry`（`TEST(name)` 宏注册用例，`run_all(filter)` 执行，`CHECK/REQUIRE/CHECK_EQ` 断言），测试可执行文件 `ofdview_tests` 支持 `--filter`；CMake 目标 `ofdview`（STATIC，`CXX_STANDARD 20`，`/W4 /WX`）与 `ofdview_tests`。
+- Produces: 两个静态依赖目标 `ofd_zlib`（链接为 `ofd_zlib`）、`ofd_pugixml`，公共包含目录均为 `SYSTEM`；CMake 预设 `vs2026-x64`；`ofd::test::Registry`（`TEST(name)` 宏注册用例，`run_all(filter)` 执行，`CHECK/REQUIRE/CHECK_EQ` 断言），测试可执行文件 `ofdview_tests` 支持 `--filter`；CMake 目标 `ofdview`（STATIC，`CXX_STANDARD 20`，`/W4 /WX`）与 `ofdview_tests`。
 
-- [ ] **Step 1: 写依赖清单、预设与 CMake 骨架**
+- [ ] **Step 1: 写依赖目标、预设与 CMake 骨架**
 
-`vcpkg.json`：
-```json
-{ "name": "ofdview", "version-string": "0.1.0",
-  "dependencies": ["zlib", "pugixml"],
-  "builtin-baseline": "ea49500a3353603af1190ca9a786a9015d638ea0" }
+`CMakePresets.json`：单预设 `vs2026-x64`（`generator`=`Visual Studio 18 2026`，`architecture`=`x64`，`binaryDir`=`${sourceDir}/build`）。
+`CMakeLists.txt` 的关键内容：
+```cmake
+cmake_minimum_required(VERSION 3.28)
+project(ofdview LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(ofd_zlib STATIC
+  third_party/zlib/adler32.c third_party/zlib/compress.c third_party/zlib/crc32.c
+  third_party/zlib/deflate.c third_party/zlib/gzclose.c third_party/zlib/gzlib.c
+  third_party/zlib/gzread.c third_party/zlib/gzwrite.c third_party/zlib/infback.c
+  third_party/zlib/inffast.c third_party/zlib/inflate.c third_party/zlib/inftrees.c
+  third_party/zlib/trees.c third_party/zlib/uncompr.c third_party/zlib/zutil.c)
+target_include_directories(ofd_zlib SYSTEM PUBLIC third_party/zlib)
+
+add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
+target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
+
+add_library(ofdview STATIC src/ofd/placeholder.cpp)
+target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ofdview PRIVATE ofd_zlib ofd_pugixml)
+if(MSVC)
+  target_compile_options(ofdview PRIVATE /W4 /WX /permissive-)
+  target_compile_options(ofd_zlib PRIVATE /W0)
+  target_compile_options(ofd_pugixml PRIVATE /W0)
+endif()
+
+add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp)
+target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml)
+target_compile_options(ofdview_tests PRIVATE /W4 /WX /permissive-)
+enable_testing()
+add_test(NAME ofdview_tests COMMAND ofdview_tests)
 ```
-`CMakePresets.json`：单预设 `vs2026-x64`（`generator`=`Visual Studio 18 2026`，`architecture`=`x64`，`binaryDir`=`${sourceDir}/build`，`CMAKE_TOOLCHAIN_FILE`=`$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake`，`VCPKG_TARGET_TRIPLET`=`x64-windows-static-md`）。
-`CMakeLists.txt`：`project(ofdview LANGUAGES CXX)`、`find_package(ZLIB REQUIRED)`、`find_package(pugixml CONFIG REQUIRED)`、`add_library(ofdview STATIC src/ofd/placeholder.cpp)`、`target_link_libraries(ofdview PUBLIC ZLIB::ZLIB pugixml::pugixml)`、`/W4 /WX /permissive-` 只加给自己目标、`enable_testing()` + `add_test(NAME ofdview_tests COMMAND ofdview_tests)`。先建 `src/ofd/placeholder.cpp`（内容 `namespace ofd { const char* version() { return "0.1"; } }`）。`.gitignore` 至少忽略 `build/`、`vcpkg_installed/`。
+先建 `src/ofd/placeholder.cpp`（内容 `namespace ofd { const char* version() { return "0.1"; } }`）。
 
 `tests/test_framework.hpp` 提供 `TEST(case_name)`、`CHECK(expr)`、`REQUIRE(expr)`、`CHECK_EQ(a,b)`；`tests/main.cpp` 解析 `--filter` 并 `return ofd::test::run_all(filter)`；`tests/test_smoke.cpp`：
 
@@ -79,10 +107,10 @@ TEST(deps_pugixml_linked) {
 }
 ```
 
-- [ ] **Step 2: 配置（首次会由 vcpkg 构建依赖）**
+- [ ] **Step 2: 配置（无网络依赖）**
 
-Run: `export VCPKG_ROOT=F:/vcpkg && cmake --preset vs2026-x64`
-Expected: vcpkg 安装 `zlib`、`pugixml`（`x64-windows-static-md`）后配置成功，生成 `build/ofdview.sln`。
+Run: `cmake --preset vs2026-x64`
+Expected: 配置成功，生成 `build/ofdview.sln`；日志中出现 `ofd_zlib`、`ofd_pugixml`、`ofdview`、`ofdview_tests` 四个目标。
 
 - [ ] **Step 3: 构建并跑测试**
 
@@ -97,8 +125,8 @@ Expected: 输出 `0 tests, 0 failures`，退出码 0。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add CMakeLists.txt CMakePresets.json vcpkg.json .gitignore tests src README.md
-git commit -m "build: cmake skeleton with vcpkg deps and test harness"
+git add CMakeLists.txt CMakePresets.json tests src README.md
+git commit -m "build: cmake skeleton with submodule deps and test harness"
 ```
 
 ---

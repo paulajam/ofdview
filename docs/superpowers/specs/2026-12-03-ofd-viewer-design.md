@@ -42,7 +42,7 @@
 | 编译器 | MSVC（VS 2026，工具集 v145；v143 亦可） |
 | 目标平台 | Windows 10 1809+ / Windows 11，x64 |
 | 依赖 | C++ 标准库 + Windows SDK 10.0.26100（Win32、d2d1_1、dwrite_3、wic、windowscodecs）+ **zlib**（deflate/CRC32）+ **pugixml**（XML）。无其他第三方。 |
-| 依赖获取 | vcpkg manifest（`vcpkg.json` + `builtin-baseline` 锁版本）+ 三元组 `x64-windows-static-md`（静态库 + `/MD`）；`VCPKG_ROOT` 指向本机 vcpkg |
+| 依赖获取 | git submodule（`third_party/zlib` @ v1.3.1、`third_party/pugixml` @ v1.14），两个库作为本工程自己的 STATIC 目标编译（不用 vcpkg、不用 `add_subdirectory`），CRT 跟随本工程（`/MD`） |
 | 构建 | CMake ≥ 3.25，预设 `vs2026-x64`（生成器 `Visual Studio 18 2026`，x64） |
 | 产物 | 静态库 `ofdview.lib` + 头文件（zlib/pugixml 已编入，宿主无需安装）；动态库后续再加 |
 | 异常 | 内部可用异常；所有导出 C API 在边界 `try/catch` 并转错误码 |
@@ -60,7 +60,7 @@
 **B. 系统渲染能力 + zlib/pugixml + 自研 OFD 解析与排版（选中）**
 - 使用：zlib（DEFLATE 与 CRC32）、pugixml（XML DOM）、Direct2D（矢量/位图/裁剪渲染）、DirectWrite（字形映射与字体回退）、WIC（JPEG/PNG 解码）。
 - 自写：OFD 包结构、命名空间解析适配、OFD 模型、排版到显示列表、视图交互、控件。
-- 取舍：zlib/pugixml 是两个成熟小库，比自写 inflate/XML 更可靠且测试成本更低；代价是引入了两个依赖（由 vcpkg 管理，静态编入交付产物）。DirectWrite/WIC 是 Windows 组件，缺点同样是绑定 Windows，字体行为受系统字体集影响（用嵌入字体子集 + 回退链来兜）。工作量大约 5–7 周单人。
+- 取舍：zlib/pugixml 是两个成熟小库，比自写 inflate/XML 更可靠且测试成本更低；代价是引入了两个依赖（git submodule 固定版本、静态编入交付产物，宿主无需安装）。DirectWrite/WIC 是 Windows 组件，缺点同样是绑定 Windows，字体行为受系统字体集影响（用嵌入字体子集 + 回退链来兜）。工作量大约 5–7 周单人。
 
 **C. 纯无界面库，宿主自己画（只输出显示列表）**
 集成方必须自己实现渲染，落地成本高，"控件"名不副实。**排除**，但保留能力：
