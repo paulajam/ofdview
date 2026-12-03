@@ -122,10 +122,13 @@ std::vector<std::byte> read_installed_font(const wchar_t* file_name);
 // text can be drawn with it: DirectWrite refuses to load the file at all.
 std::vector<std::byte> make_minimal_ttf_without_cmap();
 
-// A 4 x 4 PNG of one opaque red colour, and an 8 x 8 JPEG of the same colour, each written
-// by the WIC encoder at test time. The image tests decode these; a fixture built by the
-// decoder's own tools cannot accidentally agree with a hand-written byte array.
+// The image tests' fixtures, each written by the WIC encoder at test time: a 4 x 4 PNG of
+// one opaque red colour, an 8 x 8 JPEG of the same colour, and an 8 x 8 PNG in four 4 x 4
+// quadrants -- red, green / blue, and grey at half alpha -- whose four colours a pixel test
+// can name by corner. A fixture built by the decoder's own tools cannot accidentally agree
+// with a hand-written byte array.
 std::vector<std::byte> encode_png_red_4x4();
 std::vector<std::byte> encode_jpeg_red_8x8();
+std::vector<std::byte> encode_png_quadrants_8x8();
 
 }  // namespace ofd::test

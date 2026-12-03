@@ -20,6 +20,15 @@ class D2dDevice {
   ID2D1Factory1* factory() const noexcept { return factory_.Get(); }
   ID2D1DeviceContext* context() const noexcept { return context_.Get(); }
 
+  // The two objects the context was built from, still owned here. Task 13 paints a window by
+  // creating a DXGI swap-chain back buffer from dxgi_device() and handing it to a bitmap
+  // target made on context(): both have to come from this device and no other, because
+  // IDXGIFactory2::CreateSwapChainForHwnd refuses a swap chain built from a different DXGI
+  // device, and a target on a different ID2D1Device is a different resource domain, which
+  // would refuse every bitmap the ImageCache holds.
+  ID2D1Device* device() const noexcept { return device_.Get(); }
+  IDXGIDevice* dxgi_device() const noexcept { return dxgi_device_.Get(); }
+
   // Ends the draw session on context(), ignoring the result. Whoever draws into context()
   // owns BeginDraw/EndDraw (see D2dRenderer::draw); this exists so a device-lost failure
   // can be swallowed in a place that has no way to report it, such as window teardown.
@@ -30,6 +39,11 @@ class D2dDevice {
   Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
   Microsoft::WRL::ComPtr<ID2D1Device> device_;
   Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
+  // The Direct3D device's DXGI face, which is what the Direct2D device was created from.
+  // ID2D1Device does not hand it back -- only ID2D1Device2 does, behind a QueryInterface
+  // and with a reference the caller would have to release -- so it is kept here, where the
+  // caller never owns a reference.
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device_;
 };
 
 }  // namespace ofd::render

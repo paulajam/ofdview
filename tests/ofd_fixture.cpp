@@ -578,12 +578,17 @@ void check_wic(HRESULT hr, const char* what) {
   }
 }
 
-// One flat-colour image, written by the WIC encoder for `container` and returned as the
-// encoded file. The image tests decode it again, so the fixture and the decoder never share
-// hand-written bytes that could be wrong in the same way twice.
-std::vector<std::byte> encode_flat_image(REFGUID container, UINT width, UINT height,
-                                         std::uint8_t red, std::uint8_t green,
-                                         std::uint8_t blue) {
+// One image of `width` x `height` pixels, written by the WIC encoder for `container` and
+// returned as the encoded file. `samples` holds four bytes per pixel, in the blue, green,
+// red, alpha order WIC stores them; the alpha byte is left out of a container that has no
+// alpha channel (JPEG). The image tests decode the result again, so the fixture and the
+// decoder never share hand-written bytes that could be wrong in the same way twice.
+std::vector<std::byte> encode_image(REFGUID container, UINT width, UINT height,
+                                    std::span<const std::uint8_t> samples) {
+  if (samples.size() != static_cast<std::size_t>(width) * height * 4u) {
+    throw std::invalid_argument("test image encoder: one BGRA sample per pixel is required");
+  }
+
   initialise_com_once();
   Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
   check_wic(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -625,11 +630,8 @@ std::vector<std::byte> encode_flat_image(REFGUID container, UINT width, UINT hei
   const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
   std::vector<BYTE> pixels(count * channels, 0);
   for (std::size_t index = 0; index < count; ++index) {
-    pixels[index * channels + 0] = blue;
-    pixels[index * channels + 1] = green;
-    pixels[index * channels + 2] = red;
-    if (has_alpha) {
-      pixels[index * channels + 3] = 0xFF;
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+      pixels[index * channels + channel] = samples[index * 4 + channel];
     }
   }
   check_wic(frame->WritePixels(height, static_cast<UINT>(width * channels),
@@ -650,14 +652,54 @@ std::vector<std::byte> encode_flat_image(REFGUID container, UINT width, UINT hei
   return bytes;
 }
 
+// One opaque colour, one BGRA sample per pixel.
+std::vector<std::uint8_t> flat_samples(UINT width, UINT height, std::uint8_t blue,
+                                      std::uint8_t green, std::uint8_t red) {
+  std::vector<std::uint8_t> samples(
+      static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u, 0);
+  for (std::size_t index = 0; index < samples.size(); index += 4) {
+    samples[index + 0] = blue;
+    samples[index + 1] = green;
+    samples[index + 2] = red;
+    samples[index + 3] = 0xFF;
+  }
+  return samples;
+}
+
+// Four 4 x 4 quadrants in an 8 x 8 picture: red top left, green top right, blue bottom
+// left, and grey at half alpha bottom right. A test can then name a corner of the picture
+// and see which corner of the page it reached, and the half transparent quadrant makes the
+// premultiplied alpha conversion visible in a single pixel value.
+std::vector<std::uint8_t> quadrant_samples() {
+  // Indexed as [row][column] of the 2 x 2 quadrants, blue, green, red, alpha per pixel.
+  static constexpr std::uint8_t kQuadrants[2][2][4] = {
+      {{0, 0, 255, 255}, {0, 255, 0, 255}},
+      {{255, 0, 0, 255}, {128, 128, 128, 128}},
+  };
+  std::vector<std::uint8_t> samples(8u * 8u * 4u, 0);
+  for (std::size_t y = 0; y < 8; ++y) {
+    for (std::size_t x = 0; x < 8; ++x) {
+      const std::uint8_t* const quadrant = kQuadrants[y / 4][x / 4];
+      for (std::size_t channel = 0; channel < 4; ++channel) {
+        samples[(y * 8 + x) * 4 + channel] = quadrant[channel];
+      }
+    }
+  }
+  return samples;
+}
+
 }  // namespace
 
 std::vector<std::byte> encode_png_red_4x4() {
-  return encode_flat_image(GUID_ContainerFormatPng, 4, 4, 255, 0, 0);
+  return encode_image(GUID_ContainerFormatPng, 4, 4, flat_samples(4, 4, 0, 0, 255));
 }
 
 std::vector<std::byte> encode_jpeg_red_8x8() {
-  return encode_flat_image(GUID_ContainerFormatJpeg, 8, 8, 255, 0, 0);
+  return encode_image(GUID_ContainerFormatJpeg, 8, 8, flat_samples(8, 8, 0, 0, 255));
+}
+
+std::vector<std::byte> encode_png_quadrants_8x8() {
+  return encode_image(GUID_ContainerFormatPng, 8, 8, quadrant_samples());
 }
 
 }  // namespace ofd::test

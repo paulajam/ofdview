@@ -65,13 +65,12 @@ D2dDevice D2dDevice::create() {
   }
 
   const ComPtr<ID3D11Device> d3d = create_d3d_device();
-  ComPtr<IDXGIDevice> dxgi;
-  hr = d3d.As(&dxgi);
+  hr = d3d.As(&device.dxgi_device_);
   if (FAILED(hr)) {
     throw_hresult("ID3D11Device::QueryInterface(IDXGIDevice)", hr);
   }
 
-  hr = device.factory_->CreateDevice(dxgi.Get(), device.device_.GetAddressOf());
+  hr = device.factory_->CreateDevice(device.dxgi_device_.Get(), device.device_.GetAddressOf());
   if (FAILED(hr)) {
     throw_hresult("ID2D1Factory1::CreateDevice", hr);
   }

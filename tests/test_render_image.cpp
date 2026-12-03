@@ -1,11 +1,11 @@
 // Pixel tests for the image half of the Direct2D renderer: where a picture lands on the
-// page and how the object CTM turns it. The fixture is a flat red PNG, so the assertions
-// are about geometry -- where the red is -- and not about resampling, which is a property
-// of the interpolation mode rather than of the layout.
+// page and how the object CTM turns it. The fixture is an 8 x 8 PNG in four 4 x 4
+// quadrants -- red, green / blue, and grey at half alpha -- so an assertion can say which
+// corner of the picture ended up where. One flat colour cannot: it reads the same under any
+// scale, translation or tiling of the brush.
 
 #include <cstdint>
 #include <cstdlib>
-#include <vector>
 
 #include "ofd/display_list.hpp"
 #include "ofd_fixture.hpp"
@@ -24,6 +24,13 @@ using ofd::test::count_pixels_near;
 using ofd::test::render_device;
 using ofd::test::render_display_list;
 
+// What the half transparent grey quadrant looks like once it is composited over the white
+// canvas: the pixel is premultiplied to 128 * 128 / 255 = 64 and then blended,
+// 64 + 255 * (1 - 128 / 255) = 191. Straight alpha carried through unconverted would put
+// 128 + 127 there instead, so this value is what distinguishes a premultiplied conversion
+// from a missing one.
+constexpr int kHalfGreyOverWhite = 191;
+
 // The canvas every test draws on: 100 x 100 DIP, one pixel per DIP.
 DisplayList canvas() {
   DisplayList list;
@@ -33,10 +40,10 @@ DisplayList canvas() {
 }
 
 // Appends one image item placed at `boundary` under `ctm` (the identity when omitted), and
-// the request it indexes. The picture is the 4 x 4 red PNG of ofd_fixture.cpp.
-void add_red_image(DisplayList& list, float x, float y, float w, float h,
-                   const float ctm[6] = nullptr) {
-  list.images.push_back(ImageRequest{"img", ofd::test::encode_png_red_4x4()});
+// the request it indexes. The picture is the four quadrant PNG of ofd_fixture.cpp.
+void add_image(DisplayList& list, float x, float y, float w, float h,
+               const float ctm[6] = nullptr) {
+  list.images.push_back(ImageRequest{"img", ofd::test::encode_png_quadrants_8x8()});
   ImageItem item;
   item.image_index = static_cast<int>(list.images.size()) - 1;
   item.dest_x = x;
@@ -51,64 +58,96 @@ void add_red_image(DisplayList& list, float x, float y, float w, float h,
   list.items.push_back(item);
 }
 
-// True when the pixel is the white the canvas was cleared to.
-bool is_white(const Bitmap& bitmap, int x, int y) {
+// True when the pixel at (x, y) holds these channel values within `tol` levels: the room a
+// resampled edge or a premultiplication rounding needs. The canvas starts opaque and every
+// picture here is opaque or blended onto it, so alpha is not compared.
+bool matches(const Bitmap& bitmap, int x, int y, int red, int green, int blue, int tol = 2) {
   const std::uint8_t* const pixel = bitmap.at(x, y);
   if (pixel == nullptr) {
     return false;
   }
-  return pixel[0] >= 253 && pixel[1] >= 253 && pixel[2] >= 253;
+  return std::abs(static_cast<int>(pixel[2]) - red) <= tol &&
+         std::abs(static_cast<int>(pixel[1]) - green) <= tol &&
+         std::abs(static_cast<int>(pixel[0]) - blue) <= tol;
 }
 
-// True when the pixel is the red of the fixture, within the two levels per channel a
-// resampled edge may lose.
-bool is_red(const Bitmap& bitmap, int x, int y) {
-  const std::uint8_t* const pixel = bitmap.at(x, y);
-  if (pixel == nullptr) {
-    return false;
-  }
-  return std::abs(static_cast<int>(pixel[2]) - 255) <= 2 && pixel[1] <= 2 && pixel[0] <= 2;
+// True when the pixel is the white the canvas was cleared to.
+bool is_white(const Bitmap& bitmap, int x, int y) {
+  return matches(bitmap, x, y, 255, 255, 255);
+}
+
+// True when the pixel matches none of the four quadrant colours, i.e. it is a blend.
+bool is_blend(const Bitmap& bitmap, int x, int y) {
+  return !matches(bitmap, x, y, 255, 0, 0) && !matches(bitmap, x, y, 0, 255, 0) &&
+         !matches(bitmap, x, y, 0, 0, 255) &&
+         !matches(bitmap, x, y, kHalfGreyOverWhite, kHalfGreyOverWhite, kHalfGreyOverWhite);
 }
 
 }  // namespace
 
 TEST(render_image_placed_at_boundary) {
-  // A 4 x 4 picture stretched over the 40 x 40 DIP boundary at (10, 10): the whole box
-  // turns red, and the page outside it stays white.
+  // An 8 x 8 picture stretched over the 40 x 20 DIP boundary at (10, 10): each of its
+  // quadrants lands in one corner of the rectangle. The sides of the rectangle are
+  // deliberately different, because swapping the two scale factors moves the quadrants --
+  // a picture of one colour could not show that.
   ofd::render::ImageCache cache(render_device());
   DisplayList list = canvas();
-  add_red_image(list, 10.0f, 10.0f, 40.0f, 40.0f);
+  add_image(list, 10.0f, 10.0f, 40.0f, 20.0f);
 
   const Bitmap bitmap = render_display_list(list, 1.0f, nullptr, &cache);
 
-  // Exactly the 40 x 40 pixels of the boundary, and no others: an image stretched with
-  // linear interpolation still covers every pixel of its box completely.
-  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, 2), 40 * 40);
+  // The four corners of the drawn rectangle, which are the four corners of the picture.
+  CHECK(matches(bitmap, 10, 10, 255, 0, 0));  // top left: red
+  CHECK(matches(bitmap, 49, 10, 0, 255, 0));  // top right: green
+  CHECK(matches(bitmap, 10, 29, 0, 0, 255));  // bottom left: blue
+  CHECK(matches(bitmap, 49, 29, kHalfGreyOverWhite, kHalfGreyOverWhite, kHalfGreyOverWhite));
 
-  REQUIRE(bitmap.at(30, 30) != nullptr);
-  CHECK(is_red(bitmap, 30, 30));
+  // The centre of the rectangle falls on the meeting point of the four quadrants, so it is
+  // a mixture of all of them, in none of their colours. A brush that tiled the picture, or
+  // clamped it instead of stretching it, would leave one quadrant's own colour here.
+  REQUIRE(bitmap.at(30, 20) != nullptr);
+  CHECK(is_blend(bitmap, 30, 20));
+  // Every channel lands between the values of the quadrants that contributed, so nothing
+  // was clamped or left unpainted.
+  const std::uint8_t* const centre = bitmap.at(30, 20);
+  CHECK(centre[2] > 40 && centre[2] < 210);
+  CHECK(centre[1] > 40 && centre[1] < 210);
+  CHECK(centre[0] > 40 && centre[0] < 210);
 
-  // Outside the boundary the page is untouched.
+  // Outside the boundary the page is untouched, so the picture covers exactly its box and
+  // not a pixel more.
   CHECK(is_white(bitmap, 5, 5));
-  CHECK(is_white(bitmap, 55, 30));
-  CHECK(is_white(bitmap, 30, 55));
+  CHECK(is_white(bitmap, 55, 20));
+  CHECK(is_white(bitmap, 30, 35));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 2), 100 * 100 - 40 * 20);
 }
 
 TEST(render_image_respects_ctm_rotation) {
   // The picture is written in a boundary at (10, 10) to (30, 30), but the object CTM turns
   // it a quarter turn about (40, 40):
   //   (x, y) -> (-y + 80, x)
-  // so the 20 x 20 square is painted at (50, 10)-(70, 30) instead.
+  // so the 20 x 20 square is painted at (50, 10)-(70, 30), and the quadrants turn with it:
+  // the picture's red top left corner ends up in the top right of the painted square.
   ofd::render::ImageCache cache(render_device());
   DisplayList list = canvas();
   const float quarter_turn[6] = {0.0f, 1.0f, -1.0f, 0.0f, 80.0f, 0.0f};
-  add_red_image(list, 10.0f, 10.0f, 20.0f, 20.0f, quarter_turn);
+  add_image(list, 10.0f, 10.0f, 20.0f, 20.0f, quarter_turn);
 
   const Bitmap bitmap = render_display_list(list, 1.0f, nullptr, &cache);
 
-  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, 2), 20 * 20);
-  CHECK(is_red(bitmap, 60, 20));      // inside the turned square
-  CHECK(is_white(bitmap, 20, 20));    // where the boundary was written, now empty
-  CHECK(is_white(bitmap, 40, 20));    // and the gap between the two
-  CHECK(is_white(bitmap, 60, 40));    // past the far edge of the turned square
+  // One sample inside each quadrant of the painted square. The footprint alone would not
+  // say which way the picture was turned, and a mirrored mapping would keep the footprint
+  // and move these colours to the opposite corners.
+  CHECK(matches(bitmap, 54, 14, 0, 0, 255));  // top left: blue
+  CHECK(matches(bitmap, 66, 14, 255, 0, 0));  // top right: red
+  CHECK(matches(bitmap, 54, 26, kHalfGreyOverWhite, kHalfGreyOverWhite, kHalfGreyOverWhite));
+  CHECK(matches(bitmap, 66, 26, 0, 255, 0));  // bottom right: green
+
+  // Where the boundary was written there is nothing left, and the page around the turned
+  // square is untouched.
+  CHECK(is_white(bitmap, 20, 20));
+  CHECK(is_white(bitmap, 40, 20));
+  CHECK(is_white(bitmap, 60, 40));
+  CHECK(is_white(bitmap, 45, 15));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 2), 100 * 100 - 20 * 20);
 }

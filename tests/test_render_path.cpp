@@ -8,6 +8,8 @@
 #include <limits>
 #include <vector>
 
+#include <wrl/client.h>
+
 #include "ofd/display_list.hpp"
 #include "pixel.hpp"
 #include "render/d2d_device.hpp"
@@ -119,6 +121,36 @@ TEST(render_device_creates) {
   // Ending a session that was never opened is part of the contract: the teardown path has
   // no way to tell.
   device.end_draw();
+}
+
+TEST(render_device_exposes_what_it_was_built_from) {
+  // A window is painted through the context, but its swap chain and back-buffer target have
+  // to be made from the same device objects: IDXGIFactory2::CreateSwapChainForHwnd refuses
+  // a swap chain built from another DXGI device, and a target on another ID2D1Device is a
+  // different resource domain, which would refuse every bitmap the ImageCache hands over.
+  ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
+  REQUIRE(device.device() != nullptr);
+  REQUIRE(device.dxgi_device() != nullptr);
+
+  // device() is the one the context draws with, not merely a device of the same kind --
+  // compared as IUnknown, the one interface pointer every interface of an object shares.
+  // ID2D1DeviceContext::GetDevice reports nothing but the pointer, so null is the only
+  // failure it can show.
+  Microsoft::WRL::ComPtr<ID2D1Device> from_context;
+  device.context()->GetDevice(from_context.GetAddressOf());
+  REQUIRE(from_context != nullptr);
+  Microsoft::WRL::ComPtr<IUnknown> exposed;
+  Microsoft::WRL::ComPtr<IUnknown> requested;
+  REQUIRE(SUCCEEDED(device.device()->QueryInterface(IID_PPV_ARGS(exposed.GetAddressOf()))));
+  REQUIRE(SUCCEEDED(from_context->QueryInterface(IID_PPV_ARGS(requested.GetAddressOf()))));
+  CHECK(exposed.Get() == requested.Get());
+
+  // dxgi_device() is a DXGI device Direct2D will build a device from, which is what a swap
+  // chain and the target on top of it need it for. A pointer to something else, or one that
+  // had already been released, is refused here.
+  Microsoft::WRL::ComPtr<ID2D1Device> rebuilt;
+  CHECK(SUCCEEDED(device.factory()->CreateDevice(device.dxgi_device(),
+                                                rebuilt.GetAddressOf())));
 }
 
 TEST(render_null_target_throws_render_error) {
