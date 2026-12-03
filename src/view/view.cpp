@@ -610,7 +610,15 @@ const ofd::DisplayList& ViewCore::page_list(int index) {
                              std::to_string(degraded) +
                              " text run(s) fell back to a system font";
   report_error(reason);
-  return page_cache.back().list;
+  // The host's callback may have re-entered the control -- jumped pages, resized it -- and every
+  // layout goes into a three-page cache, so the page just laid out may be gone and the reference
+  // to it stale. The page asked for is what comes back, laid out again if the re-entrant call
+  // evicted it; that second layout reports nothing, so a callback that re-enters on every error
+  // cannot recurse forever.
+  if (const ofd::DisplayList* const still = cached_page(index)) {
+    return *still;
+  }
+  return lay_out_page(index);
 }
 
 void ViewCore::create_device_objects() {
