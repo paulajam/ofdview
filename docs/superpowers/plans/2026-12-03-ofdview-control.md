@@ -425,10 +425,12 @@ git commit -m "feat: ofd package, document and page list parsing"
 
 **Files:**
 - Create: `src/ofd/resources.hpp`, `src/ofd/resources.cpp`, `tests/test_resources.cpp`
-- Modify: `CMakeLists.txt:1`, `tests/ofd_fixture.cpp`
+- Modify: `CMakeLists.txt:1`, `tests/ofd_fixture.cpp`, `src/ofd/package.hpp` + `src/ofd/package.cpp`（新增只读访问器）
 
 **Interfaces:**
-- Consumes: `Package`、`xml`。
+- Consumes: `Package`、`xml`。额外常量（Task 5 已存在，但需暴露）：`Package` 新增
+  `std::string_view public_res_entry() const noexcept`（已解析的 PublicRes 条目名，相对包根；未声明则为空），
+  用于把 `Font@BaseLoc` 按“Res 文件所在目录”解析。
 - Produces:
   ```cpp
   namespace ofd {
