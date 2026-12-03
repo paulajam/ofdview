@@ -292,6 +292,9 @@ void ViewCore::zoom_about(float value, float anchor_client_y_dip) {
   // must not undo it.
   fit_mode = FitMode::Manual;
   scroll_to(anchor_document_dip - anchor_client_y_dip / zoom);
+  // The scroll may land where it already was -- zooming out at the top of the document clamps to
+  // the 0 it was at -- so the new zoom alone is the reason the client has to be painted again.
+  invalidate();
   emit(OFD_EVENT_ZOOM_CHANGED);
 }
 
