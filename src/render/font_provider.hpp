@@ -62,6 +62,10 @@ class FontProvider {
   // be used -- unreadable, or a subset that lost the `cmap` table without which no character
   // maps to a glyph -- is counted in degraded_count() and dropped, so choose() falls back to
   // the system for it. Never throws for bad font data.
+  //
+  // Registering a family that is already registered under the same family name and file size
+  // is a no-op, so a renderer can hand a page's fonts over on every draw without re-parsing
+  // them.
   void add_embedded_font(std::string family_name, std::span<const std::byte> ttf);
 
   // The font a request resolves to: an embedded font first, then a system family of that
@@ -78,6 +82,10 @@ class FontProvider {
   // diagnostic for the page, not a per-draw count -- it only grows.
   int degraded_count() const noexcept { return degraded_count_; }
 
+  // Counts one degradation a caller noticed itself: a run shape() produced but that cannot be
+  // drawn as it stands. shape() counts the ones it finds on its own.
+  void note_degraded_run() noexcept { ++degraded_count_; }
+
   // Maps `run` to glyphs. Not const: a run the chosen font cannot draw is counted in
   // degraded_count().
   ShapedRun shape(const GlyphRunItem& run);
@@ -87,6 +95,9 @@ class FontProvider {
   struct LoadedFont {
     std::string requested;
     std::string family;
+    // The size of the file it was built from, so the same font offered again is recognised
+    // without reading a byte of it.
+    std::size_t byte_size{0};
     Microsoft::WRL::ComPtr<IDWriteFontCollection1> collection;
   };
 

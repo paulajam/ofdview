@@ -4,8 +4,6 @@
 
 #include <cstddef>
 #include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -29,31 +27,6 @@ using ofd::render::TextExtents;
 ofd::render::D2dDevice& shared_device() {
   static ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
   return device;
-}
-
-// A font file installed with Windows, or an empty vector when this machine has no such file.
-// The embedded font tests skip themselves in that case rather than fail for the environment.
-std::vector<std::byte> read_installed_font(const wchar_t* file_name) {
-  wchar_t directory[MAX_PATH]{};
-  const UINT length = ::GetWindowsDirectoryW(directory, MAX_PATH);
-  if (length == 0 || length >= MAX_PATH) {
-    return {};
-  }
-  std::wstring path(directory, length);
-  path += L"\\Fonts\\";
-  path += file_name;
-
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    return {};
-  }
-  const std::vector<char> bytes{std::istreambuf_iterator<char>(file),
-                                std::istreambuf_iterator<char>()};
-  std::vector<std::byte> result(bytes.size());
-  for (std::size_t i = 0; i < bytes.size(); ++i) {
-    result[i] = static_cast<std::byte>(bytes[i]);
-  }
-  return result;
 }
 
 // A run that asks for `family` and draws one letter: enough to prove a family can be shaped.
@@ -99,7 +72,7 @@ void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 }  // namespace
 
 TEST(font_provider_loads_embedded_ttf_from_memory) {
-  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
@@ -173,7 +146,7 @@ TEST(font_provider_missing_glyphs_use_the_fallback_chain) {
   // A font that loads but cannot draw the run's characters -- the usual state of an embedded
   // subset -- has to be rescued per run, not just per family: the run asks for the embedded
   // font by name, so choose() has no reason to leave it.
-  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;

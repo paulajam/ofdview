@@ -24,8 +24,9 @@ class RenderError : public std::runtime_error {
 
 class D2dRenderer {
  public:
-  // `fonts` maps a GlyphRunItem's characters to glyphs. Without one, text items are skipped
-  // and the rest of the page still draws.
+  // `fonts` maps a GlyphRunItem's characters to glyphs, and is handed the list's embedded
+  // fonts before the runs are drawn. Without one, text items are skipped -- embedded fonts
+  // included -- and the rest of the page still draws.
   explicit D2dRenderer(D2dDevice& dev, FontProvider* fonts = nullptr);
 
   // Draws the whole list onto `target`, which must already be inside a draw session: the

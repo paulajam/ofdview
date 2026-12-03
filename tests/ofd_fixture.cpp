@@ -1,9 +1,20 @@
 #include "ofd_fixture.hpp"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+// windows.h's min/max macros would break std::numeric_limits::max below.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -340,6 +351,28 @@ std::vector<std::byte> name_table(std::wstring_view family, std::wstring_view st
 }
 
 }  // namespace
+
+std::vector<std::byte> read_installed_font(const wchar_t* file_name) {
+  wchar_t directory[MAX_PATH]{};
+  const UINT length = ::GetWindowsDirectoryW(directory, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) {
+    return {};
+  }
+  std::wstring path(directory, length);
+  path += L"\\Fonts\\";
+  path += file_name;
+
+  // std::ifstream takes a wide path on Windows, so a font name outside the ANSI code page
+  // still opens.
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    return {};
+  }
+  const std::vector<char> bytes{std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>()};
+  return {reinterpret_cast<const std::byte*>(bytes.data()),
+          reinterpret_cast<const std::byte*>(bytes.data()) + bytes.size()};
+}
 
 std::vector<std::byte> make_minimal_ttf_without_cmap() {
   // Everything a text engine reads before it will treat the file as a font, and deliberately

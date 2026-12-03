@@ -490,6 +490,11 @@ FontProvider::FontProvider(D2dDevice& dev) {
 }
 
 FontProvider::~FontProvider() {
+  // A collection's font-file references stay valid only while the loader that served them is
+  // registered, so everything built on top of the loader is released before it goes away.
+  embedded_.clear();
+  fallback_.Reset();
+  system_.Reset();
   if (factory_ != nullptr && loader_ != nullptr) {
     factory_->UnregisterFontFileLoader(loader_.Get());
   }
@@ -501,6 +506,18 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   if (family_name.empty() || ttf.empty() || ttf.size() > (std::numeric_limits<UINT32>::max)() ||
       factory_ == nullptr || loader_ == nullptr) {
     ++degraded_count_;
+    return;
+  }
+
+  // A renderer hands a page's fonts over on every draw, so the same font offered again has to
+  // be free: the name and the file size identify it, and neither costs a read of the bytes.
+  // Two different files sharing a family name and a size would be taken for one another;
+  // that is the price of not re-parsing megabytes per frame.
+  const auto known = std::find_if(
+      embedded_.begin(), embedded_.end(), [&](const LoadedFont& loaded) {
+        return loaded.byte_size == ttf.size() && equals_icase(loaded.requested, family_name);
+      });
+  if (known != embedded_.end()) {
     return;
   }
 
@@ -567,6 +584,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   if (loaded.family.empty()) {
     loaded.family = loaded.requested;
   }
+  loaded.byte_size = ttf.size();
   loaded.collection = std::move(collection);
   embedded_.push_back(std::move(loaded));
 }

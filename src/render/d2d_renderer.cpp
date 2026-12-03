@@ -262,6 +262,17 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const GlyphRunIte
     return;
   }
 
+  // A DWRITE_GLYPH_RUN names one advance and one offset per glyph index, so two vectors of
+  // different lengths would have DirectWrite read past the shorter one. shape() always fills
+  // them together, so a mismatch is a run that cannot be drawn: it is counted and dropped
+  // rather than handed on.
+  if (shaped.glyph_advances.size() != shaped.glyph_indices.size() ||
+      (!shaped.glyph_offsets.empty() &&
+       shaped.glyph_offsets.size() != shaped.glyph_indices.size())) {
+    fonts.note_degraded_run();
+    return;
+  }
+
   DWRITE_GLYPH_RUN glyphs{};
   glyphs.fontFace = shaped.face.Get();
   glyphs.fontEmSize = shaped.em_dip;
@@ -301,6 +312,18 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
   ID2D1Factory* const factory = device_.factory();
   if (factory == nullptr) {
     throw RenderError("draw: the device has no Direct2D factory");
+  }
+
+  // The page's own fonts go in before any of its text: a run that names an embedded font has
+  // to find it ahead of whatever the system happens to have. GlyphRunItem::embedded_font
+  // indexes these entries, and a run shares the family name its entry carries, so the name is
+  // all a lookup needs; a family named twice keeps the first file. add_embedded_font()
+  // recognises a font it already has by family name and file size, so repainting the same page
+  // pays a comparison rather than a re-parse.
+  if (fonts_ != nullptr) {
+    for (const EmbeddedFont& font : list.embedded_fonts) {
+      fonts_->add_embedded_font(font.family_name, font.bytes);
+    }
   }
 
   D2D1_MATRIX_3X2_F caller_transform = D2D1::Matrix3x2F::Identity();

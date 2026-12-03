@@ -112,6 +112,10 @@ std::vector<std::byte> make_resource_ofd_at(
     std::string_view document_res,
     std::initializer_list<std::pair<std::string, std::string>> files);
 
+// The bytes of a file in %WINDIR%\Fonts, or an empty vector when this machine does not
+// have it: a test that wants a real font skips itself rather than fail for the environment.
+std::vector<std::byte> read_installed_font(const wchar_t* file_name);
+
 // A TrueType font that is complete except for its `cmap` table -- head, hhea, maxp, hmtx,
 // loca, glyf, name, OS/2 and post, with the checksums a real file carries -- which is what an
 // embedded subset that lost its character map looks like. No character maps to a glyph, so no

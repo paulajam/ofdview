@@ -6,10 +6,12 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 
 #include "ofd/display_list.hpp"
+#include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/d2d_device.hpp"
 #include "render/font_provider.hpp"
@@ -30,13 +32,20 @@ constexpr std::uint32_t kBlack = 0xFF000000;
 // neither, and their exact coverage is not what these tests are about.
 constexpr int kInkThreshold = 128;
 
-// One provider for the whole run: it owns a DirectWrite factory, a registered font file
-// loader and the system font collection, all of which cost more than a test does.
-ofd::render::FontProvider& fonts() {
+// One device and one provider for the whole run: they own a DirectWrite factory, a
+// registered font file loader and the system font collection, all of which cost more than a
+// test does. A test that registers a font of its own makes its own provider.
+ofd::render::D2dDevice& shared_device() {
   static ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  static ofd::render::FontProvider provider(device);
+  return device;
+}
+
+ofd::render::FontProvider& fonts() {
+  static ofd::render::FontProvider provider(shared_device());
   return provider;
 }
+
+void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 DisplayList canvas(float width_dip = 200.0f, float height_dip = 100.0f) {
   DisplayList list;
@@ -152,6 +161,25 @@ TEST(render_text_advances_respected) {
   // Twenty more DIP of advance at scale 2 is forty more pixels of run.
   CHECK(std::abs((box_b.right - box_a.right) - 40) <= 3);
   CHECK(box_b.width() > box_a.width() + 30);
+
+  // A zero advance means "whatever the font measures", so three explicit zeros and no
+  // advance list at all ask for the same layout. A renderer that took the zeros literally
+  // would pile all three glyphs onto the origin.
+  run.advances_dip = {0.0f, 0.0f, 0.0f};
+  DisplayList zeroed = canvas();
+  zeroed.items.push_back(run);
+  run.advances_dip.clear();
+  DisplayList unmeasured = canvas();
+  unmeasured.items.push_back(run);
+
+  const Bounds box_zeroed = ink_bounds(render_display_list(zeroed, 2.0f, &fonts()));
+  const Bounds box_unmeasured = ink_bounds(render_display_list(unmeasured, 2.0f, &fonts()));
+  REQUIRE(!box_zeroed.empty());
+  REQUIRE(!box_unmeasured.empty());
+  CHECK_EQ(box_zeroed.left, box_unmeasured.left);
+  CHECK_EQ(box_zeroed.top, box_unmeasured.top);
+  CHECK_EQ(box_zeroed.right, box_unmeasured.right);
+  CHECK_EQ(box_zeroed.bottom, box_unmeasured.bottom);
 }
 
 TEST(render_text_size_scales_height) {
@@ -206,4 +234,58 @@ TEST(render_text_run_transform_rotates_about_origin) {
   CHECK(flipped_box.top >= 59);
   CHECK(std::abs(flipped_box.left - upright_box.left) <= 2);
   CHECK(std::abs(flipped_box.height() - upright_box.height()) <= 3);
+}
+
+TEST(render_text_embedded_font_draws) {
+  // A page whose font ships inside it. The bytes are an installed font registered under a
+  // family name no system font carries, so unless the renderer registers the display list's
+  // embedded_fonts the run is answered by the system fallback chain instead of the document.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+
+  const std::string family = "Ofd Embedded Only Sans";
+  GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
+  run.font_family = family;
+  run.embedded_font = 0;
+
+  DisplayList list = canvas();
+  list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
+  list.items.push_back(run);
+
+  // Its own provider: registering a font changes what its family names resolve to, and the
+  // rest of this file shares one provider.
+  ofd::render::FontProvider provider(shared_device());
+  const Bitmap bitmap = render_display_list(list, 1.0f, &provider);
+
+  // The run drew: ink right of the origin and above the baseline, as for a system font.
+  CHECK(count_ink(bitmap) > 200);
+  const Bounds box = ink_bounds(bitmap);
+  REQUIRE(!box.empty());
+  CHECK(box.left >= 10);
+  CHECK(box.left <= 14);
+  CHECK(box.bottom <= 61);
+  CHECK(box.top < 60 - 12);
+
+  // Ink alone cannot tell the embedded collection from the system fallback chain, which
+  // answers for an unknown family as well. The provider serving this family from an embedded
+  // font is what proves the renderer registered the list's font -- and shape(), which places
+  // the glyphs, reads the same provider.
+  const ofd::render::FontChoice choice = provider.choose(family, false, false);
+  CHECK(choice.used_embedded);
+  CHECK(!choice.fallback);
+  // Nothing on this page was degraded: the font shipped, loaded and mapped the run.
+  CHECK_EQ(provider.degraded_count(), 0);
+
+  // Repainting the same page registers the same font again, which must leave the same
+  // picture instead of stacking up a second collection.
+  const Bitmap repaint = render_display_list(list, 1.0f, &provider);
+  const Bounds repaint_box = ink_bounds(repaint);
+  CHECK_EQ(count_ink(repaint), count_ink(bitmap));
+  CHECK_EQ(repaint_box.left, box.left);
+  CHECK_EQ(repaint_box.top, box.top);
+  CHECK_EQ(repaint_box.right, box.right);
+  CHECK_EQ(repaint_box.bottom, box.bottom);
 }
