@@ -566,7 +566,7 @@ git commit -m "feat: content.xml object model"
   ```cpp
   namespace ofd {
   inline constexpr float kDipPerMm = 96.0f / 25.4f;
-  std::uint32_t to_bgra(const Color& c);            // 0xAARRGGBB，分量钳制到 [0,1]
+  std::uint32_t to_bgra(const Color& c);            // 0xAARRGGBB（小端存储即 PBGRA 字节序），分量钳制到 [0,1]
   struct GlyphRunItem {
     std::string font_family; bool bold{false}, italic{false}; int embedded_font{-1};
     float size_dip{0};
@@ -595,7 +595,7 @@ git commit -m "feat: content.xml object model"
 - [ ] **Step 1: 写颜色失败测试**
 
 ```cpp
-TEST(color_rgb_to_bgra)        // {1,0,0} -> 0xFF0000FF
+TEST(color_rgb_to_bgra)        // {1,0,0} -> 0xFFFF0000（不透明红；0xAABBGGRR 才是 0xFF0000FF）
 TEST(color_cmyk_to_bgra)       // {0,1,1,0} -> 红
 TEST(color_gray_to_bgra)       // 0.5 -> 约 0xFF808080（±1）
 TEST(color_alpha_applied)      // alpha 0.5 -> A==128
