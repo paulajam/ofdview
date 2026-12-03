@@ -31,13 +31,21 @@ constexpr wchar_t kHostClassName[] = L"OfdViewInputTestHost";
 // the control's messages still arrive because they are sent to its window.
 class MessageWindow {
  public:
-  MessageWindow() {
+  // A host that is really shown -- off the edge of the desktop, without taking focus -- is what a
+  // test needs when it wants to see a window's update region: Windows only accumulates one for a
+  // window it considers visible. Every other test keeps the host hidden.
+  explicit MessageWindow(bool visible) {
     if (!register_class()) {
       return;
     }
-    hwnd_ = ::CreateWindowExW(0, kHostClassName, L"", WS_POPUP, 0, 0, 1024, 768, nullptr,
-                              nullptr, ::GetModuleHandleW(nullptr), nullptr);
+    const DWORD style = visible ? WS_POPUP | WS_VISIBLE : WS_POPUP;
+    const DWORD ex_style = visible ? WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE : 0;
+    const int origin = visible ? -32000 : 0;
+    hwnd_ = ::CreateWindowExW(ex_style, kHostClassName, L"", style, origin, origin, 1024, 768,
+                              nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
   }
+
+  MessageWindow() : MessageWindow(false) {}
 
   ~MessageWindow() {
     if (hwnd_ != nullptr) {
@@ -199,6 +207,12 @@ struct EventLog;
 // The callback itself: a free function, because the event API takes a plain function pointer.
 void record_event(void* user, const ofd_event* event);
 
+// A host that changes the page from inside an error report, which is re-entering the control from
+// the callback it is running.
+struct PageJump;
+
+void jump_on_error(void* user, const ofd_event* event);
+
 struct EventLog {
   struct Entry {
     ofd_event_type type{OFD_EVENT_DOC_OPENED};
@@ -226,6 +240,22 @@ void record_event(void* user, const ofd_event* event) {
   log->entries.push_back(entry);
   if (log->throw_on_page_changed && event->type == OFD_EVENT_PAGE_CHANGED) {
     throw std::runtime_error("the test callback refused the event");
+  }
+}
+
+struct PageJump {
+  ofd_view* view{nullptr};
+  int page{0};
+  int jumps{0};
+};
+
+// Jumps to another page the first time the control reports an error: the jump lays pages out, so
+// it happens in the middle of the layout that raised the report.
+void jump_on_error(void* user, const ofd_event* event) {
+  auto* const jump = static_cast<PageJump*>(user);
+  if (event->type == OFD_EVENT_ERROR && jump->jumps == 0) {
+    ++jump->jumps;
+    static_cast<void>(ofd_view_go_to_page(jump->view, jump->page));
   }
 }
 
@@ -448,7 +478,9 @@ TEST(view_wheel_at_bottom_does_not_overscroll) {
 }
 
 TEST(view_ctrl_wheel_zooms_around_cursor) {
-  MessageWindow host;
+  // A shown host, because the last assertion reads the update region and Windows only accumulates
+  // one for a window it considers visible.
+  MessageWindow host(true);
   View view(host.get());
   REQUIRE(view.get() != nullptr);
 
@@ -478,6 +510,94 @@ TEST(view_ctrl_wheel_zooms_around_cursor) {
   CHECK(std::abs(row_after - static_cast<float>(kAnchorRow)) < 0.01f);
   // A zoom the reader made is their own decision: a resize must not undo it.
   CHECK(view.core()->fit_mode == ViewCore::FitMode::Manual);
+
+  // Zooming out at the top of the document moves nothing: the anchored scroll clamps to the 0 it
+  // was already at, so the new zoom alone is the reason the client is stale.
+  REQUIRE(ofd_view_go_to_page(view.get(), 0) == OFD_OK);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+  ::ValidateRect(view.hwnd(), nullptr);
+  send_wheel(view.hwnd(), -WHEEL_DELTA, 400, kAnchorRow, true);
+  CHECK(ofd_view_zoom(view.get()) < zoomed);
+  RECT dirty{};
+  CHECK(::GetUpdateRect(view.hwnd(), &dirty, FALSE) != FALSE);
+}
+
+TEST(view_paint_cull_follows_the_zoom) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  // Fitting the whole page zooms out below 100%, so the client shows more document rows than it
+  // has pixels.
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_PAGE) == OFD_OK);
+  const float zoom = ofd_view_zoom(view.get());
+  REQUIRE(zoom < 1.0f);
+
+  // Scrolled so the second page's top is 500 client pixels below the client's top: on screen, with
+  // the top 100 pixels of the page showing, and yet past a client height of document rows -- the
+  // band a cull measured in screen rows instead of document rows skips.
+  const float second_top = view.core()->page_tops_dip[1];
+  view.core()->scroll_to(second_top - 500.0f / zoom);
+  REQUIRE(view.core()->scroll_y_dip < second_top);
+  REQUIRE(second_top - view.core()->scroll_y_dip > 600.0f);
+
+  // The frame is what has to lay the page out: a resize lays out only the page on show.
+  view.core()->page_cache.clear();
+  ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+  // The first page is partly on screen too, and the third is two pages down and is not.
+  REQUIRE(view.core()->page_cache.size() == std::size_t{2});
+  CHECK_EQ(view.core()->page_cache[0].index, 0);
+  CHECK_EQ(view.core()->page_cache[1].index, 1);
+}
+
+TEST(view_open_is_reported_before_a_page_failure) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  // The first page's text names a font the package does not ship, so laying it out -- which the
+  // open does to measure the fit -- already has something to report. The host hears about the
+  // document before it hears that the document has a problem with it.
+  const TemporaryPackage package(make_pages_ofd({kUnresolvedFontText, ""}));
+  EventLog log;
+  log.install(view.get());
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  REQUIRE(log.entries.size() == std::size_t{3});
+  CHECK(log.entries[0].type == OFD_EVENT_DOC_OPENED);
+  CHECK(log.entries[1].type == OFD_EVENT_PAGE_CHANGED);
+  CHECK(log.entries[2].type == OFD_EVENT_ERROR);
+  CHECK(log.entries[2].message.find("page 1") != std::string::npos);
+}
+
+TEST(view_page_list_answers_with_the_page_it_was_asked_for) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(make_pages_ofd({kUnresolvedFontText, ""}));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+
+  PageJump jump;
+  jump.view = view.get();
+  jump.page = 1;
+  ofd_view_set_event_callback(view.get(), &jump_on_error, &jump);
+
+  // Laid out from scratch, so the report comes out of the layout itself: the callback jumps to the
+  // second page, which lays that page out too, in the middle of the call asking for the first.
+  view.core()->page_cache.clear();
+  const ofd::DisplayList& first = view.core()->page_list(0);
+  CHECK_EQ(jump.jumps, 1);
+  CHECK_EQ(ofd_view_current_page(view.get()), 1);
+  // The page that comes back is the one that was asked for, not whatever the callback left newest
+  // in the cache -- the paint loop draws it at the first page's offset.
+  CHECK(first.degraded_font_count > 0);
 }
 
 TEST(view_keyboard_pagedown_advances_page) {
