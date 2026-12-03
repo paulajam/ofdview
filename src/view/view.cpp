@@ -247,6 +247,12 @@ const ofd::DisplayList* ViewCore::cached_page(int index) const noexcept {
 }
 
 float ViewCore::page_width_dip(int index) const {
+  // Whatever the caller asks about -- a callback may have closed the document or opened a
+  // smaller one under a layout that is still running -- a page the open document does not have
+  // is 0 DIP wide, not a read past the end of it.
+  if (!package || index < 0 || index >= page_count()) {
+    return 0.0f;
+  }
   // The box the page's own content declares beats the one Document.xml does, because it is the box
   // the paint fills: a fit or a page offset measured against the other one disagrees with what the
   // client shows.
@@ -258,6 +264,9 @@ float ViewCore::page_width_dip(int index) const {
 }
 
 float ViewCore::page_height_dip(int index) const {
+  if (!package || index < 0 || index >= page_count()) {
+    return 0.0f;
+  }
   const ofd::DisplayList* const list = cached_page(index);
   if (list != nullptr && list->height_dip > 0.0f) {
     return list->height_dip;
@@ -522,12 +531,26 @@ void ViewCore::relayout() {
         static_cast<void>(page_list(std::clamp(current_page, 0, count - 1)));
       } catch (const std::exception&) {
       }
-      page_tops_dip.reserve(package->pages().size());
+      // Laying that page out is what reports a page whose text fell back to a system font, and
+      // that report is the host's callback running: it may close the document, or open another
+      // one and have it laid out itself. Nothing captured before the callback describes the view
+      // any more once it has, so the document is read again here -- page_height_dip() answers 0
+      // for an index the document no longer has, which is what keeps a shorter document to wrong
+      // offsets instead of a read past its end -- and the offsets are collected in a vector of
+      // their own, because the one the nested layout filled describes that document and not this
+      // pass over it.
+      if (!package) {
+        // A closed document has cleared the offsets, the zoom and the scroll itself.
+        return;
+      }
+      std::vector<float> tops;
+      tops.reserve(package->pages().size());
       float top = 0.0f;
-      for (int index = 0; index < count; ++index) {
-        page_tops_dip.push_back(top);
+      for (int index = 0; index < page_count(); ++index) {
+        tops.push_back(top);
         top += page_height_dip(index) + options.page_gap_dip;
       }
+      page_tops_dip = std::move(tops);
     }
   }
   apply_fit();

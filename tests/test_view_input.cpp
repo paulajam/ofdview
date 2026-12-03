@@ -213,6 +213,13 @@ struct PageJump;
 
 void jump_on_error(void* user, const ofd_event* event);
 
+// A host that replaces the document from inside an error report: closing it, or opening another
+// one, while the layout that raised the report is still running.
+struct DocumentChange;
+
+void close_on_error(void* user, const ofd_event* event);
+void open_on_error(void* user, const ofd_event* event);
+
 struct EventLog {
   struct Entry {
     ofd_event_type type{OFD_EVENT_DOC_OPENED};
@@ -256,6 +263,31 @@ void jump_on_error(void* user, const ofd_event* event) {
   if (event->type == OFD_EVENT_ERROR && jump->jumps == 0) {
     ++jump->jumps;
     static_cast<void>(ofd_view_go_to_page(jump->view, jump->page));
+  }
+}
+
+struct DocumentChange {
+  ofd_view* view{nullptr};
+  // The package a re-entrant open opens; unused by the closing callback.
+  const wchar_t* path{nullptr};
+  int changes{0};
+};
+
+// Acts once, the way a host reacting to one error would: a callback that reacted to every report
+// would recurse through the layouts of the documents it opened.
+void close_on_error(void* user, const ofd_event* event) {
+  auto* const change = static_cast<DocumentChange*>(user);
+  if (event->type == OFD_EVENT_ERROR && change->changes == 0) {
+    ++change->changes;
+    ofd_view_close(change->view);
+  }
+}
+
+void open_on_error(void* user, const ofd_event* event) {
+  auto* const change = static_cast<DocumentChange*>(user);
+  if (event->type == OFD_EVENT_ERROR && change->changes == 0) {
+    ++change->changes;
+    static_cast<void>(ofd_view_open(change->view, change->path));
   }
 }
 
@@ -598,6 +630,70 @@ TEST(view_page_list_answers_with_the_page_it_was_asked_for) {
   // The page that comes back is the one that was asked for, not whatever the callback left newest
   // in the cache -- the paint loop draws it at the first page's offset.
   CHECK(first.degraded_font_count > 0);
+}
+
+TEST(view_close_from_a_callback_during_layout_is_safe) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  // Two pages, the second one's text naming a font the package does not ship, so laying that
+  // page out reports an error in the middle of the layout go_to_page() asked for.
+  const TemporaryPackage package(make_pages_ofd({"", kUnresolvedFontText}));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+
+  DocumentChange closer;
+  closer.view = view.get();
+  ofd_view_set_event_callback(view.get(), &close_on_error, &closer);
+
+  // The callback closes the document under the layout that is still measuring its pages. The
+  // layout has to notice that its document is gone instead of reading it afterwards.
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+  CHECK_EQ(closer.changes, 1);
+
+  // And the view is the one a close leaves behind, which is what the API documents for it.
+  CHECK_EQ(ofd_view_page_count(view.get()), 0);
+  CHECK_EQ(ofd_view_current_page(view.get()), 0);
+  CHECK_EQ(ofd_view_zoom(view.get()), 1.0f);
+  CHECK(view.core()->fit_mode == ViewCore::FitMode::Width);
+  CHECK(view.core()->page_tops_dip.empty());
+
+  // The control is still usable: a closed document leaves nothing behind to paint.
+  ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  CHECK_EQ(ofd_view_page_count(view.get()), 2);
+}
+
+TEST(view_open_from_a_callback_during_layout_is_safe) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(make_pages_ofd({"", kUnresolvedFontText}));
+  // A one-page document: shorter than the one whose second page raises the report, so the layout
+  // that raised it would walk off the end of the package it started with.
+  const TemporaryPackage one_page(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+
+  DocumentChange opener;
+  opener.view = view.get();
+  opener.path = one_page.path();
+  ofd_view_set_event_callback(view.get(), &open_on_error, &opener);
+
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+  CHECK_EQ(opener.changes, 1);
+
+  // The document on show is the one the callback opened, laid out as an open leaves it.
+  CHECK_EQ(ofd_view_page_count(view.get()), 1);
+  CHECK_EQ(ofd_view_current_page(view.get()), 0);
+  REQUIRE(view.core()->package.has_value());
+  CHECK_EQ(view.core()->page_tops_dip.size(), std::size_t{1});
+  CHECK_EQ(view.core()->page_tops_dip[0], 0.0f);
+  ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
 }
 
 TEST(view_keyboard_pagedown_advances_page) {
