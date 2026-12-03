@@ -1,7 +1,6 @@
 #include "pixel.hpp"
 
 #include <d2d1_1.h>
-#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <cmath>
@@ -13,6 +12,7 @@
 #include "render/d2d_device.hpp"
 #include "render/d2d_renderer.hpp"
 #include "render/font_provider.hpp"
+#include "render/image_cache.hpp"
 
 namespace ofd::test {
 namespace {
@@ -33,17 +33,16 @@ void check(HRESULT hr, const char* what) {
 
 // One device for the whole test run: creating a D3D11 device costs more than every test
 // in this file put together, and the harness only ever draws with it.
-ofd::render::D2dDevice& shared_device() {
+ofd::render::D2dDevice& harness_device() {
   static ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
   return device;
 }
 
-ComPtr<IWICImagingFactory> imaging_factory() {
-  ComPtr<IWICImagingFactory> factory;
-  check(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                           IID_PPV_ARGS(factory.GetAddressOf())),
-        "CoCreateInstance(CLSID_WICImagingFactory)");
-  return factory;
+// The cache a caller does not bring its own one to. It lives as long as the device, so a
+// page redrawn by one test does not evict another test's images.
+ofd::render::ImageCache& shared_image_cache() {
+  static ofd::render::ImageCache cache(harness_device());
+  return cache;
 }
 
 // The bitmap covers the display list's canvas at `scale`, and a canvas smaller than one
@@ -53,7 +52,33 @@ int canvas_pixels(float dip, float scale) {
   return pixels > 0 ? pixels : 1;
 }
 
+// Copies `height` rows of `width` four-byte pixels out of a mapped target.
+Bitmap copy_rows(const BYTE* data, UINT stride, int width, int height) {
+  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
+  if (stride < row_bytes) {
+    throw std::runtime_error("the mapped target has a stride smaller than its width");
+  }
+  Bitmap result;
+  result.w = width;
+  result.h = height;
+  result.px.resize(row_bytes * static_cast<std::size_t>(height));
+  for (int y = 0; y < height; ++y) {
+    std::memcpy(result.px.data() + static_cast<std::size_t>(y) * row_bytes,
+                data + static_cast<std::size_t>(y) * stride, row_bytes);
+  }
+  return result;
+}
+
+D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options) {
+  return D2D1::BitmapProperties1(options,
+                                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                   D2D1_ALPHA_MODE_PREMULTIPLIED),
+                                 96.0f, 96.0f);
+}
+
 }  // namespace
+
+ofd::render::D2dDevice& render_device() { return harness_device(); }
 
 const std::uint8_t* Bitmap::at(int x, int y) const {
   if (x < 0 || y < 0 || x >= w || y >= h) {
@@ -65,58 +90,56 @@ const std::uint8_t* Bitmap::at(int x, int y) const {
 }
 
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
-                           ofd::render::FontProvider* fonts) {
-  ofd::render::D2dDevice& device = shared_device();
+                           ofd::render::FontProvider* fonts,
+                           ofd::render::ImageCache* images) {
+  ofd::render::D2dDevice& device = harness_device();
+  ID2D1DeviceContext* const context = device.context();
   const int width = canvas_pixels(list.width_dip, scale);
   const int height = canvas_pixels(list.height_dip, scale);
+  const D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height));
 
-  const ComPtr<IWICImagingFactory> wic = imaging_factory();
-  ComPtr<IWICBitmap> bitmap;
-  check(wic->CreateBitmap(static_cast<UINT>(width), static_cast<UINT>(height),
-                          GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
-                          bitmap.GetAddressOf()),
-        "IWICImagingFactory::CreateBitmap");
+  // A bitmap target on the device's own context is how the control paints, and it is the
+  // only kind of target an image cached by ImageCache can be drawn on: a Direct2D bitmap
+  // belongs to the resource domain of the device that made it.
+  ComPtr<ID2D1Bitmap1> target_bitmap;
+  check(context->CreateBitmap(size, nullptr, 0, pixel_properties(D2D1_BITMAP_OPTIONS_TARGET),
+                             target_bitmap.GetAddressOf()),
+        "ID2D1DeviceContext::CreateBitmap(target)");
 
+  ComPtr<ID2D1Image> previous_target;
+  context->GetTarget(previous_target.GetAddressOf());
+  context->SetTarget(target_bitmap.Get());
   // 96 DPI keeps one DIP one pixel whatever the desktop's scaling is set to; anything else
   // would silently rescale the canvas.
-  const D2D1_RENDER_TARGET_PROPERTIES properties = D2D1::RenderTargetProperties(
-      D2D1_RENDER_TARGET_TYPE_DEFAULT,
-      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f,
-      96.0f);
-  ComPtr<ID2D1RenderTarget> target;
-  check(device.factory()->CreateWicBitmapRenderTarget(bitmap.Get(), properties,
-                                                      target.GetAddressOf()),
-        "ID2D1Factory::CreateWicBitmapRenderTarget");
+  D2D1_POINT_2F previous_dpi{96.0f, 96.0f};
+  context->GetDpi(&previous_dpi.x, &previous_dpi.y);
+  context->SetDpi(96.0f, 96.0f);
 
   // The harness is the caller here, so it owns the draw session the renderer expects.
-  target->BeginDraw();
-  target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-  ofd::render::D2dRenderer renderer(device, fonts);
-  renderer.draw(list, target.Get(), scale);
-  check(target->EndDraw(), "ID2D1RenderTarget::EndDraw");
+  context->BeginDraw();
+  context->Clear(D2D1::ColorF(D2D1::ColorF::White));
+  ofd::render::D2dRenderer renderer(device, fonts,
+                                   images != nullptr ? images : &shared_image_cache());
+  renderer.draw(list, context, scale);
+  check(context->EndDraw(), "ID2D1DeviceContext::EndDraw");
 
-  ComPtr<IWICBitmapLock> lock;
-  const WICRect whole{0, 0, width, height};
-  check(bitmap->Lock(&whole, WICBitmapLockRead, lock.GetAddressOf()), "IWICBitmap::Lock");
-  UINT stride = 0;
-  check(lock->GetStride(&stride), "IWICBitmapLock::GetStride");
-  UINT buffer_size = 0;
-  BYTE* data = nullptr;
-  check(lock->GetDataPointer(&buffer_size, &data), "IWICBitmapLock::GetDataPointer");
+  context->SetDpi(previous_dpi.x, previous_dpi.y);
+  context->SetTarget(previous_target.Get());
 
-  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
-  if (stride < row_bytes || buffer_size < stride * static_cast<std::size_t>(height)) {
-    throw std::runtime_error("IWICBitmapLock buffer is smaller than the canvas");
-  }
+  // Reading the target back needs a copy into a bitmap the CPU may map.
+  ComPtr<ID2D1Bitmap1> staging;
+  check(context->CreateBitmap(size, nullptr, 0,
+                             pixel_properties(D2D1_BITMAP_OPTIONS_CPU_READ |
+                                              D2D1_BITMAP_OPTIONS_CANNOT_DRAW),
+                             staging.GetAddressOf()),
+        "ID2D1DeviceContext::CreateBitmap(staging)");
+  check(staging->CopyFromBitmap(nullptr, target_bitmap.Get(), nullptr),
+        "ID2D1Bitmap::CopyFromBitmap");
 
-  Bitmap result;
-  result.w = width;
-  result.h = height;
-  result.px.resize(row_bytes * static_cast<std::size_t>(height));
-  for (int y = 0; y < height; ++y) {
-    std::memcpy(result.px.data() + static_cast<std::size_t>(y) * row_bytes,
-                data + static_cast<std::size_t>(y) * stride, row_bytes);
-  }
+  D2D1_MAPPED_RECT mapped{};
+  check(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped), "ID2D1Bitmap::Map");
+  const Bitmap result = copy_rows(mapped.bits, mapped.pitch, width, height);
+  check(staging->Unmap(), "ID2D1Bitmap::Unmap");
   return result;
 }
 

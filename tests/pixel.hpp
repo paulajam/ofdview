@@ -11,10 +11,17 @@
 #include "ofd/display_list.hpp"
 
 namespace ofd::render {
+class D2dDevice;
 class FontProvider;
+class ImageCache;
 }
 
 namespace ofd::test {
+
+// The device the harness draws with. Direct2D bitmaps belong to the resource domain of the
+// device that made them, so a test that needs one of its own -- an ImageCache, say -- must
+// build it from this device; one built from another device is refused when it is drawn.
+ofd::render::D2dDevice& render_device();
 
 // One rendered canvas. `px` holds `h` rows of `w` pixels, four bytes each in the
 // premultiplied blue, green, red, alpha order a 32bppPBGRA WIC surface stores -- the same
@@ -28,12 +35,16 @@ struct Bitmap {
   const std::uint8_t* at(int x, int y) const;
 };
 
-// Draws `list` into a 32bppPBGRA WIC bitmap of `width_dip * scale` by `height_dip * scale`
-// pixels, cleared to opaque white first, and copies the result out. `fonts` is the provider
-// the text runs are shaped with; without one, text items are skipped. Throws
-// std::runtime_error when the target or the read-back fails.
+// Draws `list` into a 32bppPBGRA surface of `width_dip * scale` by `height_dip * scale`
+// pixels -- a bitmap target on render_device()'s context, the way the control paints --
+// cleared to opaque white first, and copies the result out. `fonts` is the provider the
+// text runs are shaped with; without one, text items are skipped. `images` is the cache the
+// image items are decoded through; without one, the harness lends its own, so a list
+// carrying image bytes draws either way. Throws std::runtime_error when the target or the
+// read-back fails.
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
-                           ofd::render::FontProvider* fonts = nullptr);
+                           ofd::render::FontProvider* fonts = nullptr,
+                           ofd::render::ImageCache* images = nullptr);
 
 // Number of pixels whose red, green and blue channels are all within `tol` of the given
 // values. Alpha is not compared: the canvas starts opaque white and stays opaque.

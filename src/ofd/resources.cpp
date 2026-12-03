@@ -117,7 +117,7 @@ void parse_draw_params(pugi::xml_node res_root, ResourceSet& out) {
   }
 }
 
-void parse_multimedias(pugi::xml_node res_root, ResourceSet& out) {
+void parse_multimedias(pugi::xml_node res_root, std::string_view res_dir, ResourceSet& out) {
   const pugi::xml_node multimedias = xml::child(res_root, xml::kOfdNs, "MultiMedias");
   for (const pugi::xml_node node : xml::children(multimedias, xml::kOfdNs, "MultiMedia")) {
     MultimediaRes media;
@@ -125,7 +125,12 @@ void parse_multimedias(pugi::xml_node res_root, ResourceSet& out) {
     if (media.id.empty()) {
       continue;
     }
-    media.media_file = attr_string(node, "MediaFile");
+    // MediaFile is relative to the Res document that declares it, like Font@BaseLoc, and
+    // the entry it resolves to is what the layout pass reads the picture from.
+    const std::string media_file = attr_string(node, "MediaFile");
+    if (!media_file.empty()) {
+      media.media_file = package_path(res_dir, media_file);
+    }
     out.multimedias[media.id] = std::move(media);
   }
 }
@@ -138,7 +143,7 @@ ResourceSet parse_res(pugi::xml_node res_root, std::string_view res_dir) {
   parse_fonts(res_root, res_dir, out);
   parse_color_spaces(res_root, out);
   parse_draw_params(res_root, out);
-  parse_multimedias(res_root, out);
+  parse_multimedias(res_root, res_dir, out);
   return out;
 }
 

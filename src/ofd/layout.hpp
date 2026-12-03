@@ -6,9 +6,10 @@
 // Everything a page draws is laid out here: each OFD TextCode becomes one glyph run at its
 // transformed origin with its font resolved and its embedded file loaded, each PathObject
 // becomes a path item with its `Data` parsed into segments, each ImageObject a placed
-// destination rectangle, and a layer that a PageBlock clips is bracketed by a
-// ClipItem/ClipPopItem pair. Colours are packed, dash and stroke lengths converted, and
-// every image resource the page references collected once into DisplayList::images.
+// destination rectangle whose image file is read out of the package, and a layer that a
+// PageBlock clips is bracketed by a ClipItem/ClipPopItem pair. Colours are packed, dash and
+// stroke lengths converted, and every image resource the page references collected once
+// into DisplayList::images.
 //
 // Matrices: only object CTMs exist in the model. An OFD 1.x PageBlock carries a Boundary
 // (the clip, modelled as Layer::clip) and a Layer carries no transform at all, so a
@@ -35,9 +36,10 @@ namespace ofd {
 // Everything layout_page() reads. `content` is the page's parsed Content.xml; `page` is
 // the size Document.xml declares, used only when the content carries no usable
 // PhysicalBox. A null `content` lays out an empty page, and a null `page` costs only that
-// fallback. `res` resolves Font references and may be null when the document declares no
-// resources. `fetch_entry` reads one package entry by name -- normally
-// Package::read_entry -- to load each embedded font the text references.
+// fallback. `res` resolves Font and MultiMedia references and may be null when the
+// document declares no resources. `fetch_entry` reads one package entry by name --
+// normally Package::read_entry -- to load each embedded font and each image file the page
+// references.
 struct LayoutInput {
   const PageContent* content{nullptr};
   const PageInfo* page{nullptr};
@@ -46,8 +48,10 @@ struct LayoutInput {
 };
 
 // Lays out one page. Never throws: an unresolvable font resource, an embedded font file
-// the package does not ship, and an exception of any kind from `fetch_entry` all degrade
-// the affected text to a system font and are counted in DisplayList::degraded_font_count.
+// the package does not ship, an image file it does not ship, and an exception of any kind
+// from `fetch_entry` all degrade the affected item -- text falls back to a system font and
+// is counted in DisplayList::degraded_font_count, an image request keeps empty bytes --
+// and the rest of the page still lays out.
 DisplayList layout_page(const LayoutInput& in);
 
 }  // namespace ofd

@@ -4,6 +4,7 @@
 #include <wrl/client.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "render/font_provider.hpp"
+#include "render/image_cache.hpp"
 
 namespace ofd::render {
 namespace {
@@ -297,9 +299,74 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const GlyphRunIte
   target->SetTransform(page_transform);
 }
 
+// One picture, stretched over its boundary and turned by the object CTM. Direct2D has no
+// source rectangle on a bitmap brush, so the brush's transform is what maps the bitmap's
+// own rectangle -- its whole surface, with clamp extend modes so nothing outside it ever
+// shows -- onto the destination: no tiling, no cropping, and an image that is smaller than
+// its box is scaled up rather than repeated.
+void draw_image(ID2D1RenderTarget* target, ImageCache& images, const DisplayList& list,
+                const ImageItem& item) {
+  if (!all_finite(item.transform) || !std::isfinite(item.dest_x) ||
+      !std::isfinite(item.dest_y) || !std::isfinite(item.dest_w) ||
+      !std::isfinite(item.dest_h)) {
+    return;
+  }
+  if (item.image_index < 0 ||
+      static_cast<std::size_t>(item.image_index) >= list.images.size()) {
+    return;
+  }
+  // A boundary with no area paints nothing, and so does a picture the cache could not
+  // decode: the page keeps the rest of its content either way.
+  if (item.dest_w == 0.0f || item.dest_h == 0.0f) {
+    return;
+  }
+
+  const ImageRequest& request = list.images[static_cast<std::size_t>(item.image_index)];
+  ID2D1Bitmap* const bitmap = images.get(request.resource_id, request.bytes);
+  if (bitmap == nullptr) {
+    return;
+  }
+
+  // A Boundary is a corner and two lengths, and a damaged document can write a negative
+  // one; folding the two corners into left/top/right/bottom keeps the rectangle drawable
+  // without moving it. The picture's own mirroring comes from its CTM, never from the sign
+  // of the boundary.
+  const float other_x = item.dest_x + item.dest_w;
+  const float other_y = item.dest_y + item.dest_h;
+  const float left = item.dest_w < 0.0f ? other_x : item.dest_x;
+  const float top = item.dest_h < 0.0f ? other_y : item.dest_y;
+  const float right = item.dest_w < 0.0f ? item.dest_x : other_x;
+  const float bottom = item.dest_h < 0.0f ? item.dest_y : other_y;
+  const D2D1_SIZE_F bitmap_size = bitmap->GetSize();
+  if (!(bitmap_size.width > 0.0f) || !(bitmap_size.height > 0.0f)) {
+    return;
+  }
+
+  // The brush pattern lives in the same space as the rectangle it fills, so the pattern is
+  // scaled from bitmap pixels to the boundary and then moved to its corner: the bitmap's
+  // own rectangle lands exactly on the destination rectangle.
+  const D2D1_BITMAP_BRUSH_PROPERTIES bitmap_properties = D2D1::BitmapBrushProperties(
+      D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+  const D2D1_BRUSH_PROPERTIES brush_properties = D2D1::BrushProperties(
+      1.0f, D2D1::Matrix3x2F::Scale((right - left) / bitmap_size.width,
+                                    (bottom - top) / bitmap_size.height) *
+                D2D1::Matrix3x2F::Translation(left, top));
+  ComPtr<ID2D1BitmapBrush> brush;
+  check(target->CreateBitmapBrush(bitmap, bitmap_properties, brush_properties,
+                                  brush.GetAddressOf()),
+        "ID2D1RenderTarget::CreateBitmapBrush");
+
+  D2D1_MATRIX_3X2_F page_transform = D2D1::Matrix3x2F::Identity();
+  target->GetTransform(&page_transform);
+  target->SetTransform(matrix_from(item.transform) * page_transform);
+  target->FillRectangle(D2D1::RectF(left, top, right, bottom), brush.Get());
+  target->SetTransform(page_transform);
+}
+
 }  // namespace
 
-D2dRenderer::D2dRenderer(D2dDevice& dev, FontProvider* fonts) : device_(dev), fonts_(fonts) {}
+D2dRenderer::D2dRenderer(D2dDevice& dev, FontProvider* fonts, ImageCache* images)
+    : device_(dev), fonts_(fonts), images_(images) {}
 
 void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float scale) {
   if (target == nullptr) {
@@ -349,13 +416,16 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
       }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       push_clip(target, factory, *clip, layers);
+    } else if (const auto* image = std::get_if<ImageItem>(&item)) {
+      if (images_ != nullptr) {
+        draw_image(target, *images_, list, *image);
+      }
     } else if (std::holds_alternative<ClipPopItem>(item)) {
       if (!layers.empty()) {
         target->PopLayer();
         layers.pop_back();
       }
     }
-    // ImageItem is drawn by the image task.
   }
   while (!layers.empty()) {
     target->PopLayer();

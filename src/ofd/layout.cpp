@@ -267,10 +267,11 @@ void add_path(const PathObject& path, DisplayList& list) {
 }
 
 // One ImageRequest per distinct MultiMedia resource: several ImageObjects may place the
-// same image, and the renderer should decode it once.
+// same image, and the renderer should decode it once. Each request carries the file itself,
+// read here so that painting a page never reopens the package.
 class ImageStore {
  public:
-  explicit ImageStore(DisplayList& list) : list_(list) {}
+  ImageStore(const LayoutInput& in, DisplayList& list) : in_(in), list_(list) {}
 
   int index_for(const std::string& resource_id) {
     const auto cached = index_by_id_.find(resource_id);
@@ -278,12 +279,35 @@ class ImageStore {
       return cached->second;
     }
     const int index = static_cast<int>(list_.images.size());
-    list_.images.push_back(ImageRequest{resource_id});
+    ImageRequest request;
+    request.resource_id = resource_id;
+    request.bytes = read_resource(resource_id);
+    list_.images.push_back(std::move(request));
     index_by_id_.emplace(resource_id, index);
     return index;
   }
 
  private:
+  // The encoded bytes of `resource_id`'s file, or empty when the tables do not hold the
+  // resource, when the package does not ship the entry, or when reading it fails. Nothing
+  // here may throw: a page whose image is missing still lays out, and the renderer leaves
+  // that one picture out.
+  std::vector<std::byte> read_resource(const std::string& resource_id) {
+    const MultimediaRes* const media =
+        in_.res == nullptr ? nullptr : in_.res->multimedia(resource_id);
+    if (media == nullptr || media->media_file.empty() || !in_.fetch_entry) {
+      return {};
+    }
+    try {
+      return in_.fetch_entry(media->media_file);
+    } catch (...) {
+      // Everything is caught, not just std::exception, so layout_page() can promise never
+      // to throw.
+      return {};
+    }
+  }
+
+  const LayoutInput& in_;
   DisplayList& list_;
   std::map<std::string, int> index_by_id_;
 };
@@ -343,7 +367,7 @@ DisplayList layout_page(const LayoutInput& in) {
   list.height_dip = mm_to_dip(height_mm);
 
   FontStore fonts(in, list);
-  ImageStore images(list);
+  ImageStore images(in, list);
   for (const Layer& layer : content.layers) {
     // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
     // of several blocks nests them in paint order: the pop always follows the items the

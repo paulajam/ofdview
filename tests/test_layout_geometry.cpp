@@ -2,7 +2,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -10,6 +12,7 @@
 #include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/resources.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
 #include "test_framework.hpp"
@@ -205,6 +208,52 @@ TEST(layout_image_object_uses_boundary_and_resource) {
   CHECK_EQ(second->image_index, 0);
   REQUIRE(list.images.size() == std::size_t{1});
   CHECK_EQ(list.images[0].resource_id, std::string("12"));
+}
+
+TEST(layout_image_request_carries_resource_bytes) {
+  // The layout pass reads each distinct image file out of the package once, so the renderer
+  // never has to touch the archive or the disk while painting. A resource the package does
+  // not ship costs that image's bytes and nothing else: the page still lays out.
+  ofd::ResourceSet resources;
+  resources.multimedias.emplace("12", ofd::MultimediaRes{"12", "Pages/Images/a.png"});
+  resources.multimedias.emplace("13", ofd::MultimediaRes{"13", "Pages/Images/gone.png"});
+
+  std::vector<std::string> fetched;
+  LayoutInput in;
+  in.res = &resources;
+  in.fetch_entry = [&fetched](std::string_view entry) -> std::vector<std::byte> {
+    fetched.emplace_back(entry);
+    if (entry == "Pages/Images/a.png") {
+      return {std::byte{1}, std::byte{2}, std::byte{3}};
+    }
+    throw std::runtime_error("not in the package");
+  };
+
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
+  ImageObject repeat = image;
+  ImageObject missing;
+  missing.resource_id = "13";
+  missing.boundary = BBox{5.0f, 5.0f, 5.0f, 5.0f};
+
+  PageContent page;
+  page.width_mm = 210.0f;
+  page.height_mm = 297.0f;
+  page.layers.push_back(Layer{{image, repeat, missing}, std::nullopt});
+  in.content = &page;
+  const DisplayList list = ofd::layout_page(in);
+
+  REQUIRE(list.images.size() == std::size_t{2});
+  CHECK_EQ(list.images[0].resource_id, std::string("12"));
+  CHECK_EQ(list.images[0].bytes.size(), std::size_t{3});
+  CHECK_EQ(static_cast<int>(list.images[0].bytes[0]), 1);
+  // One read per distinct resource, not per placement.
+  CHECK_EQ(fetched.size(), std::size_t{2});
+
+  // A file the package does not ship leaves empty bytes rather than failing the page.
+  CHECK_EQ(list.images[1].resource_id, std::string("13"));
+  CHECK(list.images[1].bytes.empty());
 }
 
 TEST(layout_clip_from_pageblock_boundary) {

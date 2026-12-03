@@ -9,6 +9,10 @@
 #endif
 #include <windows.h>
 
+#include <objbase.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -548,6 +552,112 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
     }
   }
   return font;
+}
+
+namespace {
+
+// WIC and the imaging formats need COM. The renderer initialises it for its own use, but a
+// test may encode a fixture before it ever creates a device, so this is done here too; a
+// second call in the same apartment is harmless.
+void initialise_com_once() {
+  struct Once {
+    Once() {
+      static_cast<void>(
+          ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+    }
+  };
+  static Once once;
+}
+
+void check_wic(HRESULT hr, const char* what) {
+  if (FAILED(hr)) {
+    char code[16];
+    std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
+    throw std::runtime_error(std::string("test image encoder: ") + what +
+                             " failed (HRESULT " + code + ')');
+  }
+}
+
+// One flat-colour image, written by the WIC encoder for `container` and returned as the
+// encoded file. The image tests decode it again, so the fixture and the decoder never share
+// hand-written bytes that could be wrong in the same way twice.
+std::vector<std::byte> encode_flat_image(REFGUID container, UINT width, UINT height,
+                                         std::uint8_t red, std::uint8_t green,
+                                         std::uint8_t blue) {
+  initialise_com_once();
+  Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+  check_wic(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(factory.GetAddressOf())),
+            "CoCreateInstance(CLSID_WICImagingFactory)");
+
+  // An HGlobal-backed stream keeps the encoded file in memory, where a test can read it
+  // back without a temporary file.
+  Microsoft::WRL::ComPtr<IStream> stream;
+  check_wic(::CreateStreamOnHGlobal(nullptr, TRUE, stream.GetAddressOf()),
+            "CreateStreamOnHGlobal");
+
+  Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+  check_wic(factory->CreateEncoder(container, nullptr, encoder.GetAddressOf()),
+            "IWICImagingFactory::CreateEncoder");
+  check_wic(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache),
+            "IWICBitmapEncoder::Initialize");
+
+  Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+  Microsoft::WRL::ComPtr<IPropertyBag2> options;
+  check_wic(encoder->CreateNewFrame(frame.GetAddressOf(), options.GetAddressOf()),
+            "IWICBitmapEncoder::CreateNewFrame");
+  check_wic(frame->Initialize(options.Get()), "IWICBitmapFrameEncode::Initialize");
+  check_wic(frame->SetSize(width, height), "IWICBitmapFrameEncode::SetSize");
+
+  // JPEG has no alpha channel and takes BGR; PNG takes BGRA. The encoder is allowed to
+  // pick a different format than the one asked for, and then the pixels below would be
+  // the wrong layout, so anything else is an error rather than a silent bad fixture.
+  WICPixelFormatGUID format = IsEqualGUID(container, GUID_ContainerFormatJpeg)
+                                  ? GUID_WICPixelFormat24bppBGR
+                                  : GUID_WICPixelFormat32bppBGRA;
+  check_wic(frame->SetPixelFormat(&format), "IWICBitmapFrameEncode::SetPixelFormat");
+  const bool has_alpha = static_cast<bool>(IsEqualGUID(format, GUID_WICPixelFormat32bppBGRA));
+  if (!has_alpha && !IsEqualGUID(format, GUID_WICPixelFormat24bppBGR)) {
+    throw std::runtime_error("test image encoder: the encoder picked an unexpected format");
+  }
+
+  const std::size_t channels = has_alpha ? 4u : 3u;
+  const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+  std::vector<BYTE> pixels(count * channels, 0);
+  for (std::size_t index = 0; index < count; ++index) {
+    pixels[index * channels + 0] = blue;
+    pixels[index * channels + 1] = green;
+    pixels[index * channels + 2] = red;
+    if (has_alpha) {
+      pixels[index * channels + 3] = 0xFF;
+    }
+  }
+  check_wic(frame->WritePixels(height, static_cast<UINT>(width * channels),
+                               static_cast<UINT>(pixels.size()), pixels.data()),
+            "IWICBitmapFrameEncode::WritePixels");
+  check_wic(frame->Commit(), "IWICBitmapFrameEncode::Commit");
+  check_wic(encoder->Commit(), "IWICBitmapEncoder::Commit");
+
+  STATSTG stat{};
+  check_wic(stream->Stat(&stat, STATFLAG_NONAME), "IStream::Stat");
+  LARGE_INTEGER start{};
+  check_wic(stream->Seek(start, STREAM_SEEK_SET, nullptr), "IStream::Seek");
+  std::vector<std::byte> bytes(static_cast<std::size_t>(stat.cbSize.QuadPart));
+  ULONG read = 0;
+  check_wic(stream->Read(bytes.data(), static_cast<ULONG>(bytes.size()), &read),
+            "IStream::Read");
+  bytes.resize(read);
+  return bytes;
+}
+
+}  // namespace
+
+std::vector<std::byte> encode_png_red_4x4() {
+  return encode_flat_image(GUID_ContainerFormatPng, 4, 4, 255, 0, 0);
+}
+
+std::vector<std::byte> encode_jpeg_red_8x8() {
+  return encode_flat_image(GUID_ContainerFormatJpeg, 8, 8, 255, 0, 0);
 }
 
 }  // namespace ofd::test

@@ -1,8 +1,7 @@
 #pragma once
 
 // The Direct2D renderer: turns a platform-independent DisplayList into Direct2D draw
-// calls. Paths, clip regions and text runs are drawn here; images are left to the task that
-// decodes them.
+// calls. Paths, clip regions, text runs and images are drawn here.
 
 #include <stdexcept>
 
@@ -14,6 +13,7 @@ struct ID2D1RenderTarget;
 namespace ofd::render {
 
 class FontProvider;
+class ImageCache;
 
 // Anything the renderer cannot carry on from: a bad argument, or a Direct2D call that
 // failed -- including a target that has to be recreated after a device-lost.
@@ -26,8 +26,13 @@ class D2dRenderer {
  public:
   // `fonts` maps a GlyphRunItem's characters to glyphs, and is handed the list's embedded
   // fonts before the runs are drawn. Without one, text items are skipped -- embedded fonts
-  // included -- and the rest of the page still draws.
-  explicit D2dRenderer(D2dDevice& dev, FontProvider* fonts = nullptr);
+  // included -- and the rest of the page still draws. `images` decodes and remembers the
+  // bitmaps ImageItems place; without one, image items are skipped for the same reason.
+  // Its bitmaps belong to `dev`, so they only draw onto a target built from that same
+  // device -- its context, in practice -- and a target of another resource domain, such as
+  // a WIC bitmap render target, refuses them.
+  explicit D2dRenderer(D2dDevice& dev, FontProvider* fonts = nullptr,
+                       ImageCache* images = nullptr);
 
   // Draws the whole list onto `target`, which must already be inside a draw session: the
   // caller owns BeginDraw/EndDraw, because only it knows when the session has to end -- a
@@ -45,6 +50,7 @@ class D2dRenderer {
  private:
   D2dDevice& device_;
   FontProvider* fonts_;
+  ImageCache* images_;
 };
 
 }  // namespace ofd::render

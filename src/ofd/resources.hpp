@@ -53,9 +53,9 @@ struct DrawParamRes {
   std::string dash_pattern;
 };
 
-// One `ofd:MultiMedia` entry. `media_file` is the MediaFile attribute exactly as the
-// document writes it, which OFD defines relative to the directory of the Res document
-// that declares it; unlike an embedded font it is not resolved here.
+// One `ofd:MultiMedia` entry. `media_file` is the package-relative entry name of the file
+// the entry names, resolved against the directory of the Res document that declares it,
+// exactly as FontRes::base_loc is; empty when the document leaves MediaFile out.
 struct MultimediaRes {
   std::string id;
   std::string media_file;
@@ -79,9 +79,10 @@ struct ResourceSet {
 // layer models still yields the entries it does understand. An empty node yields an
 // empty set.
 //
-// A Res document's BaseLoc is relative to the file that declares it, which a node alone
-// cannot know: parse_resources() therefore treats it as relative to the package root.
-// Use load_resources() to read a package, where both directories are known.
+// A Res document's BaseLocs -- a font's and a multimedia's alike -- are relative to the
+// file that declares them, which a node alone cannot know: parse_resources() therefore
+// treats them as relative to the package root. Use load_resources() to read a package,
+// where both directories are known.
 ResourceSet parse_resources(pugi::xml_node res_root);
 
 // The merged tables of `pkg`: PublicRes first, then DocumentRes, whose entries replace

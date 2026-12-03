@@ -161,6 +161,23 @@ TEST(resources_parse_drawparam_and_multimedia) {
   CHECK(resources.multimedia("missing") == nullptr);
 }
 
+TEST(resources_multimedia_media_file_resolves_against_res_dir) {
+  // A MediaFile sits next to the Res document that declares it, so its package entry is the
+  // Res directory plus MediaFile -- the same rule Font@BaseLoc follows, and the renderer
+  // needs it because it reads the picture by entry name.
+  const std::vector<std::byte> zip = make_resource_ofd(
+      {}, "Res/DocumentRes.xml",
+      {{"Doc_0/Res/DocumentRes.xml",
+        ofd_res_xml("<ofd:MultiMedias>"
+                    "<ofd:MultiMedia ID=\"20\" Type=\"Image\" MediaFile=\"Images/a.png\"/>"
+                    "</ofd:MultiMedias>")}});
+  const ofd::ResourceSet resources = load(zip);
+
+  const ofd::MultimediaRes* const media = resources.multimedia("20");
+  REQUIRE(media != nullptr);
+  CHECK_EQ(media->media_file, std::string("Doc_0/Res/Images/a.png"));
+}
+
 TEST(resources_document_overrides_public) {
   // The two Res files sit in different directories and both declare a font BaseLoc,
   // so a merge that resolved every font against one shared directory would show up in

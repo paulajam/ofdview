@@ -98,9 +98,13 @@ struct ClipItem {
 struct ClipPopItem {};
 
 // One image the renderer has to decode, named by the OFD MultiMedia resource the page
-// references; ImageItem::image_index indexes these.
+// references; ImageItem::image_index indexes these. `bytes` is the encoded file (PNG,
+// JPEG, ...) as the layout pass read it out of the package, so the renderer never touches
+// the archive or the disk; it is empty when the document names no resource the tables
+// know, or one the package does not ship, and the image is then simply not painted.
 struct ImageRequest {
   std::string resource_id;
+  std::vector<std::byte> bytes;
 };
 
 // One embedded font file the renderer can register, indexed by
