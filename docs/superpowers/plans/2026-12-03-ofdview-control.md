@@ -934,7 +934,9 @@ Expected: 链接失败（`ofd_view_create` 未定义）。
 
 - [ ] **Step 3: 实现**
 
-注册窗口类 `L"OfdViewControl"`（`CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS`，`WndProc` 由 `GWLP_USERDATA` 取 `ViewCore`）。`ofd_view_options{uint32_t struct_size; uint32_t background_argb; uint32_t page_gap_dip;}`，`struct_size` 用于向后兼容（小于当前值则缺失字段用默认）。`on_paint`：`GetClientRect` → 若无 `ID2D1HwndRenderTarget` 则 `factory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, ..., dpi, dpi), D2D1::HwndRenderTargetProperties(hwnd, size, D2D1_PRESENT_OPTIONS_NONE))`；`BeginDraw` → 背景 → 逐可见页 `SetTransform(Translate(0, page_top) * Scale(zoom))` → `D2dRenderer::draw` → `EndDraw`；`D2DERR_RECREATE_TARGET` 时释放 target 并 `InvalidateRect` 重试一次。`WM_SIZE` 时 `Resize` target 并按 `fit_width` 重算 zoom。DPI 用 `GetDpiForWindow`，`WM_DPICHANGED` 后重建 target 与布局。
+注册窗口类 `L"OfdViewControl"`（`CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS`，`WndProc` 由 `GWLP_USERDATA` 取 `ViewCore`）。`ofd_view_options{uint32_t struct_size; uint32_t background_argb; uint32_t page_gap_dip;}`，`struct_size` 用于向后兼容（小于当前值则缺失字段用默认）。
+**绘制方式（Task 12 复审后改定，不要用 `ID2D1HwndRenderTarget`）**：缓存的图片位图属于 `D2dDevice` 的资源域，而工厂创建的 `HwndRenderTarget` 属于另一个资源域，`CreateBitmapBrush` 会返回 `D2DERR_WRONG_RESOURCE_DOMAIN`，导致整页绘制抛错。因此：`dxgi_factory->CreateSwapChainForHwnd(device->dxgi_device(), hwnd, ...)`（`DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL`、`DXGI_FORMAT_B8G8R8A8_UNORM`、2 个缓冲）→ `context->CreateBitmapFromDxgiSurface(back_buffer, {TARGET|CANNOT_DRAW})` → `context->SetTarget(target)`；`on_paint` 里 `BeginDraw` → 背景 → 逐可见页 `SetTransform(Translate(0, page_top) * Scale(zoom))` → `D2dRenderer::draw` → `EndDraw` → `ReleaseTarget` → `swap_chain->Present(1, 0)`。
+`WM_SIZE` 时 `ReleaseTarget` + `ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)` + 重建 target，并按 `fit_width` 重算 zoom；`DXGI_ERROR_DEVICE_REMOVED` / `D2DERR_RECREATE_TARGET` 时重建 `D2dDevice`、`FontProvider`、`ImageCache` 与 swap chain 后重绘一次（图片缓存属于旧设备域，必须一起丢弃）。DPI 用 `GetDpiForWindow`，`WM_DPICHANGED` 后重建 swap chain 尺寸与布局。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -1036,7 +1038,7 @@ Expected: 编译失败。
 
 - [ ] **Step 3: 实现**
 
-`render_to_bitmap`：WIC 位图 render target（`D2D1CreateFactory` + `IWICImagingFactory::CreateBitmap` + `factory->CreateWicBitmapRenderTarget`），白底 → `D2dRenderer::draw` → 复制 `Lock` 得到的 PBGRA 缓冲到 `CoTaskMemAlloc` 内存返回（`free_bitmap` 用 `CoTaskMemFree`）。`ofd::View` 只做句柄封装 + 错误码转 `ofd::Error`（`std::runtime_error` 派生，`what()` 为 `last_error`）。demo：`WinMain` + 工具栏（打开、上一页、下一页、缩放组合框、适合宽度）+ 状态栏页码，拖放文件（`WM_DROPFILES`）。
+`render_to_bitmap`：**不用 `CreateWicBitmapRenderTarget`**（与 Task 13 同样的资源域问题）：`context->CreateBitmap(D2D1::SizeU(w,h), nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, PBGRA, dpi, dpi))` → `context->SetTarget(bitmap)` → 白底 → `D2dRenderer::draw` → `ReleaseTarget`；再用一块 `D2D1_BITMAP_OPTIONS_CPU_READ | CANNOT_DRAW` 的位图 `CopyFromBitmap` 后 `Map(D2D1_MAP_OPTIONS_READ)` 取像素（与 `tests/pixel.cpp` 的读回路径一致），复制到 `CoTaskMemAlloc` 内存返回（`free_bitmap` 用 `CoTaskMemFree`）。`ofd::View` 只做句柄封装 + 错误码转 `ofd::Error`（`std::runtime_error` 派生，`what()` 为 `last_error`）。demo：`WinMain` + 工具栏（打开、上一页、下一页、缩放组合框、适合宽度）+ 状态栏页码，拖放文件（`WM_DROPFILES`）。
 
 - [ ] **Step 4: 跑测试并手工验收 demo**
 
