@@ -28,10 +28,9 @@ target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
 # Direct2D, DirectWrite, WIC and the D3D11/DXGI device they sit on are Windows system
 # libraries; ole32 is COM, which WIC and the imaging formats need. user32 and gdi32 are the
-# window itself, gdi32 the BeginPaint/EndPaint pair around a frame. shlwapi is the export
-# path's later dependency.
+# window itself, gdi32 the BeginPaint/EndPaint pair around a frame.
 target_link_libraries(ofdview PUBLIC ofd_pugixml d2d1 dwrite windowscodecs ole32 d3d11 dxgi
-                              user32 gdi32 shlwapi PRIVATE ofd_zlib)
+                              user32 gdi32 PRIVATE ofd_zlib)
 if(MSVC)
   # /utf-8: sources are pure ASCII, but the compiler's default code page would still
   # turn one stray non-ASCII byte into a C4819 diagnostic that /WX rejects.
@@ -49,7 +48,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_render_path.cpp tests/test_font_provider.cpp
                            tests/test_render_text.cpp tests/test_image_cache.cpp
                            tests/test_render_image.cpp tests/test_view.cpp
-                           tests/test_view_input.cpp)
+                           tests/test_view_input.cpp tests/test_export.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
 if(MSVC)

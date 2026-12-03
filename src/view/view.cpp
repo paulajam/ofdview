@@ -916,10 +916,11 @@ HRESULT ViewCore::paint_pages() {
 }
 
 bool render_page_to_bitmap(ViewCore& view, int page, float zoom, int* w, int* h, int* stride,
-                           std::vector<std::uint8_t>* out) {
+                           std::vector<std::uint8_t>* out, std::uint32_t background_argb) {
   if (w == nullptr || h == nullptr || stride == nullptr || out == nullptr) {
     return false;
   }
+  debug_assert_ui_thread(view.hwnd);
   *w = 0;
   *h = 0;
   *stride = 0;
@@ -971,7 +972,7 @@ bool render_page_to_bitmap(ViewCore& view, int page, float zoom, int* w, int* h,
 
     context->BeginDraw();
     restore.draw_open = true;
-    context->Clear(color_from_argb(view.options.background_argb));
+    context->Clear(color_from_argb(background_argb));
     view.renderer->draw(list, context, scale);
     const HRESULT ended = context->EndDraw();
     restore.draw_open = false;

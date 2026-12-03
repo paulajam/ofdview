@@ -264,12 +264,14 @@ inline ViewCore* core_of(ofd_view* handle) noexcept {
 // tests read back through. `zoom` is the caller's, not the view's, and the view's DPI is
 // applied on top of it, so the bitmap is what the control would show at that zoom. The result
 // is `*w` by `*h` pixels, `*stride` bytes per row of a tightly packed 32bpp PBGRA buffer (the
-// byte order a 0xAARRGGBB word stores), cleared to the view's background colour first.
+// byte order a 0xAARRGGBB word stores), cleared to `background_argb` first -- opaque white,
+// which is what the export API hands a host that prints.
 //
 // Returns false -- with the out parameters zeroed and the buffer empty -- when there is no
 // document, the page is out of range, or Direct2D fails. Unused by the control itself; this is
-// what the export API in Task 15 wraps and what the control's tests assert on.
+// what the export API wraps and what the control's tests assert on.
 bool render_page_to_bitmap(ViewCore& view, int page, float zoom, int* w, int* h, int* stride,
-                           std::vector<std::uint8_t>* out);
+                           std::vector<std::uint8_t>* out,
+                           std::uint32_t background_argb = 0xFFFFFFFFu);
 
 }  // namespace ofd::ui

@@ -5,11 +5,16 @@
 // a C caller has nowhere to catch one. Every exported function is wrapped that way, including
 // the ones whose return type cannot carry a status: they answer 0, null or an empty string.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+#include <objbase.h>
 
 #include "ofd/content.hpp"
 #include "ofd/package.hpp"
@@ -18,6 +23,17 @@
 namespace {
 
 using ofd::ui::ViewCore;
+
+// What an exported page is drawn over: opaque white, whatever background colour the control was
+// created with. An export is a picture of the page -- a host saves it, prints it, embeds it in a
+// report -- and a page whose pixels depended on the control's chrome would not be.
+constexpr std::uint32_t kExportBackgroundArgb = 0xFFFFFFFFu;
+
+// The zoom range ofd_view_set_zoom() keeps the control to. The export keeps to it as well: a
+// host asking for a page at a zoom the control cannot show has made a mistake worth reporting,
+// and the bitmap of one it accepted is a size Direct2D can make.
+constexpr float kMinExportZoom = 0.1f;
+constexpr float kMaxExportZoom = 8.0f;
 
 // Reads the caller's options structure, honouring struct_size: a field past the end of what
 // the caller's header knows about is past the end of what it allocated, so it keeps the
@@ -224,6 +240,66 @@ void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* us
     return;
   }
   core->set_event_callback(callback, user);
+}
+
+ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd_bitmap* out) {
+  if (out == nullptr) {
+    return OFD_E_INVALID_ARG;
+  }
+  *out = ofd_bitmap{};
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return OFD_E_INVALID_ARG;
+  }
+  // A page the document does not have and a zoom the control has no such value for are the
+  // caller's mistake rather than a failure to draw, which is the status ofd_view_go_to_page()
+  // answers an index outside the document with as well.
+  if (!std::isfinite(zoom) || zoom < kMinExportZoom || zoom > kMaxExportZoom ||
+      !core->package || index0 < 0 || index0 >= core->page_count()) {
+    note_failure(core, "the page could not be rendered: no such page, or no such zoom");
+    return OFD_E_INVALID_ARG;
+  }
+  try {
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+    std::vector<std::uint8_t> pixels;
+    if (!ofd::ui::render_page_to_bitmap(*core, index0, zoom, &width, &height, &stride, &pixels,
+                                        kExportBackgroundArgb)) {
+      note_failure(core, "the page could not be rendered");
+      return OFD_E_RENDER_FAILED;
+    }
+    // The COM task allocator: the buffer is freed with CoTaskMemFree, which is what
+    // ofd_view_free_bitmap() does, and the one a host hands over if it takes the pixels into
+    // something of its own.
+    void* const buffer = ::CoTaskMemAlloc(pixels.size());
+    if (buffer == nullptr) {
+      note_failure(core, "out of memory while exporting the page");
+      return OFD_E_NO_MEMORY;
+    }
+    std::memcpy(buffer, pixels.data(), pixels.size());
+    out->width = static_cast<std::uint32_t>(width);
+    out->height = static_cast<std::uint32_t>(height);
+    out->stride = static_cast<std::uint32_t>(stride);
+    out->pixels = static_cast<std::uint8_t*>(buffer);
+    return OFD_OK;
+  } catch (const std::bad_alloc&) {
+    note_failure(core, "out of memory while exporting the page");
+    return OFD_E_NO_MEMORY;
+  } catch (...) {
+    note_failure(core, "the page could not be exported");
+    return OFD_E_RENDER_FAILED;
+  }
+}
+
+void ofd_view_free_bitmap(ofd_bitmap* bitmap) {
+  if (bitmap == nullptr) {
+    return;
+  }
+  if (bitmap->pixels != nullptr) {
+    ::CoTaskMemFree(bitmap->pixels);
+  }
+  *bitmap = ofd_bitmap{};
 }
 
 }  // extern "C"

@@ -177,6 +177,46 @@ const char* ofd_view_last_error(ofd_view* view);
 // until it is replaced or the view is destroyed.
 void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user);
 
+// One page as ofd_view_render_to_bitmap() hands it over: what a host saves, prints or hands to
+// its own imaging code.
+//
+// `pixels` holds `height` rows of `width` pixels. A pixel is four bytes in premultiplied blue,
+// green, red, alpha order -- the byte order a 0xAARRGGBB word stores, and the layout of a
+// 32bppPBGRA surface -- so a word read as one 32-bit little-endian value is 0xAARRGGBB again.
+// `stride` is the distance from one row to the next in bytes, and the rows are tightly packed:
+// it is always `width * 4`, with no padding after a row's last pixel.
+//
+// The buffer belongs to the caller from the moment ofd_view_render_to_bitmap() answers OFD_OK,
+// and is released with ofd_view_free_bitmap(), which is CoTaskMemFree underneath: a host that
+// keeps the pixels in a COM object of its own can take the buffer over as it stands.
+typedef struct ofd_bitmap {
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  uint8_t* pixels;
+} ofd_bitmap;
+
+// Renders page `index0`, counted from 0, into *out: the pixels the control would show for that
+// page at `zoom`, where 1.0 is 100%. The view's DPI scaling applies on top of `zoom` the way it
+// does on screen, and the bitmap is cleared to opaque white before the page is drawn, so what a
+// host prints does not depend on the background colour the control was created with.
+//
+// Called on the control's thread, like every other function here, because the render goes
+// through the control's own device.
+//
+// Fails with OFD_E_INVALID_ARG -- *out zeroed -- when `view` or `out` is null, no document is
+// open, `index0` is not a page of it, or `zoom` is outside [0.1, 8.0], the range
+// ofd_view_set_zoom() keeps the control to; with OFD_E_NO_MEMORY when the buffer cannot be
+// allocated; and with OFD_E_RENDER_FAILED when the page could not be drawn. A failed call
+// leaves *out zeroed, so there is nothing to free, and the reason is in
+// ofd_view_last_error().
+ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd_bitmap* out);
+
+// Frees the pixels of a bitmap ofd_view_render_to_bitmap() filled, and zeroes the structure so
+// the same one may be rendered into again. Passing null, or a bitmap that holds no pixels, does
+// nothing.
+void ofd_view_free_bitmap(ofd_bitmap* bitmap);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
