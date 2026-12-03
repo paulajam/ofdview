@@ -1100,16 +1100,25 @@ LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
         }
         return 0;
       case WM_DPICHANGED:
+        // A host forwards this message to the control when it wants the new DPI to arrive at
+        // once. Its lparam is the rectangle the system suggests for the window the message was
+        // meant for -- the host's own frame -- so a control that moved itself onto it would jump
+        // out of the layout its host gave it. Only the DPI is taken here; the system tells the
+        // child about the change itself through WM_DPICHANGED_AFTERPARENT.
         if (core != nullptr) {
-          const auto* const suggested = reinterpret_cast<const RECT*>(lparam);
-          if (suggested != nullptr) {
-            ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
-                           suggested->right - suggested->left,
-                           suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
-          }
           RECT client{};
           ::GetClientRect(hwnd, &client);
           core->on_dpi_changed(HIWORD(wparam), client.right, client.bottom);
+        }
+        return 0;
+      case WM_DPICHANGED_AFTERPARENT:
+        // Sent to every child whose parent moved to a monitor of another DPI, so the control
+        // picks the new scale up without the host forwarding anything. The message carries no
+        // DPI of its own: the window's is asked for.
+        if (core != nullptr) {
+          RECT client{};
+          ::GetClientRect(hwnd, &client);
+          core->on_dpi_changed(dpi_of(hwnd), client.right, client.bottom);
         }
         return 0;
       case WM_DESTROY:

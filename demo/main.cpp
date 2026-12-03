@@ -202,7 +202,6 @@ class DemoApp {
   void step_page(int delta);
   void open_file_dialog();
   void drop_files(HDROP drop);
-  void forward_dpi_change(WPARAM wparam);
   void update_page_text();
   void set_page_text(const std::wstring& text);
   void show_error(const wchar_t* what, const ofd::Error& error);
@@ -278,13 +277,15 @@ LRESULT DemoApp::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
       command(static_cast<int>(LOWORD(wparam)), static_cast<int>(HIWORD(wparam)));
       return 0;
     case WM_DPICHANGED: {
+      // The rectangle is the one the system suggests for this frame at the new scale; the
+      // control is a child of it and is sent WM_DPICHANGED_AFTERPARENT by Windows, so nothing
+      // here has to pass the change on.
       const auto* const suggested = reinterpret_cast<const RECT*>(lparam);
       if (suggested != nullptr) {
         ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                        suggested->right - suggested->left,
                        suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
       }
-      forward_dpi_change(wparam);
       return 0;
     }
     case WM_DROPFILES:
@@ -467,18 +468,6 @@ void DemoApp::drop_files(HDROP drop) {
     }
   }
   ::DragFinish(drop);
-}
-
-void DemoApp::forward_dpi_change(WPARAM wparam) {
-  if (!view_.has_value()) {
-    return;
-  }
-  // Windows sends WM_DPICHANGED to the top-level window only, and the control is a child: the
-  // host passes it on with the rectangle the control keeps, in its parent's client coordinates.
-  RECT place{};
-  ::GetWindowRect(view_->hwnd(), &place);
-  ::MapWindowPoints(nullptr, frame_, reinterpret_cast<POINT*>(&place), 2);
-  ::SendMessageW(view_->hwnd(), WM_DPICHANGED, wparam, reinterpret_cast<LPARAM>(&place));
 }
 
 void DemoApp::view_event(void* user, const ofd_event* event) {

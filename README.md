@@ -74,10 +74,10 @@ ofd_view_destroy(view);                         // before your frame window is d
 ```
 
 The control paints itself and reads only its own messages (`WM_PAINT`, `WM_SIZE`,
-`WM_MOUSEWHEEL`, `WM_KEYDOWN`, and `WM_DPICHANGED`, which Windows sends to the top-level
-window only): the host sizes and places it like any other child, and forwards the wheel
-and the DPI change if it wants those to reach the pages. It never pumps messages, never
-creates a thread and never destroys itself.
+`WM_MOUSEWHEEL`, `WM_KEYDOWN`, and `WM_DPICHANGED_AFTERPARENT`, which Windows sends to the
+child itself when the monitor's scale changes): the host sizes and places it like any other
+child, and forwards the wheel if it wants that to reach the pages. It never pumps messages,
+never creates a thread and never destroys itself.
 
 Every call belongs to the thread that owns the control's window. Nothing throws: a failure
 comes back as an `ofd_status` (`OFD_OK` is 0, every failure is positive) and the readable

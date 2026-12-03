@@ -7,7 +7,9 @@
 // The control is an ordinary child window of the host's own window. It never pumps
 // messages, never creates a thread and never destroys itself: the host destroys it with
 // ofd_view_destroy. Everything it needs it reads from its own messages (WM_PAINT, WM_SIZE,
-// WM_DPICHANGED), so a host that forwards nothing still gets a working control.
+// WM_MOUSEWHEEL, WM_KEYDOWN, and WM_DPICHANGED_AFTERPARENT for a monitor change, which
+// Windows sends to the child itself), so a host that forwards nothing still gets a working
+// control.
 //
 // A view outlives its window. If the host destroys the control's window some other way -- by
 // destroying its parent, which destroys the child with it -- the handle stays valid and keeps

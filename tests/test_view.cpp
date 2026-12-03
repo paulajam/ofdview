@@ -398,6 +398,38 @@ TEST(view_dpi_150_scales_correctly) {
   CHECK(std::abs(at_150.height * 2 - at_96.height * 3) <= 2);
 }
 
+TEST(view_forwarded_dpi_change_moves_no_window) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 300);
+  view.core()->on_dpi_changed(96, 400, 300);
+
+  RECT before{};
+  REQUIRE(::GetWindowRect(ofd_view_hwnd(view.get()), &before) != FALSE);
+
+  // A host forwards WM_DPICHANGED to the control, as the README asks of a host that wants the
+  // new DPI to arrive at once. The message carries the rectangle the *system* suggests for the
+  // window it was sent to -- the host's own frame -- so a control that moved itself onto it
+  // would jump out of the host's layout. The control takes the DPI and nothing else.
+  RECT suggested{0, 0, 640, 480};
+  ::SendMessage(ofd_view_hwnd(view.get()), WM_DPICHANGED, MAKEWPARAM(144, 144),
+                reinterpret_cast<LPARAM>(&suggested));
+
+  RECT after{};
+  REQUIRE(::GetWindowRect(ofd_view_hwnd(view.get()), &after) != FALSE);
+  CHECK_EQ(after.left, before.left);
+  CHECK_EQ(after.top, before.top);
+  CHECK_EQ(after.right, before.right);
+  CHECK_EQ(after.bottom, before.bottom);
+  // The DPI itself did arrive: the control scales its pages by it.
+  CHECK_EQ(view.core()->dpi, 144u);
+  CHECK_EQ(view.core()->dpi_scale(), 1.5f);
+}
+
 TEST(view_device_lost_recreates_target) {
   MessageWindow host;
   View view(host.get());
