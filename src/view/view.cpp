@@ -26,6 +26,15 @@ constexpr float kMaxZoom = 8.0f;
 constexpr std::size_t kPageCacheLimit = 3;
 // What a window without a usable DPI is measured at, and the DPI the device context works in.
 constexpr UINT kBaseDpi = 96;
+// How far one line of scroll is, in DIP. The control has no text size of its own to measure, so
+// the line the system's wheel setting counts in is the nominal one every document viewer picks.
+constexpr float kScrollLineDip = 16.0f;
+// One wheel notch when the system asks for no line count at all -- no wheel settings read, or a
+// line count of zero, which a mouse driver that scrolls nothing reports.
+constexpr float kScrollNotchDip = 120.0f;
+// One notch of the ctrl+wheel: enough of a step to see, small enough to stay on the same part of
+// the page.
+constexpr float kZoomPerNotch = 1.2f;
 
 [[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
   char code[16];
@@ -71,6 +80,21 @@ float clamp_zoom(float value) noexcept {
     return 1.0f;
   }
   return std::clamp(value, kMinZoom, kMaxZoom);
+}
+
+// How far one wheel notch scrolls, in DIP: the number of lines the system asks a notch to be worth
+// -- WHEEL_PAGESCROLL when it is worth a page -- or the fixed notch of a system that does not say.
+float notch_scroll_dip(float client_dip_height) noexcept {
+  UINT lines = 0;
+  if (::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) {
+    if (lines == WHEEL_PAGESCROLL) {
+      return client_dip_height > 0.0f ? client_dip_height : kScrollNotchDip;
+    }
+    if (lines > 0) {
+      return static_cast<float>(lines) * kScrollLineDip;
+    }
+  }
+  return kScrollNotchDip;
 }
 
 // A canvas smaller than one pixel still needs a pixel, and the pixel count is what a target
@@ -199,6 +223,102 @@ void ViewCore::invalidate() const {
   }
 }
 
+float ViewCore::content_height_dip() const noexcept {
+  if (!package || page_count() == 0) {
+    return 0.0f;
+  }
+  const auto last = static_cast<std::size_t>(page_count() - 1);
+  const float top = last < page_tops_dip.size() ? page_tops_dip[last] : 0.0f;
+  return top + page_height_dip(static_cast<int>(last));
+}
+
+float ViewCore::max_scroll_dip() const noexcept {
+  if (client_height <= 0 || !(zoom > 0.0f)) {
+    return 0.0f;
+  }
+  const float visible_dip =
+      static_cast<float>(client_height) / dpi_scale() / zoom;
+  const float furthest = content_height_dip() - visible_dip;
+  return furthest > 0.0f ? furthest : 0.0f;
+}
+
+void ViewCore::scroll_to(float y) {
+  const float clamped = std::clamp(y, 0.0f, max_scroll_dip());
+  if (clamped == scroll_y_dip) {
+    return;
+  }
+  scroll_y_dip = clamped;
+  invalidate();
+}
+
+void ViewCore::scroll_by(float dy) { scroll_to(scroll_y_dip + dy); }
+
+void ViewCore::zoom_about(float value, float anchor_client_y_dip) {
+  const float clamped = clamp_zoom(value);
+  if (clamped == zoom) {
+    return;
+  }
+  // client row = (document row - scroll) * zoom, so keeping the document row under the anchor
+  // under it means moving the scroll by what the new zoom took away.
+  const float anchor_document_dip = scroll_y_dip + anchor_client_y_dip / zoom;
+  zoom = clamped;
+  // A zoom the reader made with the wheel is their own decision, like one a host sets: a resize
+  // must not undo it.
+  fit_mode = FitMode::Manual;
+  scroll_to(anchor_document_dip - anchor_client_y_dip / zoom);
+  emit(OFD_EVENT_ZOOM_CHANGED);
+}
+
+void ViewCore::on_wheel(int delta, int client_y, bool control_down) {
+  debug_assert_ui_thread(hwnd);
+  if (!package || delta == 0) {
+    return;
+  }
+  const float notches = static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA);
+  if (control_down) {
+    zoom_about(zoom * std::pow(kZoomPerNotch, notches),
+               static_cast<float>(client_y) / dpi_scale());
+    return;
+  }
+  // A delta towards the user is negative and scrolls down the document, which is a later row.
+  scroll_by(-notches * notch_scroll_dip(static_cast<float>(client_height) / dpi_scale()));
+}
+
+bool ViewCore::on_key(int virtual_key) {
+  debug_assert_ui_thread(hwnd);
+  if (!package || page_count() == 0) {
+    return false;
+  }
+  switch (virtual_key) {
+    case VK_NEXT:
+      // The page keys walk the document and stop at its ends, so a key held down at the last page
+      // changes nothing instead of failing.
+      if (current_page + 1 < page_count()) {
+        go_to_page(current_page + 1);
+      }
+      return true;
+    case VK_PRIOR:
+      if (current_page > 0) {
+        go_to_page(current_page - 1);
+      }
+      return true;
+    case VK_HOME:
+      go_to_page(0);
+      return true;
+    case VK_END:
+      go_to_page(page_count() - 1);
+      return true;
+    case VK_UP:
+      scroll_by(-kScrollLineDip);
+      return true;
+    case VK_DOWN:
+      scroll_by(kScrollLineDip);
+      return true;
+    default:
+      return false;
+  }
+}
+
 ViewCore* ViewCore::create(HWND parent, const ViewOptions& options) {
   if (!register_window_class()) {
     throw std::runtime_error("the control's window class could not be registered");
@@ -265,11 +385,12 @@ void ViewCore::go_to_page(int index) {
   }
   const bool changed = current_page != index;
   current_page = index;
-  scroll_y_dip = index < static_cast<int>(page_tops_dip.size())
-                     ? page_tops_dip[static_cast<std::size_t>(index)]
-                     : 0.0f;
-  // Furthest change first: another page is another width, and a fit mode has to follow it.
+  // Furthest change first: another page is another width, and a fit mode has to follow it. The
+  // page's top is only known once the pages before it have been laid out.
   relayout();
+  scroll_to(index < static_cast<int>(page_tops_dip.size())
+                ? page_tops_dip[static_cast<std::size_t>(index)]
+                : 0.0f);
   invalidate();
   // Only another page is a change; showing the one already on show leaves the host's picture of
   // the view right, and a page key held down at an end must not flood the callback.
@@ -284,6 +405,9 @@ void ViewCore::set_zoom(float value) {
   zoom = clamp_zoom(value);
   // A host that sets the zoom has said what it wants the page to be; a resize must not undo it.
   fit_mode = FitMode::Manual;
+  // Zooming out fits more of the page into the client area, which may leave the view scrolled
+  // past the new end.
+  scroll_to(scroll_y_dip);
   invalidate();
   if (zoom != previous) {
     emit(OFD_EVENT_ZOOM_CHANGED);
@@ -309,6 +433,9 @@ void ViewCore::fit(ofd_fit_mode mode) {
     default:
       throw std::invalid_argument("unknown fit mode");
   }
+  // The fit the mode just chose shows a different amount of the page, so the old scroll may be
+  // past the new end.
+  scroll_to(scroll_y_dip);
   invalidate();
   // A fit is the host asking for another zoom, so it is one change whichever way it arrived.
   if (zoom != previous) {
@@ -327,6 +454,9 @@ void ViewCore::relayout() {
     }
   }
   apply_fit();
+  // A smaller client area, or a zoom that fits more of the page into one, can leave the view
+  // scrolled past the end of the document.
+  scroll_to(scroll_y_dip);
 }
 
 void ViewCore::apply_fit() {
@@ -828,6 +958,27 @@ LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
         // The paint handler clears the whole client; letting Windows erase first would only
         // flicker.
         return 1;
+      case WM_MOUSEWHEEL:
+        if (core != nullptr) {
+          // A wheel message carries the pointer in screen coordinates; the zoom is anchored to a
+          // client row, so the pointer has to be converted first.
+          POINT pointer{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+          ::ScreenToClient(hwnd, &pointer);
+          core->on_wheel(GET_WHEEL_DELTA_WPARAM(wparam), pointer.y,
+                         (GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) != 0);
+        }
+        return 0;
+      case WM_KEYDOWN:
+        // A key the control does not answer is left to the system, so a host that gave it the
+        // focus keeps its own keyboard handling.
+        if (core != nullptr && core->on_key(static_cast<int>(wparam))) {
+          return 0;
+        }
+        break;
+      case WM_LBUTTONDOWN:
+        // A click is how the control gets the focus, and with it the page keys.
+        ::SetFocus(hwnd);
+        return 0;
       case WM_SIZE:
         if (core != nullptr) {
           core->on_size(LOWORD(lparam), HIWORD(lparam));

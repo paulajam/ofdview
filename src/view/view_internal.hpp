@@ -79,7 +79,8 @@ struct ViewCore {
 
   int current_page{0};
   float zoom{1.0f};
-  // Where the document is scrolled to, in DIP. Task 14 moves it; the paint loop reads it.
+  // The document row, in DIP, that the top of the client area shows. The paint loop reads it and
+  // the wheel and the keys move it.
   float scroll_y_dip{0.0f};
   FitMode fit_mode{FitMode::Width};
   UINT dpi{96};
@@ -159,6 +160,20 @@ struct ViewCore {
   // `new_dpi` is what WM_DPICHANGED carried; the client size is the one the control now has.
   void on_dpi_changed(UINT new_dpi, int width, int height);
 
+  // Moves the view. `scroll_y_dip` is the document row the client area starts at, so a larger
+  // value shows a later part of the same page, and it is clamped to what the document has.
+  void scroll_to(float y);
+  void scroll_by(float dy);
+
+  // One WM_MOUSEWHEEL: `delta` is its wheel delta and `client_y` the pointer's row in client
+  // pixels -- turning the message's screen coordinates into that is the window's job. With
+  // `control_down` the wheel zooms about the pointer instead of scrolling.
+  void on_wheel(int delta, int client_y, bool control_down);
+
+  // One WM_KEYDOWN. Returns whether the control used the key, so a key it does not answer is
+  // left to the host and to the system.
+  bool on_key(int virtual_key);
+
   // Recomputes the page tops and, while a fit mode is on, the zoom.
   void relayout();
 
@@ -180,6 +195,16 @@ struct ViewCore {
   // One call through the callback, as the event `type` carrying `message`. Returns false when the
   // callback threw; the exception is the caller's to turn into a report.
   bool notify(ofd_event_type type, const char* message) noexcept;
+
+  // The document's height in DIP: the top of the last page plus that page, both measured the way
+  // the pages are painted.
+  float content_height_dip() const noexcept;
+  // The furthest `scroll_y_dip` may go. The client area shows `client height / zoom` DIP of the
+  // document, so a zoomed-in view scrolls further down the same document.
+  float max_scroll_dip() const noexcept;
+  // Zooms to `value` about `anchor_client_y_dip`: the document row under that row of the client
+  // area stays where it is.
+  void zoom_about(float value, float anchor_client_y_dip);
 
   void apply_client_size(int width, int height);
   void apply_fit();

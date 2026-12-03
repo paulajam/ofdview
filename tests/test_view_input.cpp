@@ -229,6 +229,36 @@ void record_event(void* user, const ofd_event* event) {
   }
 }
 
+// Sends WM_MOUSEWHEEL the way the system does: the pointer in screen coordinates in the lparam --
+// the control turns those back into a client position -- the key state in the high word of the
+// wparam, and the wheel delta in the low one.
+void send_wheel(HWND control, int delta, int client_x, int client_y, bool control_down) {
+  POINT pointer{client_x, client_y};
+  ::ClientToScreen(control, &pointer);
+  const WPARAM keys = control_down ? MK_CONTROL : 0;
+  ::SendMessage(control, WM_MOUSEWHEEL, MAKEWPARAM(keys, static_cast<WORD>(delta)),
+                MAKELPARAM(pointer.x, pointer.y));
+}
+
+void send_key(HWND control, int virtual_key) {
+  ::SendMessage(control, WM_KEYDOWN, static_cast<WPARAM>(virtual_key), 0);
+}
+
+// One rendered page, with the same byte layout render_page_to_bitmap reports.
+struct PageBitmap {
+  int width{0};
+  int height{0};
+  int stride{0};
+  std::vector<std::uint8_t> pixels;
+};
+
+// Renders one page of the control offscreen, reporting whether it produced a bitmap at all.
+bool render_page(const View& view, int page, float zoom, PageBitmap* out) {
+  out->pixels.clear();
+  return ofd::ui::render_page_to_bitmap(*view.core(), page, zoom, &out->width, &out->height,
+                                        &out->stride, &out->pixels);
+}
+
 }  // namespace
 
 TEST(view_events_fire_in_order) {
@@ -348,4 +378,231 @@ TEST(view_destroy_during_no_paint_is_safe) {
 
   ofd_view_destroy(view);
   CHECK(IsWindow(control) == FALSE);
+}
+
+TEST(view_wheel_scrolls_down) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  ofd_view_set_zoom(view.get(), 1.0f);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+
+  // A notch towards the user scrolls the document down by a few lines: less than the window,
+  // more than nothing.
+  send_wheel(view.hwnd(), -WHEEL_DELTA, 400, 300, false);
+  const float one_notch = view.core()->scroll_y_dip;
+  CHECK(one_notch > 0.0f);
+  CHECK(one_notch < 600.0f);
+
+  // The step follows the delta, so whatever the system says a notch is worth cancels out.
+  REQUIRE(ofd_view_go_to_page(view.get(), 0) == OFD_OK);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+  send_wheel(view.hwnd(), -2 * WHEEL_DELTA, 400, 300, false);
+  CHECK(std::abs(view.core()->scroll_y_dip - 2.0f * one_notch) < 0.01f);
+
+  // And a notch away from the user scrolls back up by the same step.
+  const float scrolled = view.core()->scroll_y_dip;
+  send_wheel(view.hwnd(), WHEEL_DELTA, 400, 300, false);
+  CHECK(std::abs(view.core()->scroll_y_dip - (scrolled - one_notch)) < 0.01f);
+
+  // The top of the document is as far up as it goes.
+  send_wheel(view.hwnd(), WHEEL_DELTA, 400, 300, false);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+}
+
+TEST(view_wheel_at_bottom_does_not_overscroll) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  ofd_view_set_zoom(view.get(), 1.0f);
+
+  // The limit is the document's own height less the client area: at 96 DPI and 100% one DIP is
+  // one pixel, so the client shows exactly its height in document DIP.
+  const ofd::DisplayList& last = view.core()->page_list(2);
+  const float content_height = view.core()->page_tops_dip[2] + last.height_dip;
+  const float limit = content_height - 600.0f;
+  CHECK(limit > 0.0f);
+
+  for (int notch = 0; notch < 200; ++notch) {
+    send_wheel(view.hwnd(), -WHEEL_DELTA, 400, 300, false);
+  }
+  CHECK(std::abs(view.core()->scroll_y_dip - limit) < 0.5f);
+
+  // One more notch at the bottom changes nothing: the view does not scroll past the document.
+  send_wheel(view.hwnd(), -WHEEL_DELTA, 400, 300, false);
+  CHECK(std::abs(view.core()->scroll_y_dip - limit) < 0.5f);
+
+  // Up from the bottom moves again, so it is the end of the document that stopped it.
+  send_wheel(view.hwnd(), WHEEL_DELTA, 400, 300, false);
+  CHECK(view.core()->scroll_y_dip < limit);
+}
+
+TEST(view_ctrl_wheel_zooms_around_cursor) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_WIDTH) == OFD_OK);
+  CHECK(view.core()->fit_mode == ViewCore::FitMode::Width);
+
+  // Scrolled away from the top, so the anchor has something to hold on to.
+  send_wheel(view.hwnd(), -WHEEL_DELTA, 400, 300, false);
+  const float zoom_before = ofd_view_zoom(view.get());
+  REQUIRE(view.core()->scroll_y_dip > 0.0f);
+
+  // The document point under the pointer: client row = (document - scroll) * zoom.
+  constexpr int kAnchorRow = 300;
+  const float document_row =
+      view.core()->scroll_y_dip + static_cast<float>(kAnchorRow) / zoom_before;
+
+  send_wheel(view.hwnd(), WHEEL_DELTA, 400, kAnchorRow, true);
+  const float zoomed = ofd_view_zoom(view.get());
+  CHECK(zoomed > zoom_before);
+  // The same document row is still under the pointer, which is what an anchored zoom means.
+  const float row_after =
+      (document_row - view.core()->scroll_y_dip) * zoomed;
+  CHECK(std::abs(row_after - static_cast<float>(kAnchorRow)) < 0.01f);
+  // A zoom the reader made is their own decision: a resize must not undo it.
+  CHECK(view.core()->fit_mode == ViewCore::FitMode::Manual);
+}
+
+TEST(view_keyboard_pagedown_advances_page) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  ofd_view_set_zoom(view.get(), 1.0f);
+
+  send_key(view.hwnd(), VK_NEXT);
+  CHECK_EQ(ofd_view_current_page(view.get()), 1);
+  CHECK(std::abs(view.core()->scroll_y_dip - view.core()->page_tops_dip[1]) < 0.5f);
+
+  send_key(view.hwnd(), VK_NEXT);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+
+  // A page key at the end of the document stays there instead of failing.
+  send_key(view.hwnd(), VK_NEXT);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+  CHECK(std::strlen(ofd_view_last_error(view.get())) == 0);
+
+  send_key(view.hwnd(), VK_PRIOR);
+  CHECK_EQ(ofd_view_current_page(view.get()), 1);
+}
+
+TEST(view_keyboard_home_end_jump_first_last) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  ofd_view_set_zoom(view.get(), 1.0f);
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+
+  send_key(view.hwnd(), VK_END);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+  CHECK(std::abs(view.core()->scroll_y_dip - view.core()->page_tops_dip[2]) < 0.5f);
+
+  send_key(view.hwnd(), VK_HOME);
+  CHECK_EQ(ofd_view_current_page(view.get()), 0);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+
+  // The arrows scroll a line at a time instead of changing the page.
+  send_key(view.hwnd(), VK_DOWN);
+  CHECK(view.core()->scroll_y_dip > 0.0f);
+  CHECK_EQ(ofd_view_current_page(view.get()), 0);
+  send_key(view.hwnd(), VK_UP);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+}
+
+TEST(view_go_to_page_updates_current_and_scrolls) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  ofd_view_set_zoom(view.get(), 1.0f);
+
+  REQUIRE(ofd_view_go_to_page(view.get(), 2) == OFD_OK);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+  CHECK(view.core()->scroll_y_dip > 0.0f);
+  CHECK(std::abs(view.core()->scroll_y_dip - view.core()->page_tops_dip[2]) < 0.5f);
+
+  // A page the document does not have moves neither the page nor the view.
+  const float scrolled = view.core()->scroll_y_dip;
+  CHECK_EQ(ofd_view_go_to_page(view.get(), 3), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+  CHECK_EQ(view.core()->scroll_y_dip, scrolled);
+
+  // The first page is the top of the document.
+  REQUIRE(ofd_view_go_to_page(view.get(), 0) == OFD_OK);
+  CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
+}
+
+TEST(view_fit_page_fits_entire_height) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_PAGE) == OFD_OK);
+
+  // The whole page is in the client area: its height reaches the limit and its width does not.
+  PageBitmap painted;
+  REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &painted));
+  CHECK(painted.height <= 600);
+  CHECK(painted.height >= 599);
+  CHECK(painted.width < 800);
+}
+
+TEST(view_zoom_clamps_to_range) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+
+  ofd_view_set_zoom(view.get(), 50.0f);
+  CHECK_EQ(ofd_view_zoom(view.get()), 8.0f);
+  ofd_view_set_zoom(view.get(), 0.0001f);
+  CHECK_EQ(ofd_view_zoom(view.get()), 0.1f);
+
+  // The wheel stops at the same two ends.
+  for (int notch = 0; notch < 40; ++notch) {
+    send_wheel(view.hwnd(), WHEEL_DELTA, 400, 300, true);
+  }
+  CHECK_EQ(ofd_view_zoom(view.get()), 8.0f);
+  for (int notch = 0; notch < 80; ++notch) {
+    send_wheel(view.hwnd(), -WHEEL_DELTA, 400, 300, true);
+  }
+  CHECK_EQ(ofd_view_zoom(view.get()), 0.1f);
 }
