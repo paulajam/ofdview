@@ -1,0 +1,601 @@
+// The demo host: a frame window with a toolbar-ish row of controls above the viewer, which is
+// all a host of this control has to write. It opens a package from a file dialog, from the
+// command line or from a file dropped on it, and hands the page keys and the wheel to the
+// control, which owns them.
+//
+// The export mode is what the smoke test drives:
+//
+//   ofdview_demo.exe --export-png <in.ofd> <out.png>
+//
+// opens the package, renders its first page to a PNG and exits without showing a window or a
+// message box. That runs the whole chain -- the control's window and device, the package, the
+// offscreen render and the WIC encoder -- in a real process, without a desktop to look at.
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+// The demo calls the wide-character entry points only, so the text macros have to expand to them
+// too: IDC_ARROW and IDI_APPLICATION are the two that reach for a parameter of their own.
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
+#include <windows.h>
+
+#include <commdlg.h>
+#include <shellapi.h>
+
+#include <cmath>
+#include <cstddef>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ofdview/ofdview.h"
+#include "ofdview/ofdview.hpp"
+
+namespace {
+
+constexpr wchar_t kFrameClassName[] = L"OfdViewDemoFrame";
+constexpr wchar_t kHostClassName[] = L"OfdViewDemoHost";
+constexpr wchar_t kWindowTitle[] = L"OFD Viewer";
+
+constexpr int kIdOpen = 1001;
+constexpr int kIdPrev = 1002;
+constexpr int kIdNext = 1003;
+constexpr int kIdZoom = 1004;
+constexpr int kIdPage = 1005;
+
+// The toolbar's metrics in DIP, scaled to the window's DPI when it is laid out.
+constexpr int kMargin = 8;
+constexpr int kToolbarHeight = 40;
+constexpr int kButtonWidth = 72;
+constexpr int kZoomWidth = 140;
+constexpr int kPageWidth = 220;
+
+// How the zoom combo maps a label to the control: a percentage is a zoom, the two fit entries are
+// the control's own fit modes.
+struct ZoomChoice {
+  const wchar_t* label;
+  float zoom;
+  ofd_fit_mode fit;
+};
+
+constexpr ZoomChoice kZoomChoices[] = {
+    {L"50%", 0.5f, OFD_FIT_ACTUAL},  {L"75%", 0.75f, OFD_FIT_ACTUAL},
+    {L"100%", 1.0f, OFD_FIT_ACTUAL}, {L"150%", 1.5f, OFD_FIT_ACTUAL},
+    {L"200%", 2.0f, OFD_FIT_ACTUAL}, {L"Fit width", 0.0f, OFD_FIT_WIDTH},
+    {L"Fit page", 0.0f, OFD_FIT_PAGE}};
+
+// "Fit width", which is the mode a freshly opened document starts in.
+constexpr WPARAM kInitialZoomChoice = 5;
+
+// UTF-8 -- the encoding of everything the API says about a failure -- to the UTF-16 Win32 wants.
+std::wstring widen(const char* utf8) {
+  if (utf8 == nullptr || *utf8 == '\0') {
+    return {};
+  }
+  const int length = ::MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+  if (length <= 1) {
+    return {};
+  }
+  std::wstring wide(static_cast<std::size_t>(length - 1), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide.data(), length);
+  return wide;
+}
+
+// The command line split into arguments, the way the C runtime would: `WinMain`'s own lpCmdLine is
+// the ANSI copy, which mangles a path that is not in the ANSI code page, and an OFD file may live
+// anywhere. Index 0 is the program and is not returned separately.
+std::vector<std::wstring> split_command_line(const wchar_t* command_line) {
+  std::vector<std::wstring> arguments;
+  const wchar_t* cursor = command_line;
+  while (cursor != nullptr && *cursor != L'\0') {
+    while (*cursor == L' ' || *cursor == L'\t') {
+      ++cursor;
+    }
+    if (*cursor == L'\0') {
+      break;
+    }
+    std::wstring argument;
+    bool quoted = false;
+    while (*cursor != L'\0' && (quoted || (*cursor != L' ' && *cursor != L'\t'))) {
+      if (*cursor == L'"') {
+        quoted = !quoted;
+      } else {
+        argument.push_back(*cursor);
+      }
+      ++cursor;
+    }
+    arguments.push_back(std::move(argument));
+  }
+  return arguments;
+}
+
+// A child of `parent` with an integer id, using the dialog font so the demo does not look like a
+// tool window from 1995.
+HWND create_child(HWND parent, const wchar_t* class_name, const wchar_t* text, DWORD style, int id,
+                  HINSTANCE instance) {
+  HWND child = ::CreateWindowExW(0, class_name, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
+                                 parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                 instance, nullptr);
+  if (child != nullptr) {
+    ::SendMessageW(child, WM_SETFONT,
+                   reinterpret_cast<WPARAM>(::GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+  }
+  return child;
+}
+
+// A window for the control to be a child of while nothing is shown: what the export mode needs
+// and nothing more.
+class MessageHost {
+ public:
+  MessageHost() {
+    if (!register_class()) {
+      return;
+    }
+    hwnd_ = ::CreateWindowExW(0, kHostClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+                              ::GetModuleHandleW(nullptr), nullptr);
+  }
+
+  ~MessageHost() {
+    if (hwnd_ != nullptr) {
+      ::DestroyWindow(hwnd_);
+    }
+  }
+
+  MessageHost(const MessageHost&) = delete;
+  MessageHost& operator=(const MessageHost&) = delete;
+
+  HWND get() const noexcept { return hwnd_; }
+
+ private:
+  static bool register_class() {
+    WNDCLASSEXW window_class{};
+    window_class.cbSize = sizeof window_class;
+    window_class.lpfnWndProc = ::DefWindowProcW;
+    window_class.hInstance = ::GetModuleHandleW(nullptr);
+    window_class.lpszClassName = kHostClassName;
+    return ::RegisterClassExW(&window_class) != 0 ||
+           ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+  }
+
+  HWND hwnd_{nullptr};
+};
+
+// The frame window and everything in it: the toolbar children, the page indicator and the control
+// itself.
+class DemoApp {
+ public:
+  explicit DemoApp(HINSTANCE instance) : instance_(instance) {}
+
+  DemoApp(const DemoApp&) = delete;
+  DemoApp& operator=(const DemoApp&) = delete;
+
+  // Creates and shows the frame and its children. False when Windows refuses to make the window,
+  // or when the control could not be created in it -- the control is what the demo is for, so a
+  // frame without one is not a window worth showing.
+  bool create(int show_command);
+
+  // Opens `path`, or reports why it could not be opened and keeps the document that was open.
+  void open_file(const wchar_t* path);
+
+  int run();
+
+ private:
+  static LRESULT CALLBACK frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+  static void view_event(void* user, const ofd_event* event);
+
+  LRESULT handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+  bool create_children(HWND frame);
+  void layout(int width, int height);
+  void command(int id, int notification);
+  void apply_zoom_choice(int index);
+  void step_page(int delta);
+  void open_file_dialog();
+  void drop_files(HDROP drop);
+  void forward_dpi_change(WPARAM wparam);
+  void update_page_text();
+  void set_page_text(const std::wstring& text);
+  void show_error(const wchar_t* what, const ofd::Error& error);
+
+  HINSTANCE instance_{nullptr};
+  HWND frame_{nullptr};
+  HWND open_button_{nullptr};
+  HWND prev_button_{nullptr};
+  HWND next_button_{nullptr};
+  HWND zoom_combo_{nullptr};
+  HWND page_label_{nullptr};
+  // The control. Optional because a view has no empty state of its own -- it is created with its
+  // window -- and because the host has to destroy it before the frame it sits in.
+  std::optional<ofd::View> view_;
+};
+
+bool DemoApp::create(int show_command) {
+  WNDCLASSEXW window_class{};
+  window_class.cbSize = sizeof window_class;
+  window_class.lpfnWndProc = &DemoApp::frame_proc;
+  window_class.hInstance = instance_;
+  window_class.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+  window_class.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);
+  window_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+  window_class.lpszClassName = kFrameClassName;
+  if (::RegisterClassExW(&window_class) == 0 && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    return false;
+  }
+
+  // The window's size is asked for in DIP and multiplied by the system DPI: a per-monitor-aware
+  // process is given physical pixels, so the same 960 by 760 would be two thirds of the window it
+  // is on a 100% monitor.
+  const int system_dpi = static_cast<int>(::GetDpiForSystem());
+  frame_ = ::CreateWindowExW(0, kFrameClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
+                             CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(960, system_dpi, 96),
+                             ::MulDiv(760, system_dpi, 96), nullptr, nullptr, instance_, this);
+  if (frame_ == nullptr) {
+    return false;
+  }
+  ::ShowWindow(frame_, show_command);
+  ::UpdateWindow(frame_);
+  return true;
+}
+
+LRESULT CALLBACK DemoApp::frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  // The instance pointer travels through the create structure: a window procedure is a free
+  // function and has nowhere else to find the object it belongs to.
+  DemoApp* app = reinterpret_cast<DemoApp*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (message == WM_NCCREATE) {
+    const auto* const create_struct = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+    app = static_cast<DemoApp*>(create_struct->lpCreateParams);
+    ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+    if (app != nullptr) {
+      app->frame_ = hwnd;
+    }
+  }
+  if (app == nullptr) {
+    return ::DefWindowProcW(hwnd, message, wparam, lparam);
+  }
+  return app->handle(hwnd, message, wparam, lparam);
+}
+
+LRESULT DemoApp::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  switch (message) {
+    case WM_CREATE:
+      // A frame whose control could not be made is not a demo: refusing the window is the one
+      // way to say so to WinMain.
+      return create_children(hwnd) ? 0 : -1;
+    case WM_SIZE:
+      layout(static_cast<int>(LOWORD(lparam)), static_cast<int>(HIWORD(lparam)));
+      return 0;
+    case WM_COMMAND:
+      command(static_cast<int>(LOWORD(wparam)), static_cast<int>(HIWORD(wparam)));
+      return 0;
+    case WM_DPICHANGED: {
+      const auto* const suggested = reinterpret_cast<const RECT*>(lparam);
+      if (suggested != nullptr) {
+        ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                       suggested->right - suggested->left,
+                       suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      forward_dpi_change(wparam);
+      return 0;
+    }
+    case WM_DROPFILES:
+      drop_files(reinterpret_cast<HDROP>(wparam));
+      return 0;
+    case WM_CLOSE:
+      // The control's contract: the host destroys it with ofd_view_destroy, and does that before
+      // the frame window it is a child of goes away.
+      view_.reset();
+      ::DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      ::PostQuitMessage(0);
+      return 0;
+    default:
+      return ::DefWindowProcW(hwnd, message, wparam, lparam);
+  }
+}
+
+bool DemoApp::create_children(HWND frame) {
+  open_button_ = create_child(frame, L"BUTTON", L"Open", BS_PUSHBUTTON, kIdOpen, instance_);
+  prev_button_ = create_child(frame, L"BUTTON", L"Prev", BS_PUSHBUTTON, kIdPrev, instance_);
+  next_button_ = create_child(frame, L"BUTTON", L"Next", BS_PUSHBUTTON, kIdNext, instance_);
+  zoom_combo_ = create_child(frame, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, kIdZoom,
+                             instance_);
+  page_label_ = create_child(frame, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, kIdPage,
+                             instance_);
+  if (open_button_ == nullptr || prev_button_ == nullptr || next_button_ == nullptr ||
+      zoom_combo_ == nullptr || page_label_ == nullptr) {
+    return false;
+  }
+
+  for (const ZoomChoice& choice : kZoomChoices) {
+    ::SendMessageW(zoom_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.label));
+  }
+  ::SendMessageW(zoom_combo_, CB_SETCURSEL, kInitialZoomChoice, 0);
+  update_page_text();
+
+  // The frame takes dropped files; the control is a child and would not hear about a drop itself.
+  ::DragAcceptFiles(frame, TRUE);
+
+  try {
+    view_.emplace(frame);
+  } catch (const ofd::Error& error) {
+    show_error(L"The viewer control could not be created.", error);
+    return false;
+  }
+  ofd_view_set_event_callback(view_->handle(), &DemoApp::view_event, this);
+  return true;
+}
+
+void DemoApp::layout(int width, int height) {
+  const UINT dpi = ::GetDpiForWindow(frame_);
+  const int base = dpi != 0 ? static_cast<int>(dpi) : 96;
+  const int margin = ::MulDiv(kMargin, base, 96);
+  const int toolbar = ::MulDiv(kToolbarHeight, base, 96);
+  const int button_width = ::MulDiv(kButtonWidth, base, 96);
+  const int zoom_width = ::MulDiv(kZoomWidth, base, 96);
+  const int page_width = ::MulDiv(kPageWidth, base, 96);
+  const int control_height = toolbar - margin;
+  // A combo box's window height is the closed box plus the list it drops down, and only the
+  // closed box is visible until it is opened: it is sized to show every zoom choice.
+  const int item_height = ::MulDiv(20, base, 96);
+  const int combo_height =
+      control_height + item_height * static_cast<int>(std::size(kZoomChoices));
+  const int top = margin / 2;
+
+  int x = margin;
+  ::MoveWindow(open_button_, x, top, button_width, control_height, TRUE);
+  x += button_width + margin;
+  ::MoveWindow(prev_button_, x, top, button_width, control_height, TRUE);
+  x += button_width + margin;
+  ::MoveWindow(next_button_, x, top, button_width, control_height, TRUE);
+  x += button_width + margin;
+  ::MoveWindow(zoom_combo_, x, top, zoom_width, combo_height, TRUE);
+  x += zoom_width + margin;
+  ::MoveWindow(page_label_, x, top, page_width, control_height, TRUE);
+
+  if (view_.has_value()) {
+    const int viewer_height = height > toolbar ? height - toolbar : 0;
+    ::MoveWindow(view_->hwnd(), 0, toolbar, width, viewer_height, TRUE);
+  }
+}
+
+void DemoApp::command(int id, int notification) {
+  switch (id) {
+    case kIdOpen:
+      if (notification == BN_CLICKED) {
+        open_file_dialog();
+      }
+      return;
+    case kIdPrev:
+      if (notification == BN_CLICKED) {
+        step_page(-1);
+      }
+      return;
+    case kIdNext:
+      if (notification == BN_CLICKED) {
+        step_page(1);
+      }
+      return;
+    case kIdZoom:
+      if (notification == CBN_SELCHANGE) {
+        apply_zoom_choice(
+            static_cast<int>(::SendMessageW(zoom_combo_, CB_GETCURSEL, 0, 0)));
+      }
+      return;
+    default:
+      return;
+  }
+}
+
+void DemoApp::apply_zoom_choice(int index) {
+  if (!view_.has_value() || index < 0 ||
+      index >= static_cast<int>(std::size(kZoomChoices))) {
+    return;
+  }
+  const ZoomChoice& choice = kZoomChoices[index];
+  try {
+    if (choice.fit == OFD_FIT_ACTUAL) {
+      view_->set_zoom(choice.zoom);
+    } else {
+      view_->fit(choice.fit);
+    }
+  } catch (const ofd::Error& error) {
+    show_error(L"The zoom could not be set.", error);
+  }
+}
+
+void DemoApp::step_page(int delta) {
+  if (!view_.has_value()) {
+    return;
+  }
+  const int target = view_->current_page() + delta;
+  if (target < 0 || target >= view_->page_count()) {
+    return;
+  }
+  try {
+    view_->go_to_page(target);
+  } catch (const ofd::Error& error) {
+    // A page the package cannot lay out is left where it was, with the reason on show.
+    set_page_text(widen(error.what()));
+  }
+}
+
+void DemoApp::open_file(const wchar_t* path) {
+  if (!view_.has_value() || path == nullptr) {
+    return;
+  }
+  try {
+    view_->open(path);
+  } catch (const ofd::Error& error) {
+    // The control is left showing the previous document, so the demo does too.
+    show_error(L"The document could not be opened.", error);
+  }
+  update_page_text();
+}
+
+void DemoApp::open_file_dialog() {
+  wchar_t path[32768] = {};
+  OPENFILENAMEW dialog{};
+  dialog.lStructSize = sizeof dialog;
+  dialog.hwndOwner = frame_;
+  dialog.lpstrFilter = L"OFD documents (*.ofd)\0*.ofd\0All files (*.*)\0*.*\0";
+  dialog.lpstrFile = path;
+  dialog.nMaxFile = static_cast<DWORD>(std::size(path));
+  dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+  if (::GetOpenFileNameW(&dialog) != FALSE) {
+    open_file(path);
+  }
+}
+
+void DemoApp::drop_files(HDROP drop) {
+  const UINT length = ::DragQueryFileW(drop, 0, nullptr, 0);
+  if (length > 0) {
+    std::wstring path(static_cast<std::size_t>(length) + 1, L'\0');
+    if (::DragQueryFileW(drop, 0, path.data(), length + 1) == length) {
+      path.resize(length);
+      open_file(path.c_str());
+    }
+  }
+  ::DragFinish(drop);
+}
+
+void DemoApp::forward_dpi_change(WPARAM wparam) {
+  if (!view_.has_value()) {
+    return;
+  }
+  // Windows sends WM_DPICHANGED to the top-level window only, and the control is a child: the
+  // host passes it on with the rectangle the control keeps, in its parent's client coordinates.
+  RECT place{};
+  ::GetWindowRect(view_->hwnd(), &place);
+  ::MapWindowPoints(nullptr, frame_, reinterpret_cast<POINT*>(&place), 2);
+  ::SendMessageW(view_->hwnd(), WM_DPICHANGED, wparam, reinterpret_cast<LPARAM>(&place));
+}
+
+void DemoApp::view_event(void* user, const ofd_event* event) {
+  auto* const app = static_cast<DemoApp*>(user);
+  if (app == nullptr || event == nullptr) {
+    return;
+  }
+  if (event->type == OFD_EVENT_ERROR && event->message != nullptr) {
+    // The control keeps painting; a report is its only way to say that a page is not on show the
+    // way the document wrote it.
+    app->set_page_text(widen(event->message));
+    return;
+  }
+  app->update_page_text();
+}
+
+void DemoApp::update_page_text() {
+  if (!view_.has_value()) {
+    return;
+  }
+  const int pages = view_->page_count();
+  if (pages == 0) {
+    set_page_text(L"no document");
+    return;
+  }
+  const int percent = static_cast<int>(std::lround(view_->zoom() * 100.0f));
+  set_page_text(L"Page " + std::to_wstring(view_->current_page() + 1) + L" of " +
+                std::to_wstring(pages) + L"    " + std::to_wstring(percent) + L"%");
+}
+
+void DemoApp::set_page_text(const std::wstring& text) {
+  if (page_label_ != nullptr) {
+    ::SetWindowTextW(page_label_, text.c_str());
+  }
+}
+
+void DemoApp::show_error(const wchar_t* what, const ofd::Error& error) {
+  const std::wstring message = std::wstring(what) + L"\n\n" + widen(error.what());
+  ::MessageBoxW(frame_, message.c_str(), kWindowTitle, MB_ICONERROR | MB_OK);
+}
+
+int DemoApp::run() {
+  MSG message{};
+  BOOL result = 0;
+  while ((result = ::GetMessageW(&message, nullptr, 0, 0)) != 0) {
+    if (result == -1) {
+      return 1;
+    }
+    ::TranslateMessage(&message);
+    ::DispatchMessageW(&message);
+  }
+  return static_cast<int>(message.wParam);
+}
+
+// Opens `input`, renders its first page to `output` as a PNG and says whether it worked. Nothing
+// is shown and nothing is asked: this is the mode a script drives, and a modal box here would be
+// a process that never exits.
+int export_png(const std::wstring& input, const std::wstring& output) {
+  MessageHost host;
+  if (host.get() == nullptr) {
+    return 1;
+  }
+  try {
+    ofd::View view(host.get());
+    view.open(input.c_str());
+    // 100%: the export is the page, not the window a host happened to open it in.
+    view.fit(OFD_FIT_ACTUAL);
+    view.render_to_png(output.c_str());
+  } catch (const std::exception& error) {
+    ::OutputDebugStringW((std::wstring(L"ofdview_demo: ") + widen(error.what()) + L"\n").c_str());
+    return 1;
+  }
+  return 0;
+}
+
+}  // namespace
+
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
+  // Per-monitor DPI, so the control is told the monitor's scale and paints its pages at it. A
+  // process that is not aware would be given 96 forever and the pages would be rescaled by the
+  // system, which is exactly the blur the control exists to avoid.
+  ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+  // `WinMain`'s lpCmdLine is the ANSI copy of the command line; the UTF-16 one is read here so a
+  // path outside the ANSI code page survives.
+  const std::vector<std::wstring> arguments = split_command_line(::GetCommandLineW());
+
+  std::wstring input;
+  std::wstring output;
+  bool export_mode = false;
+  for (std::size_t index = 1; index < arguments.size(); ++index) {
+    if (arguments[index] == L"--export-png") {
+      if (index + 2 >= arguments.size()) {
+        return 2;
+      }
+      export_mode = true;
+      input = arguments[index + 1];
+      output = arguments[index + 2];
+      index += 2;
+    } else if (input.empty()) {
+      input = arguments[index];
+    }
+  }
+
+  if (export_mode) {
+    if (input.empty() || output.empty()) {
+      return 2;
+    }
+    return export_png(input, output);
+  }
+
+  DemoApp app(instance);
+  if (!app.create(show_command)) {
+    return 1;
+  }
+  if (!input.empty()) {
+    app.open_file(input.c_str());
+  }
+  return app.run();
+}

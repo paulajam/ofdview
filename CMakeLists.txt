@@ -39,6 +39,15 @@ if(MSVC)
   target_compile_options(ofd_pugixml PRIVATE /W0)
 endif()
 
+# The demo host: a plain Win32 application, WIN32 so it has WinMain and no console. comdlg32 is
+# the file open dialog, shell32 the drag-and-drop the frame accepts. Everything else -- the
+# control, its renderer and the export -- comes through the ofdview target.
+add_executable(ofdview_demo WIN32 demo/main.cpp demo/demo.rc)
+target_link_libraries(ofdview_demo PRIVATE ofdview comdlg32 shell32)
+if(MSVC)
+  target_compile_options(ofdview_demo PRIVATE /W4 /WX /permissive- /utf-8)
+endif()
+
 add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_inflate.cpp
                            tests/ofd_fixture.cpp tests/test_zip.cpp tests/test_xml.cpp
                            tests/test_package.cpp tests/test_resources.cpp
@@ -48,9 +57,12 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_render_path.cpp tests/test_font_provider.cpp
                            tests/test_render_text.cpp tests/test_image_cache.cpp
                            tests/test_render_image.cpp tests/test_view.cpp
-                           tests/test_view_input.cpp tests/test_export.cpp)
+                           tests/test_view_input.cpp tests/test_export.cpp
+                           tests/test_demo_smoke.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
+# One of the test cases runs the demo executable, so building the tests has to build it too.
+add_dependencies(ofdview_tests ofdview_demo)
 if(MSVC)
   target_compile_options(ofdview_tests PRIVATE /W4 /WX /permissive- /utf-8)
 endif()
