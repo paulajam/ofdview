@@ -1,6 +1,7 @@
 #include "view/view_internal.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -62,6 +63,14 @@ D2D1_COLOR_F color_from_argb(std::uint32_t argb) noexcept {
 UINT dpi_of(HWND hwnd) noexcept {
   const UINT dpi = hwnd != nullptr ? ::GetDpiForWindow(hwnd) : 0;
   return dpi != 0 ? dpi : kBaseDpi;
+}
+
+// The state these functions write is what the paint path reads, and a Win32 window belongs to
+// the thread that created it, so the control is single-threaded like the window is. A view
+// whose window is already gone has no thread left to check against.
+void debug_assert_ui_thread(HWND hwnd) noexcept {
+  assert(hwnd == nullptr || ::GetWindowThreadProcessId(hwnd, nullptr) == ::GetCurrentThreadId());
+  static_cast<void>(hwnd);
 }
 
 float clamp_zoom(float value) noexcept {
@@ -155,6 +164,7 @@ ViewCore* ViewCore::create(HWND parent, const ViewOptions& options) {
 }
 
 void ViewCore::open(const std::wstring& path) {
+  debug_assert_ui_thread(hwnd);
   ofd::Package opened = ofd::Package::open_file(std::filesystem::path(path));
   ofd::ResourceSet opened_resources = ofd::load_resources(opened);
   // Neither table survives a document change (see create_render_objects), and the previous
@@ -172,6 +182,7 @@ void ViewCore::open(const std::wstring& path) {
 }
 
 void ViewCore::close() {
+  debug_assert_ui_thread(hwnd);
   package.reset();
   resources = ofd::ResourceSet{};
   page_cache.clear();
@@ -184,6 +195,7 @@ void ViewCore::close() {
 }
 
 void ViewCore::go_to_page(int index) {
+  debug_assert_ui_thread(hwnd);
   if (!package) {
     throw std::invalid_argument("no document is open");
   }
@@ -200,6 +212,7 @@ void ViewCore::go_to_page(int index) {
 }
 
 void ViewCore::set_zoom(float value) {
+  debug_assert_ui_thread(hwnd);
   zoom = clamp_zoom(value);
   // A host that sets the zoom has said what it wants the page to be; a resize must not undo it.
   fit_mode = FitMode::Manual;
@@ -207,6 +220,7 @@ void ViewCore::set_zoom(float value) {
 }
 
 void ViewCore::fit(ofd_fit_mode mode) {
+  debug_assert_ui_thread(hwnd);
   switch (mode) {
     case OFD_FIT_WIDTH:
       fit_mode = FitMode::Width;

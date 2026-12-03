@@ -13,6 +13,13 @@
 // destroying its parent, which destroys the child with it -- the handle stays valid, reports
 // a null hwnd and an empty document, and still has to be freed with ofd_view_destroy.
 //
+// Threading: the control is single-threaded, like every Win32 window it is. Every function
+// here must be called on the thread that owns the control's window -- the thread that created
+// the host's window, in practice -- because the state they write is the state the paint path
+// reads and the window itself belongs to that thread. Calling from another thread is undefined
+// behaviour; the mutating functions assert it in debug builds. ofd_view_destroy needs that
+// thread too, because DestroyWindow refuses to destroy another thread's window.
+//
 // No function here throws: a failure comes back as an ofd_status, and the readable text of
 // the most recent one is ofd_view_last_error. Paths are UTF-16.
 
@@ -79,8 +86,8 @@ HWND ofd_view_hwnd(ofd_view* view);
 // reason in ofd_view_last_error().
 ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path);
 
-// Closes the open document, freeing its pages, fonts and images. The control stays usable and
-// reports no pages until another document is opened.
+// Closes the open document, freeing its pages, fonts and images, and returns the zoom to 1.0.
+// The control stays usable and reports no pages until another document is opened.
 void ofd_view_close(ofd_view* view);
 
 // How many pages the open document has; 0 when none is open.
