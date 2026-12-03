@@ -395,7 +395,10 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
 
   D2D1_MATRIX_3X2_F caller_transform = D2D1::Matrix3x2F::Identity();
   target->GetTransform(&caller_transform);
-  target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+  // The caller's transform comes first and the DIP-to-pixel scale after it, so a caller that
+  // pre-translated the target -- a control placing a page below the one above it -- keeps
+  // that placement and still gets its DIPs scaled.
+  target->SetTransform(caller_transform * D2D1::Matrix3x2F::Scale(scale, scale));
 
   // Grayscale keeps a glyph's coverage independent of the subpixel grid of whatever monitor
   // the page is on, so the same page reads back the same values -- which is what the pixel

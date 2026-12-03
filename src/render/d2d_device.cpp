@@ -69,6 +69,7 @@ D2dDevice D2dDevice::create() {
   if (FAILED(hr)) {
     throw_hresult("ID3D11Device::QueryInterface(IDXGIDevice)", hr);
   }
+  device.d3d_device_ = d3d;
 
   hr = device.factory_->CreateDevice(device.dxgi_device_.Get(), device.device_.GetAddressOf());
   if (FAILED(hr)) {

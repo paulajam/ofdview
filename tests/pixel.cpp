@@ -91,7 +91,7 @@ const std::uint8_t* Bitmap::at(int x, int y) const {
 
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
                            ofd::render::FontProvider* fonts,
-                           ofd::render::ImageCache* images) {
+                           ofd::render::ImageCache* images, float offset_y_dip) {
   ofd::render::D2dDevice& device = harness_device();
   ID2D1DeviceContext* const context = device.context();
   const int width = canvas_pixels(list.width_dip, scale);
@@ -115,13 +115,17 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
   context->GetDpi(&previous_dpi.x, &previous_dpi.y);
   context->SetDpi(96.0f, 96.0f);
 
-  // The harness is the caller here, so it owns the draw session the renderer expects.
+  // The harness is the caller here, so it owns the draw session the renderer expects, and
+  // it is also the caller whose transform the renderer has to compose with its own scale:
+  // a page placed below another one is drawn by pre-translating the target.
   context->BeginDraw();
   context->Clear(D2D1::ColorF(D2D1::ColorF::White));
+  context->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, offset_y_dip));
   ofd::render::D2dRenderer renderer(device, fonts,
                                    images != nullptr ? images : &shared_image_cache());
   renderer.draw(list, context, scale);
   check(context->EndDraw(), "ID2D1DeviceContext::EndDraw");
+  context->SetTransform(D2D1::Matrix3x2F::Identity());
 
   context->SetDpi(previous_dpi.x, previous_dpi.y);
   context->SetTarget(previous_target.Get());

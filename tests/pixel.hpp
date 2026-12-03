@@ -40,11 +40,14 @@ struct Bitmap {
 // cleared to opaque white first, and copies the result out. `fonts` is the provider the
 // text runs are shaped with; without one, text items are skipped. `images` is the cache the
 // image items are decoded through; without one, the harness lends its own, so a list
-// carrying image bytes draws either way. Throws std::runtime_error when the target or the
+// carrying image bytes draws either way. `offset_y_dip` pre-translates the target, the way
+// the control places a page below the one above it, so a test can check that the draw puts
+// the page where the caller pointed it. Throws std::runtime_error when the target or the
 // read-back fails.
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
                            ofd::render::FontProvider* fonts = nullptr,
-                           ofd::render::ImageCache* images = nullptr);
+                           ofd::render::ImageCache* images = nullptr,
+                           float offset_y_dip = 0.0f);
 
 // Number of pixels whose red, green and blue channels are all within `tol` of the given
 // values. Alpha is not compared: the canvas starts opaque white and stays opaque.

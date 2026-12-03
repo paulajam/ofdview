@@ -40,11 +40,17 @@ class D2dRenderer {
   //
   // `scale` maps display-list DIP to target pixels, so 1 draws one DIP per pixel and a
   // canvas of `width_dip` by `height_dip` needs a target of `width_dip * scale` by
-  // `height_dip * scale` pixels. The target's incoming transform is restored afterwards.
+  // `height_dip * scale` pixels. The target's incoming transform is composed with that
+  // scale rather than replaced, so a caller may pre-translate the target -- which is how a
+  // control stacks pages, and how it scrolls them -- or pre-scale it; the incoming
+  // transform is restored afterwards, and the transform the renderer sets is the caller's
+  // followed by the scale.
   //
   // Throws RenderError on failure. A target that failed mid-list is left as it is -- open
   // layers are not unwound -- so the caller ends the session and throws the target away
-  // rather than drawing on.
+  // rather than drawing on. A failed EndDraw is the caller's to see: a target whose device
+  // left reports D2DERR_RECREATE_TARGET there, which is what makes the device-lost path
+  // of a paint handler reachable at all.
   void draw(const ofd::DisplayList& list, ID2D1RenderTarget* target, float scale = 1.0f);
 
  private:

@@ -151,6 +151,15 @@ TEST(render_device_exposes_what_it_was_built_from) {
   Microsoft::WRL::ComPtr<ID2D1Device> rebuilt;
   CHECK(SUCCEEDED(device.factory()->CreateDevice(device.dxgi_device(),
                                                 rebuilt.GetAddressOf())));
+
+  // d3d_device() is the Direct3D device those two faces were queried off, which is what a
+  // swap chain is created for. Its own DXGI face is the one already exposed, not a second
+  // device of the same kind.
+  REQUIRE(device.d3d_device() != nullptr);
+  Microsoft::WRL::ComPtr<IDXGIDevice> from_d3d;
+  REQUIRE(SUCCEEDED(device.d3d_device()->QueryInterface(
+      IID_PPV_ARGS(from_d3d.GetAddressOf()))));
+  CHECK(from_d3d.Get() == device.dxgi_device());
 }
 
 TEST(render_null_target_throws_render_error) {
@@ -487,4 +496,24 @@ TEST(render_unclosed_clip_is_popped_at_end) {
   CHECK(is_red(bitmap, 40, 40));
   CHECK(is_white(bitmap, 10, 10));
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
+}
+
+TEST(render_draw_composes_caller_translate) {
+  // A control paints one page after another by pre-translating the target and asking the
+  // renderer for that page. The renderer's DIP-to-pixel scale has to compose with the
+  // caller's transform rather than replace it, or every page lands on the first one.
+  DisplayList list = canvas();
+  list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
+
+  const Bitmap offset = render_display_list(list, 1.0f, nullptr, nullptr, 20.0f);
+
+  const Bounds box = bounds_of(offset, 255, 0, 0);
+  REQUIRE(!box.empty());
+  // Moved down by exactly the offset, and nothing else about the page changed.
+  CHECK(std::abs(box.top - 30) <= 1);
+  CHECK(std::abs(box.bottom - 69) <= 1);
+  CHECK(std::abs(box.left - 10) <= kTol);
+  CHECK(std::abs(box.width() - 40) <= kTol);
+  CHECK(std::abs(box.height() - 40) <= kTol);
+  CHECK(is_white(offset, 30, 15));
 }
