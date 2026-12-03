@@ -9,10 +9,14 @@
 #include <vector>
 
 #include "ofd/package.hpp"
+#include "ofd/path.hpp"
 #include "ofd/xml.hpp"
 
 namespace ofd {
 namespace {
+
+using detail::package_path;
+using detail::parent_dir;
 
 char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -26,35 +30,6 @@ bool ascii_iequals(std::string_view a, std::string_view b) {
     }
   }
   return true;
-}
-
-// Directory part of an entry name, without the separator: "Doc_0/Res/PublicRes.xml" ->
-// "Doc_0/Res".
-std::string parent_dir(std::string_view entry_name) {
-  const std::size_t slash = entry_name.rfind('/');
-  return slash == std::string_view::npos ? std::string() : std::string(entry_name.substr(0, slash));
-}
-
-// Resolves `name` against the package-relative directory `dir`; a leading separator means
-// the package root. ZIP entry names only use '/', but some producers write '\' into a
-// BaseLoc, so separators are normalised here.
-std::string resolved_entry(std::string_view dir, std::string_view name) {
-  std::string path;
-  if (!name.empty() && name.front() != '/' && name.front() != '\\') {
-    path.assign(dir);
-    if (!path.empty() && path.back() != '/') {
-      path.push_back('/');
-    }
-  }
-  path.append(name);
-
-  for (char& ch : path) {
-    if (ch == '\\') {
-      ch = '/';
-    }
-  }
-  const std::size_t first = path.find_first_not_of('/');
-  return first == std::string::npos ? std::string() : path.substr(first);
 }
 
 // An attribute as an owned string, an absent one as empty.
@@ -102,7 +77,7 @@ void parse_fonts(pugi::xml_node res_root, std::string_view res_dir, ResourceSet&
     font.family_name = attr_string(node, "FamilyName");
     const std::string base_loc = attr_string(node, "BaseLoc");
     if (!base_loc.empty()) {
-      font.base_loc = resolved_entry(res_dir, base_loc);
+      font.base_loc = package_path(res_dir, base_loc);
     }
     out.fonts[font.id] = std::move(font);
   }

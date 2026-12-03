@@ -9,10 +9,14 @@
 #include <utility>
 #include <vector>
 
+#include "ofd/path.hpp"
 #include "ofd/xml.hpp"
 
 namespace ofd {
 namespace {
+
+using detail::package_path;
+using detail::parent_dir;
 
 // Parses a whitespace-separated list of numbers; false when a token is not a number.
 bool parse_real_list(const std::string& text, std::vector<float>& out) {
@@ -32,34 +36,6 @@ bool parse_real_list(const std::string& text, std::vector<float>& out) {
     cursor = next;
   }
   return true;
-}
-
-// Resolves `name` against the package-relative directory `dir`; a leading separator
-// means the archive root. ZIP entry names always use '/', but some producers write '\'
-// inside a BaseLoc, so separators are normalised here.
-std::string package_path(std::string_view dir, std::string_view name) {
-  std::string path;
-  if (!name.empty() && name.front() != '/' && name.front() != '\\') {
-    path.assign(dir);
-    if (!path.empty() && path.back() != '/') {
-      path.push_back('/');
-    }
-  }
-  path.append(name);
-
-  for (char& ch : path) {
-    if (ch == '\\') {
-      ch = '/';
-    }
-  }
-  const std::size_t first = path.find_first_not_of('/');
-  return first == std::string::npos ? std::string() : path.substr(first);
-}
-
-// Directory part of an entry name, without the separator: "Doc_0/Document.xml" -> "Doc_0".
-std::string parent_dir(std::string_view entry_name) {
-  const std::size_t slash = entry_name.rfind('/');
-  return slash == std::string_view::npos ? std::string() : std::string(entry_name.substr(0, slash));
 }
 
 // Entry name of one CommonData resource reference (`ofd:PublicRes` or `ofd:DocumentRes`):

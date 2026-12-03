@@ -162,30 +162,43 @@ TEST(resources_parse_drawparam_and_multimedia) {
 }
 
 TEST(resources_document_overrides_public) {
+  // The two Res files sit in different directories and both declare a font BaseLoc,
+  // so a merge that resolved every font against one shared directory would show up in
+  // the resolved paths.
   const std::vector<std::byte> zip = make_resource_ofd(
       "Res/PublicRes.xml", "Doc/DocumentRes.xml",
       {{"Doc_0/Res/PublicRes.xml",
         ofd_res_xml("<ofd:Fonts>"
-                    "<ofd:Font ID=\"2\" FontName=\"public\" FamilyName=\"public\"/>"
+                    "<ofd:Font ID=\"2\" FontName=\"public\" FamilyName=\"public\" "
+                    "BaseLoc=\"Fonts/p.ttf\"/>"
+                    "<ofd:Font ID=\"4\" FontName=\"public-only\" "
+                    "FamilyName=\"public-only\" BaseLoc=\"Fonts/p.ttf\"/>"
                     "</ofd:Fonts>"
                     "<ofd:ColorSpaces><ofd:ColorSpace ID=\"7\" Type=\"RGB\"/>"
                     "</ofd:ColorSpaces>")},
        {"Doc_0/Doc/DocumentRes.xml",
         ofd_res_xml("<ofd:Fonts>"
-                    "<ofd:Font ID=\"2\" FontName=\"document\" FamilyName=\"document\"/>"
+                    "<ofd:Font ID=\"2\" FontName=\"document\" FamilyName=\"document\" "
+                    "BaseLoc=\"Fonts/d.ttf\"/>"
                     "<ofd:Font ID=\"3\" FontName=\"extra\" FamilyName=\"extra\"/>"
                     "</ofd:Fonts>")}});
   const ofd::ResourceSet resources = load(zip);
 
-  // The DocumentRes entry for the same ID wins, the PublicRes-only ID survives, and
-  // the DocumentRes entry is resolved against the document directory.
-  REQUIRE(resources.fonts.size() == std::size_t{2});
+  // The DocumentRes entry for the same ID wins, the PublicRes-only IDs survive, and
+  // each BaseLoc is resolved against the directory of the Res file declaring it.
+  REQUIRE(resources.fonts.size() == std::size_t{3});
   const ofd::FontRes* overridden = resources.font("2");
   REQUIRE(overridden != nullptr);
   CHECK_EQ(overridden->font_name, std::string("document"));
+  CHECK_EQ(overridden->base_loc, std::string("Doc_0/Doc/Fonts/d.ttf"));
+  const ofd::FontRes* public_only = resources.font("4");
+  REQUIRE(public_only != nullptr);
+  CHECK_EQ(public_only->font_name, std::string("public-only"));
+  CHECK_EQ(public_only->base_loc, std::string("Doc_0/Res/Fonts/p.ttf"));
   const ofd::FontRes* added = resources.font("3");
   REQUIRE(added != nullptr);
   CHECK_EQ(added->font_name, std::string("extra"));
+  CHECK_EQ(added->base_loc, std::string());
   CHECK(resources.color_space("7") != nullptr);
 }
 
