@@ -638,3 +638,27 @@ TEST(view_fit_uses_the_content_box) {
   CHECK(painted.height >= 599);
   CHECK(painted.width < 800);
 }
+
+TEST(view_close_returns_to_fit_width) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  ofd_view_set_zoom(view.get(), 3.0f);
+  CHECK(view.core()->fit_mode == ViewCore::FitMode::Manual);
+
+  // Closing leaves nothing of the old document behind: neither its zoom nor the fact that a host
+  // had set one, which would otherwise stop a resize from fitting the next document.
+  ofd_view_close(view.get());
+  CHECK_EQ(ofd_view_zoom(view.get()), 1.0f);
+  CHECK(view.core()->fit_mode == ViewCore::FitMode::Width);
+
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 300);
+  const float expected = 400.0f / view.core()->page_list(0).width_dip;
+  CHECK(std::abs(ofd_view_zoom(view.get()) - expected) < 0.001f);
+}

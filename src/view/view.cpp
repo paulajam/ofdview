@@ -391,6 +391,10 @@ void ViewCore::close() {
   current_page = 0;
   scroll_y_dip = 0.0f;
   zoom = 1.0f;
+  // A control with no document has no page to fit, so it starts over the way it was created: the
+  // zoom a host set, and with it the mode that stopped a resize from fitting, do not outlive the
+  // document they were set for.
+  fit_mode = FitMode::Width;
   create_render_objects();
   invalidate();
 }
