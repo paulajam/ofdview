@@ -1,0 +1,265 @@
+#include "render/d2d_renderer.hpp"
+
+#include <d2d1_1.h>
+#include <wrl/client.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace ofd::render {
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
+  char code[16];
+  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
+  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
+}
+
+void check(HRESULT hr, const char* what) {
+  if (FAILED(hr)) {
+    throw_hresult(what, hr);
+  }
+}
+
+// The display list carries 0xAARRGGBB: alpha in the top byte, then red, green and blue.
+// Direct2D wants the four components separately, so the word is taken apart rather than
+// reinterpreted as a byte sequence.
+D2D1_COLOR_F color_from_word(std::uint32_t word) {
+  return D2D1_COLOR_F{static_cast<float>((word >> 16) & 0xFFu) / 255.0f,
+                      static_cast<float>((word >> 8) & 0xFFu) / 255.0f,
+                      static_cast<float>(word & 0xFFu) / 255.0f,
+                      static_cast<float>((word >> 24) & 0xFFu) / 255.0f};
+}
+
+// A path's transform is the object CTM with its translation already in DIP, so it is the
+// SVG matrix (a b c d e f) and maps straight onto Direct2D's (m11 m12 m21 m22 dx dy).
+D2D1::Matrix3x2F matrix_from(const float transform[6]) {
+  return D2D1::Matrix3x2F(transform[0], transform[1], transform[2], transform[3], transform[4],
+                          transform[5]);
+}
+
+// Malformed input from a damaged document can parse to coordinates no rasteriser should
+// see; such an item is dropped rather than fed to Direct2D.
+bool all_finite(const std::vector<PathSeg>& segs) {
+  for (const PathSeg& seg : segs) {
+    for (const float coordinate : seg.x) {
+      if (!std::isfinite(coordinate)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+D2D1_POINT_2F point_at(const PathSeg& seg, int index, const D2D1::Matrix3x2F& transform) {
+  return transform.TransformPoint(D2D1::Point2F(seg.x[index], seg.x[index + 1]));
+}
+
+// Builds the item's segments as one geometry, with `transform` folded into the points so
+// the geometry is already in page DIP. Figures that the item leaves open stay open -- the
+// fill rule closes them implicitly when filled, and a stroke correctly leaves them open.
+ComPtr<ID2D1PathGeometry> build_geometry(ID2D1Factory* factory,
+                                         const std::vector<PathSeg>& segs,
+                                         const D2D1::Matrix3x2F& transform, bool even_odd) {
+  ComPtr<ID2D1PathGeometry> geometry;
+  check(factory->CreatePathGeometry(geometry.GetAddressOf()),
+        "ID2D1Factory::CreatePathGeometry");
+  ComPtr<ID2D1GeometrySink> sink;
+  check(geometry->Open(&sink), "ID2D1PathGeometry::Open");
+  sink->SetFillMode(even_odd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+
+  bool figure_open = false;
+  for (const PathSeg& seg : segs) {
+    switch (seg.kind) {
+      case PathSeg::Kind::MoveTo:
+        if (figure_open) {
+          sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        sink->BeginFigure(point_at(seg, 0, transform), D2D1_FIGURE_BEGIN_FILLED);
+        figure_open = true;
+        break;
+      case PathSeg::Kind::LineTo: {
+        const D2D1_POINT_2F end = point_at(seg, 0, transform);
+        if (figure_open) {
+          sink->AddLine(end);
+        } else {
+          sink->BeginFigure(end, D2D1_FIGURE_BEGIN_FILLED);
+          figure_open = true;
+        }
+        break;
+      }
+      case PathSeg::Kind::CubicTo: {
+        const D2D1_POINT_2F control1 = point_at(seg, 0, transform);
+        const D2D1_POINT_2F control2 = point_at(seg, 2, transform);
+        const D2D1_POINT_2F end = point_at(seg, 4, transform);
+        if (!figure_open) {
+          sink->BeginFigure(control1, D2D1_FIGURE_BEGIN_FILLED);
+          figure_open = true;
+        }
+        sink->AddBezier(D2D1::BezierSegment(control1, control2, end));
+        break;
+      }
+      case PathSeg::Kind::Close:
+        if (figure_open) {
+          sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+          figure_open = false;
+        }
+        break;
+    }
+  }
+  if (figure_open) {
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+  }
+  check(sink->Close(), "ID2D1GeometrySink::Close");
+  return geometry;
+}
+
+ComPtr<ID2D1SolidColorBrush> make_brush(ID2D1RenderTarget* target, std::uint32_t word) {
+  ComPtr<ID2D1SolidColorBrush> brush;
+  check(target->CreateSolidColorBrush(color_from_word(word), brush.GetAddressOf()),
+        "ID2D1RenderTarget::CreateSolidColorBrush");
+  return brush;
+}
+
+// A dash pattern the stroke style accepts: Direct2D rejects zero and non-finite lengths, and
+// a damaged document can write either.
+bool dash_is_usable(const std::vector<float>& dash) {
+  for (const float length : dash) {
+    if (!std::isfinite(length) || length <= 0.0f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Direct2D's custom dash lengths are multiples of the stroke width, not DIP, so the
+// pattern arrives already scaled to the width the geometry is stroked with.
+ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathItem& item,
+                                            float width_dip) {
+  D2D1_STROKE_STYLE_PROPERTIES properties = D2D1::StrokeStyleProperties();
+  properties.startCap = item.round_cap ? D2D1_CAP_STYLE_ROUND : D2D1_CAP_STYLE_FLAT;
+  properties.endCap = properties.startCap;
+  properties.dashCap = properties.startCap;
+  properties.lineJoin = item.round_join ? D2D1_LINE_JOIN_ROUND : D2D1_LINE_JOIN_MITER;
+  properties.miterLimit = 10.0f;  // the SVG and OFD default
+  properties.dashOffset = 0.0f;
+
+  std::vector<float> dashes;
+  if (!item.dash.empty() && dash_is_usable(item.dash)) {
+    dashes.reserve(item.dash.size());
+    for (const float length : item.dash) {
+      dashes.push_back(length / width_dip);
+    }
+  }
+  properties.dashStyle = dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM;
+
+  ComPtr<ID2D1StrokeStyle> style;
+  check(factory->CreateStrokeStyle(properties, dashes.empty() ? nullptr : dashes.data(),
+                                   static_cast<UINT32>(dashes.size()), style.GetAddressOf()),
+        "ID2D1Factory::CreateStrokeStyle");
+  return style;
+}
+
+void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem& item) {
+  if (item.segs.empty() || !all_finite(item.segs) || (!item.fill && !item.stroke)) {
+    return;
+  }
+
+  const D2D1::Matrix3x2F transform = matrix_from(item.transform);
+  // The CTM scales the stroke width and the dash lengths with the geometry. For a
+  // similarity sqrt(|det|) is exactly the scale; it also gives a sane answer for a skewed
+  // CTM, where no single width is right anyway.
+  const float stroke_scale = std::sqrt(std::fabs(transform.Determinant()));
+  const ComPtr<ID2D1PathGeometry> geometry =
+      build_geometry(factory, item.segs, transform, item.even_odd);
+
+  if (item.fill) {
+    const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, *item.fill);
+    target->FillGeometry(geometry.Get(), brush.Get());
+  }
+
+  const float width_dip = item.stroke_width_dip * stroke_scale;
+  if (item.stroke && width_dip > 0.0f) {
+    const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, *item.stroke);
+    const ComPtr<ID2D1StrokeStyle> style = build_stroke_style(factory, item, width_dip);
+    target->DrawGeometry(geometry.Get(), brush.Get(), width_dip, style.Get());
+  }
+}
+
+// Pushes one clip as a layer masked by the item's geometry, which is what lets a clip be any
+// shape rather than a rectangle. Records the layer so a later pop, or the end of the list,
+// can pop it again.
+void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem& item,
+               std::vector<ComPtr<ID2D1Layer>>& layers) {
+  ComPtr<ID2D1Layer> layer;
+  check(target->CreateLayer(layer.GetAddressOf()), "ID2D1RenderTarget::CreateLayer");
+
+  // A clip whose geometry is empty or beyond repair masks everything out: an empty geometry
+  // is a legal, empty mask.
+  ComPtr<ID2D1PathGeometry> mask;
+  if (!item.segs.empty() && all_finite(item.segs)) {
+    mask = build_geometry(factory, item.segs, D2D1::Matrix3x2F::Identity(), item.even_odd);
+  }
+
+  D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters();
+  parameters.geometricMask = mask.Get();
+  parameters.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+  parameters.opacity = 1.0f;
+  // PushLayer reports nothing, so a failure here surfaces at the EndDraw the caller owns.
+  target->PushLayer(parameters, layer.Get());
+  layers.push_back(layer);
+}
+
+}  // namespace
+
+D2dRenderer::D2dRenderer(D2dDevice& dev) : device_(dev) {}
+
+void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float scale) {
+  if (target == nullptr) {
+    throw RenderError("draw: no render target");
+  }
+  if (!(scale > 0.0f) || !std::isfinite(scale)) {
+    throw RenderError("draw: scale must be positive and finite");
+  }
+
+  ID2D1Factory* const factory = device_.factory();
+  if (factory == nullptr) {
+    throw RenderError("draw: the device has no Direct2D factory");
+  }
+
+  D2D1_MATRIX_3X2_F caller_transform = D2D1::Matrix3x2F::Identity();
+  target->GetTransform(&caller_transform);
+  target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+
+  // The open clip layers, innermost last. Popping is driven by this stack rather than by the
+  // item stream alone, so a ClipPopItem with nothing to pop is ignored and a clip left open
+  // at the end is still popped before the caller ends the draw session.
+  std::vector<ComPtr<ID2D1Layer>> layers;
+  for (const auto& item : list.items) {
+    if (const auto* path = std::get_if<PathItem>(&item)) {
+      draw_path(target, factory, *path);
+    } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
+      push_clip(target, factory, *clip, layers);
+    } else if (std::holds_alternative<ClipPopItem>(item)) {
+      if (!layers.empty()) {
+        target->PopLayer();
+        layers.pop_back();
+      }
+    }
+    // GlyphRunItem and ImageItem are drawn by the text and image tasks.
+  }
+  while (!layers.empty()) {
+    target->PopLayer();
+    layers.pop_back();
+  }
+
+  target->SetTransform(caller_transform);
+}
+
+}  // namespace ofd::render

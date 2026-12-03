@@ -1,0 +1,335 @@
+// Pixel tests for the path and clip half of the Direct2D renderer. Every test renders a
+// display list built by hand into an offscreen bitmap and then looks at the pixels, so the
+// assertions describe what a reader of the page sees rather than which Direct2D call ran.
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+#include "ofd/display_list.hpp"
+#include "pixel.hpp"
+#include "render/d2d_device.hpp"
+#include "render/d2d_renderer.hpp"
+#include "test_framework.hpp"
+
+namespace {
+
+using ofd::ClipItem;
+using ofd::ClipPopItem;
+using ofd::DisplayList;
+using ofd::PathItem;
+using ofd::PathSeg;
+using ofd::test::Bitmap;
+using ofd::test::count_pixels_near;
+using ofd::test::render_display_list;
+
+// 0xAARRGGBB, opaque red.
+constexpr std::uint32_t kRed = 0xFFFF0000;
+
+// Tolerance of the whole harness: one channel step of coverage differences would be noise,
+// anything above two is a real difference in geometry.
+constexpr int kTol = 2;
+
+DisplayList canvas(float width_dip = 100.0f, float height_dip = 100.0f) {
+  DisplayList list;
+  list.width_dip = width_dip;
+  list.height_dip = height_dip;
+  return list;
+}
+
+// An axis-aligned rectangle as one closed subpath: move, three lines, close.
+std::vector<PathSeg> rect_segs(float left, float top, float right, float bottom) {
+  return {
+      PathSeg{PathSeg::Kind::MoveTo, {left, top}},
+      PathSeg{PathSeg::Kind::LineTo, {right, top}},
+      PathSeg{PathSeg::Kind::LineTo, {right, bottom}},
+      PathSeg{PathSeg::Kind::LineTo, {left, bottom}},
+      PathSeg{PathSeg::Kind::Close, {}},
+  };
+}
+
+// A straight horizontal line at `y`, as one open subpath.
+std::vector<PathSeg> line_segs(float left, float y, float right) {
+  return {
+      PathSeg{PathSeg::Kind::MoveTo, {left, y}},
+      PathSeg{PathSeg::Kind::LineTo, {right, y}},
+  };
+}
+
+PathItem filled_rect(float left, float top, float right, float bottom, std::uint32_t colour) {
+  PathItem path;
+  path.segs = rect_segs(left, top, right, bottom);
+  path.fill = colour;
+  return path;
+}
+
+bool pixel_near(const Bitmap& b, int x, int y, int r, int g, int bl) {
+  const std::uint8_t* p = b.at(x, y);
+  if (p == nullptr) {
+    return false;
+  }
+  return std::abs(static_cast<int>(p[2]) - r) <= kTol &&
+         std::abs(static_cast<int>(p[1]) - g) <= kTol &&
+         std::abs(static_cast<int>(p[0]) - bl) <= kTol;
+}
+
+bool is_red(const Bitmap& b, int x, int y) { return pixel_near(b, x, y, 255, 0, 0); }
+bool is_white(const Bitmap& b, int x, int y) { return pixel_near(b, x, y, 255, 255, 255); }
+
+// Bounding box of the pixels close to the given colour; `empty` when the canvas holds no
+// such pixel at all.
+struct Bounds {
+  int left{0};
+  int top{0};
+  int right{-1};
+  int bottom{-1};
+  bool empty() const { return right < left || bottom < top; }
+  int width() const { return right - left + 1; }
+  int height() const { return bottom - top + 1; }
+};
+
+Bounds bounds_of(const Bitmap& b, int r, int g, int bl) {
+  Bounds box;
+  for (int y = 0; y < b.h; ++y) {
+    for (int x = 0; x < b.w; ++x) {
+      if (!pixel_near(b, x, y, r, g, bl)) {
+        continue;
+      }
+      if (box.empty()) {
+        box = Bounds{x, y, x, y};
+      } else {
+        box.left = x < box.left ? x : box.left;
+        box.top = y < box.top ? y : box.top;
+        box.right = x > box.right ? x : box.right;
+        box.bottom = y > box.bottom ? y : box.bottom;
+      }
+    }
+  }
+  return box;
+}
+
+}  // namespace
+
+TEST(render_device_creates) {
+  ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
+  CHECK(device.factory() != nullptr);
+  CHECK(device.context() != nullptr);
+  // Ending a session that was never opened is part of the contract: the teardown path has
+  // no way to tell.
+  device.end_draw();
+}
+
+TEST(render_null_target_throws_render_error) {
+  ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
+  ofd::render::D2dRenderer renderer(device);
+  bool thrown = false;
+  try {
+    renderer.draw(canvas(), nullptr, 1.0f);
+  } catch (const ofd::render::RenderError&) {
+    thrown = true;
+  }
+  CHECK(thrown);
+}
+
+TEST(render_filled_rect_center_pixel) {
+  DisplayList list = canvas();
+  list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK_EQ(bitmap.w, 100);
+  CHECK_EQ(bitmap.h, 100);
+  CHECK(is_red(bitmap, 30, 30));
+  CHECK(is_red(bitmap, 10, 10));
+  CHECK(is_red(bitmap, 49, 49));
+  CHECK(is_white(bitmap, 5, 5));
+  CHECK(is_white(bitmap, 50, 50));
+  CHECK(is_white(bitmap, 80, 80));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
+}
+
+TEST(render_outside_clip_is_white) {
+  DisplayList list = canvas();
+  ClipItem clip;
+  clip.segs = rect_segs(20, 20, 60, 60);
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 100, 100, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_red(bitmap, 40, 40));
+  CHECK(is_red(bitmap, 20, 20));
+  CHECK(is_white(bitmap, 10, 10));
+  CHECK(is_white(bitmap, 40, 10));
+  CHECK(is_white(bitmap, 90, 90));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
+
+  // The mask is in page DIP like everything else, so it scales with the canvas.
+  const Bitmap doubled = render_display_list(list, 2.0f);
+  CHECK_EQ(count_pixels_near(doubled, 255, 0, 0, kTol), 80 * 80);
+}
+
+TEST(render_stroke_width_one_pixel_line) {
+  DisplayList list = canvas();
+  PathItem line;
+  // Half-pixel centre so a one-DIP stroke covers exactly one row of pixels.
+  line.segs = line_segs(10, 50.5f, 90);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_red(bitmap, 50, 50));
+  CHECK(is_white(bitmap, 50, 49));
+  CHECK(is_white(bitmap, 50, 51));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 80);
+}
+
+TEST(render_even_odd_fill_rule) {
+  // One path with two clockwise subpaths: nonzero winds up solid, alternate leaves the
+  // middle of the inner rectangle empty.
+  PathItem path;
+  path.segs = rect_segs(10, 10, 90, 90);
+  const std::vector<PathSeg> inner = rect_segs(30, 30, 70, 70);
+  path.segs.insert(path.segs.end(), inner.begin(), inner.end());
+  path.fill = kRed;
+
+  DisplayList winding = canvas();
+  winding.items.push_back(path);
+  const Bitmap filled = render_display_list(winding, 1.0f);
+  CHECK(is_red(filled, 50, 50));
+
+  DisplayList alternate = canvas();
+  path.even_odd = true;
+  alternate.items.push_back(path);
+  const Bitmap holed = render_display_list(alternate, 1.0f);
+  CHECK(is_white(holed, 50, 50));
+  CHECK(is_red(holed, 20, 50));
+  CHECK(is_white(holed, 5, 50));
+}
+
+TEST(render_dash_pattern_produces_gaps) {
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(10, 50.5f, 90);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  line.dash = {4.0f, 4.0f};
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  // Walk the line and count how often it flips between painted and bare. Four on, four off
+  // over the eighty pixels from x=10 to x=89 is ten dashes, and so nineteen flips.
+  bool previous = is_red(bitmap, 10, 50);
+  CHECK(previous);
+  int flips = 0;
+  for (int x = 11; x < 90; ++x) {
+    const bool painted = is_red(bitmap, x, 50);
+    if (painted != previous) {
+      ++flips;
+      previous = painted;
+    }
+  }
+  CHECK_EQ(flips, 19);
+  CHECK(is_white(bitmap, 14, 50));
+  CHECK(is_red(bitmap, 18, 50));
+  CHECK(is_white(bitmap, 86, 50));
+}
+
+TEST(render_scale_2x_doubles_geometry) {
+  DisplayList list = canvas();
+  list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
+
+  const Bitmap one = render_display_list(list, 1.0f);
+  const Bitmap two = render_display_list(list, 2.0f);
+
+  CHECK_EQ(two.w, 200);
+  CHECK_EQ(two.h, 200);
+
+  const Bounds unit_scale = bounds_of(one, 255, 0, 0);
+  const Bounds doubled = bounds_of(two, 255, 0, 0);
+  REQUIRE(!unit_scale.empty());
+  REQUIRE(!doubled.empty());
+  CHECK(std::abs(unit_scale.width() - 40) <= kTol);
+  CHECK(std::abs(doubled.width() - 80) <= kTol);
+  CHECK(std::abs(doubled.width() - 2 * unit_scale.width()) <= kTol);
+  CHECK(std::abs(doubled.left - 2 * unit_scale.left) <= kTol);
+  CHECK(std::abs(doubled.top - 2 * unit_scale.top) <= kTol);
+}
+
+TEST(render_empty_display_list_is_blank) {
+  const Bitmap bitmap = render_display_list(canvas(), 1.0f);
+
+  CHECK_EQ(bitmap.w, 100);
+  CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
+}
+
+TEST(render_path_ctm_scales_geometry) {
+  DisplayList list = canvas();
+  PathItem path = filled_rect(5, 5, 25, 25, kRed);
+  path.transform[0] = 2.0f;
+  path.transform[3] = 2.0f;
+  list.items.push_back(path);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  const Bounds box = bounds_of(bitmap, 255, 0, 0);
+  REQUIRE(!box.empty());
+  CHECK(std::abs(box.left - 10) <= kTol);
+  CHECK(std::abs(box.top - 10) <= kTol);
+  CHECK(std::abs(box.width() - 40) <= kTol);
+  CHECK(is_red(bitmap, 30, 30));
+  CHECK(is_white(bitmap, 5, 5));
+}
+
+TEST(render_path_ctm_scales_stroke_width) {
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(5, 25, 35);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  // Doubling the CTM doubles the stroke width with the geometry, so the one-DIP line
+  // becomes two rows of pixels across sixty columns.
+  line.transform[0] = 2.0f;
+  line.transform[3] = 2.0f;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  const Bounds box = bounds_of(bitmap, 255, 0, 0);
+  REQUIRE(!box.empty());
+  CHECK(std::abs(box.height() - 2) <= kTol);
+  CHECK(std::abs(box.left - 10) <= kTol);
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 60 * 2);
+}
+
+TEST(render_clip_pop_without_push_is_ignored) {
+  DisplayList list = canvas();
+  list.items.push_back(ClipPopItem{});
+  list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_red(bitmap, 30, 30));
+  CHECK(is_white(bitmap, 5, 5));
+}
+
+TEST(render_unclosed_clip_is_popped_at_end) {
+  DisplayList list = canvas();
+  ClipItem clip;
+  clip.segs = rect_segs(20, 20, 60, 60);
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 100, 100, kRed));
+  // No ClipPopItem: the layer still has to be popped, or EndDraw fails and the canvas is
+  // left half drawn.
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_red(bitmap, 40, 40));
+  CHECK(is_white(bitmap, 10, 10));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
+}
