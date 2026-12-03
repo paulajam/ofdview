@@ -91,6 +91,13 @@ class FontProvider {
   ShapedRun shape(const GlyphRunItem& run);
 
  private:
+  // One font the provider refused, remembered by the name the document asked for and the size
+  // of the file it offered.
+  struct RejectedFont {
+    std::string requested;
+    std::size_t byte_size{0};
+  };
+
   // One font registered from memory, with the family name the font itself reports.
   struct LoadedFont {
     std::string requested;
@@ -110,6 +117,10 @@ class FontProvider {
   // The embedded font registered under `family`, or null when none is.
   const LoadedFont* loaded_font_for(std::string_view family) const noexcept;
 
+  // Counts one font that could not be used, and remembers it so the same one is neither parsed
+  // nor counted again on the next draw.
+  void reject(std::string_view family_name, std::size_t byte_size);
+
   // The first font the system fallback chain offers for `text`, starting from
   // `base_family`. Its face is null when no installed font claims the text.
   FallbackFont fallback_font(const std::wstring& text, std::string_view base_family,
@@ -124,6 +135,7 @@ class FontProvider {
   Microsoft::WRL::ComPtr<IDWriteFontCollection> system_;
   Microsoft::WRL::ComPtr<IDWriteFontFallback> fallback_;
   std::vector<LoadedFont> embedded_;
+  std::vector<RejectedFont> rejected_;
   int degraded_count_{0};
 };
 

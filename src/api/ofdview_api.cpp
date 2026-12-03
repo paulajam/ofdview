@@ -5,6 +5,7 @@
 // a C caller has nowhere to catch one. Every exported function is wrapped that way, including
 // the ones whose return type cannot carry a status: they answer 0, null or an empty string.
 
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -117,6 +118,10 @@ void ofd_view_destroy(ofd_view* view) {
     if (core == nullptr) {
       return;
     }
+    // The one mutating function that had no thread check: what it releases is what the paint
+    // path reads, and DestroyWindow refuses to destroy another thread's window anyway.
+    assert(core->hwnd == nullptr ||
+           ::GetWindowThreadProcessId(core->hwnd, nullptr) == ::GetCurrentThreadId());
     if (core->hwnd != nullptr) {
       // The window goes first and runs WM_NCDESTROY synchronously, which clears hwnd and
       // releases what belongs to it. DestroyWindow fails instead when it is called from a

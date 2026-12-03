@@ -64,8 +64,8 @@ pugi::xml_node child(pugi::xml_node n, std::string_view ns, std::string_view loc
 std::vector<pugi::xml_node> children(pugi::xml_node n, std::string_view ns,
                                      std::string_view local);
 
-// The node_pcdata children of `n` concatenated in document order, with leading and
-// trailing whitespace removed. Whitespace is kept when the element is under
+// The character data of `n` -- its node_pcdata and node_cdata children, concatenated
+// in document order -- with leading and trailing whitespace removed. Whitespace is kept when the element is under
 // xml:space="preserve", which descendants inherit (xml:space="default" ends it).
 std::string text(pugi::xml_node n);
 

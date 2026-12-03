@@ -16,7 +16,7 @@ target_include_directories(ofd_zlib SYSTEM PUBLIC third_party/zlib)
 add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
 target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 
-add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp src/ofd/zip.cpp
+add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/render/d2d_device.cpp

@@ -142,6 +142,21 @@ TEST(font_provider_embedded_without_cmap_degrades) {
   CHECK(draws_something(provider, choice));
 }
 
+TEST(font_provider_remembers_a_font_it_refused) {
+  FontProvider provider(shared_device());
+  const std::vector<std::byte> broken = ofd::test::make_minimal_ttf_without_cmap();
+
+  provider.add_embedded_font("Broken Sans", broken);
+  const int after_first = provider.degraded_count();
+  CHECK(after_first > 0);
+
+  // The renderer offers a page's fonts again on every draw. A font that cannot be used must not
+  // be parsed a second time, and the count is a diagnostic of the document -- not of how often
+  // the page was painted -- so it must not grow either.
+  provider.add_embedded_font("Broken Sans", broken);
+  CHECK_EQ(provider.degraded_count(), after_first);
+}
+
 TEST(font_provider_missing_glyphs_use_the_fallback_chain) {
   // A font that loads but cannot draw the run's characters -- the usual state of an embedded
   // subset -- has to be rescued per run, not just per family: the run asks for the embedded

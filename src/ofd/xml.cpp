@@ -226,7 +226,9 @@ std::string text(pugi::xml_node n) {
   std::string value;
   for (pugi::xml_node candidate = n.first_child(); candidate;
        candidate = candidate.next_sibling()) {
-    if (candidate.type() == pugi::node_pcdata) {
+    // A CDATA section is character data too: producers write a page's text through one when it
+    // contains '&' or '<', and dropping it would empty the run rather than fail the parse.
+    if (candidate.type() == pugi::node_pcdata || candidate.type() == pugi::node_cdata) {
       value += candidate.value();
     }
   }

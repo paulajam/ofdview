@@ -214,6 +214,18 @@ TEST(xml_children_filters_by_ns) {
   CHECK_EQ(ofd::xml::children(root, ofd::xml::kOfdNs, "Other").size(), std::size_t{0});
 }
 
+TEST(xml_text_reads_cdata) {
+  // A CDATA section is text, not an annotation: producers write text that carries '&' or '<'
+  // that way, and a page whose text was dropped would still lay out -- empty.
+  pugi::xml_document doc;
+  load_ok(doc, "<Root><a>ab<![CDATA[ & < ]]>cd</a></Root>");
+
+  const pugi::xml_node root = ofd::xml::child(doc, std::string_view{}, "Root");
+  REQUIRE(root);
+  CHECK_EQ(ofd::xml::text(ofd::xml::child(root, std::string_view{}, "a")),
+           std::string("ab & < cd"));
+}
+
 TEST(xml_text_preserves_space_under_xml_space) {
   pugi::xml_document doc;
   load_ok(doc, "<Root>"

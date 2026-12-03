@@ -126,6 +126,12 @@ HWND ofd_view_hwnd(ofd_view* view);
 // Either way the control is left as it was and the reason is in ofd_view_last_error(). Pages
 // are laid out when they are first shown, so a page whose content is unreadable or malformed
 // later is reported through ofd_view_last_error() alone -- painting carries no status.
+//
+// Opening is not re-entrant with itself: the reports an open holds back until the document has
+// been announced live in one buffer per view, so an open a callback starts from inside another
+// would hand the first document's reports to the second. A callback that reacts to
+// OFD_EVENT_DOC_OPENED should let the open it is hearing about finish before it opens or closes
+// anything; changing the document from a report that arrived later is what the API expects.
 ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path);
 
 // Closes the open document, freeing its pages, fonts and images, and returns the zoom to 1.0
@@ -197,6 +203,11 @@ void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* us
 // The buffer belongs to the caller from the moment ofd_view_render_to_bitmap() answers OFD_OK,
 // and is released with ofd_view_free_bitmap(), which is CoTaskMemFree underneath: a host that
 // keeps the pixels in a COM object of its own can take the buffer over as it stands.
+//
+// Unlike ofd_view_options this structure carries no `struct_size`, so it cannot grow the way
+// that one does: a field could only be added by taking space the structure already holds as
+// padding, and it holds none. A later version that needs another field adds a function for it
+// rather than extending this one, so a host may rely on the five below.
 typedef struct ofd_bitmap {
   uint32_t width;
   uint32_t height;
@@ -213,7 +224,9 @@ typedef struct ofd_bitmap {
 // printed page keeps its real size whatever display the export was made on.
 //
 // The bitmap is `width * height * 4` bytes, which is 3.5 MB for an A4 page at 96 DPI and 228 MB
-// for the same page at 800%: a main-memory buffer that grows with the square of the zoom.
+// for the same page at 800%: a main-memory buffer that grows with the square of the zoom. Peak
+// memory is about three times that while the page is drawn: the render target the page goes on
+// and the CPU-readable copy it is read back from are that size each.
 //
 // Called on the control's thread, like every other function here, because the render goes
 // through the control's own device.

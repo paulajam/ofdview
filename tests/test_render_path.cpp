@@ -321,11 +321,13 @@ TEST(render_path_ctm_scales_dash_lengths) {
   CHECK_EQ(flips, 9);
 }
 
-TEST(render_odd_dash_array_still_dashes) {
-  // Three lengths are an on/off pair plus a dangling one. This Direct2D happens to accept
-  // the odd array and repeats it its own way; the renderer pairs the dangling length with a
-  // copy of itself, which makes the pattern on 4, off 2, on 1, off 1 -- eight DIP per
-  // period -- and keeps a stricter target from failing the whole page.
+TEST(render_odd_dash_array_repeats_the_whole_array) {
+  // A three-length dash list alternates dash and gap, so the whole array repeating is what makes
+  // the picture: on 4, off 2, on 1, off 4, on 2, off 1 -- the array's seven DIP -- and then from
+  // the top again. That is how SVG, PDF and OFD read the list; pairing the dangling length with
+  // a copy of itself would paint on 4, off 2, on 1, off 1 instead, a period of eight and the
+  // wrong picture. Direct2D wants an even array, so the array is appended to itself here, which
+  // is also why the seven-DIP cycle alternates and the picture repeats every fourteen.
   DisplayList list = canvas();
   PathItem line;
   line.segs = line_segs(10, 50.5f, 90);
@@ -336,12 +338,28 @@ TEST(render_odd_dash_array_still_dashes) {
 
   const Bitmap bitmap = render_display_list(list, 1.0f);
 
+  // The line starts at x = 10 with a four-DIP dash.
   CHECK(is_red(bitmap, 12, 50));
   CHECK(is_white(bitmap, 14, 50));
   CHECK(is_red(bitmap, 16, 50));
   CHECK(is_white(bitmap, 17, 50));
-  CHECK(is_red(bitmap, 18, 50));
+  CHECK(is_red(bitmap, 21, 50));
+  CHECK(is_white(bitmap, 23, 50));
+  // Seven DIP on, the array is back at its first length, and that length is a dash again.
+  CHECK(is_red(bitmap, 24, 50));
+  CHECK(is_white(bitmap, 28, 50));
+  CHECK(is_red(bitmap, 30, 50));
+  CHECK(is_white(bitmap, 31, 50));
+  CHECK(is_red(bitmap, 35, 50));
+  CHECK(is_white(bitmap, 37, 50));
 
+  // The same point of the picture, fourteen DIP later, is the same picture, all the way along.
+  for (int x = 10; x + 14 < 90; ++x) {
+    CHECK_EQ(is_red(bitmap, x, 50), is_red(bitmap, x + 14, 50));
+  }
+
+  // Six transitions per fourteen DIP from x = 10 to 89, which is 33; the duplicate-last-entry
+  // convention gives 39, so this is what tells the two apart.
   bool previous = is_red(bitmap, 10, 50);
   CHECK(previous);
   int flips = 0;
@@ -352,7 +370,7 @@ TEST(render_odd_dash_array_still_dashes) {
       previous = painted;
     }
   }
-  CHECK_EQ(flips, 39);
+  CHECK_EQ(flips, 33);
 }
 
 TEST(render_one_component_fill_is_gray) {

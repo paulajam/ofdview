@@ -489,12 +489,13 @@ TEST(view_wheel_scrolls_down) {
   ofd_view_set_zoom(view.get(), 1.0f);
   CHECK_EQ(view.core()->scroll_y_dip, 0.0f);
 
-  // A notch towards the user scrolls the document down by a few lines: less than the window,
-  // more than nothing.
+  // A notch towards the user scrolls the document down by more than nothing and by no more than
+  // the client area: how much a notch is worth is the system's setting, and WHEEL_PAGESCROLL --
+  // what a touchpad or a "scroll a screen at a time" mouse reports -- makes it the whole page.
   send_wheel(view.hwnd(), -WHEEL_DELTA, 400, 300, false);
   const float one_notch = view.core()->scroll_y_dip;
   CHECK(one_notch > 0.0f);
-  CHECK(one_notch < 600.0f);
+  CHECK(one_notch <= 600.0f);
 
   // The step follows the delta, so whatever the system says a notch is worth cancels out.
   REQUIRE(ofd_view_go_to_page(view.get(), 0) == OFD_OK);

@@ -143,7 +143,33 @@ inline void require(bool passed, const char* expression, const char* file, int l
   }
 }
 
+// True when a compared type is a C string -- a char pointer or an array of char that decays
+// to one. Two of those are compared by their text, below.
+template <typename T>
+inline constexpr bool is_c_string_v =
+    std::is_pointer_v<std::decay_t<T>> &&
+    std::is_same_v<std::remove_cv_t<std::remove_pointer_t<std::decay_t<T>>>, char>;
+
+// Two C strings compared by their text. The generic template would compare the two addresses,
+// which passes when the compiler happened to merge two literals and fails when two buffers hold
+// the same text: a false pass is the one a test harness must never report.
+inline void check_eq(const char* actual, const char* expected, const char* expression,
+                     const char* file, int line) {
+  // A null on either side has no text to compare, so identity is what a caller that compares
+  // against null means.
+  const bool passed = actual == nullptr || expected == nullptr
+                          ? actual == expected
+                          : std::strcmp(actual, expected) == 0;
+  if (!passed) {
+    Registry::instance().record_failure(std::string("CHECK_EQ failed: ") + expression +
+                                            " (actual: " + quoted(actual) +
+                                            ", expected: " + quoted(expected) + ")",
+                                        file, line);
+  }
+}
+
 template <typename Actual, typename Expected>
+  requires(!(is_c_string_v<Actual> && is_c_string_v<Expected>))
 void check_eq(const Actual& actual, const Expected& expected, const char* expression,
               const char* file, int line) {
   if (!(actual == expected)) {

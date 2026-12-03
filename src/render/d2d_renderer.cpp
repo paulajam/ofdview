@@ -170,17 +170,21 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
 
   std::vector<float> dashes;
   if (!item.dash.empty() && dash_is_usable(item.dash)) {
-    dashes.reserve(item.dash.size() + 1);
+    dashes.reserve(item.dash.size() * 2);
     for (const float length : item.dash) {
       dashes.push_back(length * ctm_scale / width_dip);
     }
-    // A custom dash array is a list of on/off pairs, so an odd count -- which the layout
-    // pass emits for `DashPattern="4 2 1"` -- leaves one length with no gap to pair with.
-    // This Direct2D tolerates that by repeating the array its own way; a stricter one would
-    // fail the whole draw with E_INVALIDARG. Pairing the dangling length with a copy of
-    // itself makes the period predictable either way.
+    // A custom dash array alternates dash and gap, and Direct2D wants an even count: a short one
+    // leaves a length with no gap to pair with, which a stricter implementation answers with
+    // E_INVALIDARG for the whole draw. An odd list is a cycle, though -- `4 2 1` is a period of
+    // seven, the way SVG, PDF and OFD read it -- so appending the whole array to itself is what
+    // keeps Direct2D painting that cycle: after two periods the pairing is back where it started,
+    // because the appended copy begins with a dash again.
     if (dashes.size() % 2 != 0) {
-      dashes.push_back(dashes.back());
+      const std::size_t count = dashes.size();
+      for (std::size_t index = 0; index < count; ++index) {
+        dashes.push_back(dashes[index]);
+      }
     }
   }
   properties.dashStyle = dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM;
@@ -212,7 +216,10 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem&
   }
 
   const float width_dip = item.stroke_width_dip * stroke_scale;
-  if (item.stroke && width_dip > 0.0f) {
+  // A huge but finite CTM can make the determinant -- and with it the stroke scale -- infinite,
+  // which is not a width any rasteriser accepts: the stroke is dropped rather than losing the
+  // frame that draws everything else.
+  if (item.stroke && std::isfinite(width_dip) && width_dip > 0.0f) {
     const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, *item.stroke);
     const ComPtr<ID2D1StrokeStyle> style =
         build_stroke_style(factory, item, width_dip, stroke_scale);

@@ -500,12 +500,28 @@ FontProvider::~FontProvider() {
   }
 }
 
+void FontProvider::reject(std::string_view family_name, std::size_t byte_size) {
+  ++degraded_count_;
+  // One string per distinct font the document gets wrong -- a handful in a real document, and
+  // the count is a diagnostic of the document, not of how often it was painted.
+  rejected_.push_back(RejectedFont{std::string(family_name), byte_size});
+}
+
 void FontProvider::add_embedded_font(std::string family_name, std::span<const std::byte> ttf) {
-  // Every way this can go wrong ends the same way: the font is counted and dropped, so
-  // choose() falls through to the system chain and the page still draws.
+  // A renderer hands a page's fonts over on every draw, so one this provider has already refused
+  // is refused from memory: re-parsing a corrupt or `cmap`-less font every frame would cost more
+  // than the drawing, and the refusal would be counted again each time.
+  for (const RejectedFont& rejected : rejected_) {
+    if (rejected.byte_size == ttf.size() && equals_icase(rejected.requested, family_name)) {
+      return;
+    }
+  }
+
+  // Every way this can go wrong ends the same way: the font is counted, remembered and dropped,
+  // so choose() falls through to the system chain and the page still draws.
   if (family_name.empty() || ttf.empty() || ttf.size() > (std::numeric_limits<UINT32>::max)() ||
       factory_ == nullptr || loader_ == nullptr) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
 
@@ -525,7 +541,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   if (FAILED(loader_->CreateInMemoryFontFileReference(
           factory_.Get(), ttf.data(), static_cast<UINT32>(ttf.size()), nullptr,
           file.GetAddressOf()))) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
 
@@ -534,18 +550,18 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   ComPtr<IDWriteFontSetBuilder1> builder;
   if (FAILED(factory_->CreateFontSetBuilder(builder.GetAddressOf())) ||
       FAILED(builder->AddFontFile(file.Get()))) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
   ComPtr<IDWriteFontSet> set;
   if (FAILED(builder->CreateFontSet(set.GetAddressOf()))) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
   ComPtr<IDWriteFontCollection1> collection;
   if (FAILED(factory_->CreateFontCollectionFromFontSet(set.Get(), collection.GetAddressOf())) ||
       collection->GetFontFamilyCount() == 0) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
 
@@ -555,7 +571,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   if (FAILED(collection->GetFontFamily(0, family.GetAddressOf())) ||
       FAILED(family->GetFont(0, font.GetAddressOf())) ||
       FAILED(font->CreateFontFace(face.GetAddressOf()))) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
 
@@ -574,7 +590,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
     face->ReleaseFontTable(table_context);
   }
   if (FAILED(cmap_hr) || !has_cmap) {
-    ++degraded_count_;
+    reject(family_name, ttf.size());
     return;
   }
 

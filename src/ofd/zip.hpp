@@ -5,11 +5,13 @@
 // open() parses the end-of-central-directory record and the central directory of
 // a whole in-memory archive and refuses anything a hostile file could use against
 // us: ZIP64 markers, multi-disk layouts, encrypted or unknown-method entries,
-// parent-directory names, entries without a usable local header offset, and
-// entries that declare more output than kInflateMaxOutput. extract() re-validates
-// every offset it follows, inflates method 8 payloads through the bounded inflate
-// wrapper and verifies both the size and the CRC32, so a corrupt entry throws
-// ZipError instead of handing back wrong bytes.
+// parent-directory names, and entries that declare more output than
+// kInflateMaxOutput. A local header is *not* looked at here: its offset comes from
+// the directory unread, and extract() is what checks that the offset is inside the
+// archive, that the header and its name match the directory record, and that the
+// payload is where the header says. extract() then inflates a method 8 payload
+// through the bounded inflate wrapper and verifies both the size and the CRC32, so
+// a corrupt entry throws ZipError instead of handing back wrong bytes.
 //
 // The span passed to open() must outlive the archive: entry payloads are read from
 // it on demand rather than copied up front.

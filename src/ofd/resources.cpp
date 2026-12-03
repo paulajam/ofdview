@@ -189,18 +189,18 @@ ResourceSet load_res(const Package& pkg, std::string_view entry_name) {
 
 }  // namespace
 
-const FontRes* ResourceSet::font(std::string_view id) const noexcept {
+const FontRes* ResourceSet::font(std::string_view id) const {
   const std::unordered_map<std::string, FontRes>::const_iterator found = fonts.find(std::string(id));
   return found == fonts.end() ? nullptr : &found->second;
 }
 
-const ColorSpaceRes* ResourceSet::color_space(std::string_view id) const noexcept {
+const ColorSpaceRes* ResourceSet::color_space(std::string_view id) const {
   const std::unordered_map<std::string, ColorSpaceRes>::const_iterator found =
       color_spaces.find(std::string(id));
   return found == color_spaces.end() ? nullptr : &found->second;
 }
 
-const MultimediaRes* ResourceSet::multimedia(std::string_view id) const noexcept {
+const MultimediaRes* ResourceSet::multimedia(std::string_view id) const {
   const std::unordered_map<std::string, MultimediaRes>::const_iterator found =
       multimedias.find(std::string(id));
   return found == multimedias.end() ? nullptr : &found->second;

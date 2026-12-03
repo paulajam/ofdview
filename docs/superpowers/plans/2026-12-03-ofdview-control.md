@@ -722,9 +722,12 @@ git commit -m "feat: path/image/clip layout and OFD path data parsing"
   };
   class D2dRenderer {
   public:
-    explicit D2dRenderer(D2dDevice& dev);
+    // fonts / images 可以为空：没有字体提供者时文字跳过，没有图像缓存时图像跳过。
+    explicit D2dRenderer(D2dDevice& dev, FontProvider* fonts = nullptr,
+                         ImageCache* images = nullptr);
+    // 调用方负责 BeginDraw/EndDraw；这里只下绘制命令。`scale` 单位：目标像素/DIP。
     void draw(const ofd::DisplayList& list, ID2D1RenderTarget* target,
-              float scale = 1.0f);                  // 单位：目标像素/DIP
+              float scale = 1.0f);
   };
   }
   ```
@@ -756,7 +759,7 @@ Expected: 编译失败。
 
 - [ ] **Step 3: 实现**
 
-`D2dDevice`：`D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1))` → `D2D1CreateDevice(IDXGIDevice)`，`D3D11CreateDevice` 失败时加 `D3D11_CREATE_DEVICE_DEBUG`？不——失败时改用 `D2D1CreateFactory` + `ID2D1HwndRenderTarget` 路径由 Task 13 处理；本任务 `D2dDevice` 硬件失败即用 `D3D_DRIVER_TYPE_WARP` 重试。`D2dRenderer::draw`：`target->BeginDraw()` 由调用方负责？**不**——`draw` 内部 `BeginDraw/EndDraw`，`EndDraw` 返回 `D2DERR_RECREATE_TARGET` 时抛 `RenderError`（定义于 `d2d_renderer.hpp`）。`PathItem` → `ID2D1PathGeometry`（`Open`/`BeginFigure`/`AddLine`/`AddBezier`/`EndFigure(CLOSED)`）+ `ID2D1StrokeStyle`（dash、cap、join）；`transform` 用 `SetTransform`。`ClipItem/ClipPopItem` 用 `PushAxisAlignedClip`？不对——用 `PushLayer` + `ID2D1GeometryMask` 支持任意路径裁剪。
+`D2dDevice`：`D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1))` → `D2D1CreateDevice(IDXGIDevice)`，`D3D11CreateDevice` 失败时加 `D3D11_CREATE_DEVICE_DEBUG`？不——失败时改用 `D2D1CreateFactory` + `ID2D1HwndRenderTarget` 路径由 Task 13 处理；本任务 `D2dDevice` 硬件失败即用 `D3D_DRIVER_TYPE_WARP` 重试。`D2dRenderer::draw`：`BeginDraw`/`EndDraw` 由**调用方**负责（控件每帧一次、导出每次一次），`draw` 只下命令并抛 `RenderError`（定义于 `d2d_renderer.hpp`）；失败的 `EndDraw` 也由调用方看到——`D2DERR_RECREATE_TARGET` 就是从那里回到控件的设备丢失路径的。`PathItem` → `ID2D1PathGeometry`（`Open`/`BeginFigure`/`AddLine`/`AddBezier`/`EndFigure(CLOSED)`）+ `ID2D1StrokeStyle`（dash、cap、join）；`transform` 用 `SetTransform`。`ClipItem/ClipPopItem` 用 `PushAxisAlignedClip`？不对——用 `PushLayer` + `ID2D1GeometryMask` 支持任意路径裁剪。
 
 - [ ] **Step 4: 跑测试确认通过**
 

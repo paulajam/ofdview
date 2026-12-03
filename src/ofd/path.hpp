@@ -3,13 +3,24 @@
 // Path arithmetic on package-relative entry names, shared by the package layer (which
 // resolves page and resource BaseLocs) and the resource layer (which resolves
 // Font@BaseLoc against its Res file's directory). Kept in one place so separator and
-// leading-'/' handling cannot drift between the two.
+// leading-'/' handling cannot drift between the two. It also holds the one conversion of a
+// filesystem path to the text an error message carries, for the same reason: one spelling of
+// it, in UTF-8.
 
 #include <cstddef>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
 namespace ofd::detail {
+
+// `path` as the UTF-8 text an error message can carry. std::filesystem::path::string() converts
+// through the host's ANSI code page instead, which throws for a name that is not in it -- and
+// the message about a file that could not be opened is no place to throw.
+inline std::string utf8_path(const std::filesystem::path& path) {
+  const std::u8string utf8 = path.u8string();
+  return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
 
 // Directory part of an entry name, without the separator:
 // "Doc_0/Res/PublicRes.xml" -> "Doc_0/Res".

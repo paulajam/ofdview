@@ -86,12 +86,13 @@ Package::Package(std::unique_ptr<std::vector<std::byte>> bytes)
 Package Package::open_file(const std::filesystem::path& path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
-    throw PackageError("OFD package: cannot open \"" + path.string() + "\"");
+    throw PackageError("OFD package: cannot open \"" + detail::utf8_path(path) + "\"");
   }
   in.seekg(0, std::ios::end);
   const std::streamoff size = in.tellg();
   if (size < 0) {
-    throw PackageError("OFD package: cannot determine the size of \"" + path.string() + "\"");
+    throw PackageError("OFD package: cannot determine the size of \"" +
+                       detail::utf8_path(path) + "\"");
   }
   in.seekg(0, std::ios::beg);
 
@@ -99,7 +100,7 @@ Package Package::open_file(const std::filesystem::path& path) {
   if (size > 0) {
     in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
     if (!in) {
-      throw PackageError("OFD package: cannot read \"" + path.string() + "\"");
+      throw PackageError("OFD package: cannot read \"" + detail::utf8_path(path) + "\"");
     }
   }
   return open_bytes(std::move(bytes));

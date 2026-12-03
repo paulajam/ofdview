@@ -13,6 +13,7 @@
 
 #include "ofd/content.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/path.hpp"
 #include "ofd/units.hpp"
 
 namespace ofd::ui {
@@ -142,15 +143,18 @@ ViewCore* core_of_window(HWND hwnd) noexcept {
 // different statuses. The bytes read here are exactly the bytes parsed.
 std::vector<std::byte> read_document(const std::wstring& path) {
   const std::filesystem::path file_path(path);
+  // The path in the message is UTF-8, like the C API's last error: the ANSI conversion
+  // std::filesystem::path::string() does throws for a name outside the host's code page, and a
+  // message about a file that could not be read is no place to throw.
+  const std::string name = ofd::detail::utf8_path(file_path);
   std::ifstream file(file_path, std::ios::binary);
   if (!file) {
-    throw OpenError("the document could not be opened: \"" + file_path.string() + '"');
+    throw OpenError("the document could not be opened: \"" + name + '"');
   }
   file.seekg(0, std::ios::end);
   const std::streamoff size = file.tellg();
   if (size < 0) {
-    throw OpenError("the size of the document could not be determined: \"" +
-                    file_path.string() + '"');
+    throw OpenError("the size of the document could not be determined: \"" + name + '"');
   }
   file.seekg(0, std::ios::beg);
 
@@ -158,7 +162,7 @@ std::vector<std::byte> read_document(const std::wstring& path) {
   if (size > 0) {
     file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
     if (!file) {
-      throw OpenError("the document could not be read: \"" + file_path.string() + '"');
+      throw OpenError("the document could not be read: \"" + name + '"');
     }
   }
   return bytes;

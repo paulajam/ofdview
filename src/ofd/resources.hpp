@@ -61,17 +61,19 @@ struct MultimediaRes {
   std::string media_file;
 };
 
-// The resource tables of one document, keyed by ID. Lookups never insert and never
-// throw: an unknown ID reads as nullptr.
+// The resource tables of one document, keyed by ID. Lookups never insert: an unknown ID
+// reads as nullptr. They build the string key the map is ordered by, so looking one up may
+// throw std::bad_alloc -- which is why none of them is noexcept, where an allocation failure
+// would otherwise call std::terminate.
 struct ResourceSet {
   std::unordered_map<std::string, FontRes> fonts;
   std::unordered_map<std::string, ColorSpaceRes> color_spaces;
   std::unordered_map<std::string, DrawParamRes> draw_params;
   std::unordered_map<std::string, MultimediaRes> multimedias;
 
-  const FontRes* font(std::string_view id) const noexcept;
-  const ColorSpaceRes* color_space(std::string_view id) const noexcept;
-  const MultimediaRes* multimedia(std::string_view id) const noexcept;
+  const FontRes* font(std::string_view id) const;
+  const ColorSpaceRes* color_space(std::string_view id) const;
+  const MultimediaRes* multimedia(std::string_view id) const;
 };
 
 // Reads one `ofd:Res` root. An entry without an ID cannot be referenced and is skipped;
