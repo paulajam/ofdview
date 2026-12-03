@@ -522,28 +522,31 @@ HRESULT ViewCore::paint_pages() {
     // not cost a thousand layouts to paint one.
     const float view_top = scroll_y_dip;
     const float view_bottom = view_top + static_cast<float>(client_height) / dpi_scale();
-    for (int index = 0; renderer != nullptr && index < page_count(); ++index) {
-      const float top = index < static_cast<int>(page_tops_dip.size())
-                            ? page_tops_dip[static_cast<std::size_t>(index)]
-                            : 0.0f;
-      if (top + page_height_dip(index) <= view_top || top >= view_bottom) {
-        continue;
-      }
+    if (renderer != nullptr) {
+      for (int index = 0; index < page_count(); ++index) {
+        const float top = index < static_cast<int>(page_tops_dip.size())
+                              ? page_tops_dip[static_cast<std::size_t>(index)]
+                              : 0.0f;
+        if (top + page_height_dip(index) <= view_top || top >= view_bottom) {
+          continue;
+        }
 
-      const ofd::DisplayList* list = nullptr;
-      try {
-        list = &page_list(index);
-      } catch (const std::exception& error) {
-        // One page the package cannot read must not cost the pages around it.
-        last_error = "page " + std::to_string(index + 1) + ": " + error.what();
-        continue;
+        const ofd::DisplayList* list = nullptr;
+        try {
+          list = &page_list(index);
+        } catch (const std::exception& error) {
+          // One page the package cannot read must not cost the pages around it.
+          last_error = "page " + std::to_string(index + 1) + ": " + error.what();
+          continue;
+        }
+        // The page's place in the document travels as the target's transform; the renderer
+        // composes it with its own DIP-to-pixel scale, so the page is drawn scaled at that
+        // offset.
+        context->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, top - view_top));
+        renderer->draw(*list, context, scale);
       }
-      // The page's place in the document travels as the target's transform; the renderer
-      // composes it with its own DIP-to-pixel scale, so the page is drawn scaled at that offset.
-      context->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, top - view_top));
-      renderer->draw(*list, context, scale);
+      context->SetTransform(D2D1::Matrix3x2F::Identity());
     }
-    context->SetTransform(D2D1::Matrix3x2F::Identity());
   } catch (const std::exception& error) {
     // The renderer leaves a target it failed on half drawn, so the frame ends here. EndDraw
     // below reports the device behind it, which is what the caller checks for.
