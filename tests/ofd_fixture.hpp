@@ -71,4 +71,10 @@ class ZipWriter {
   std::vector<Record> records_;
 };
 
+// Builds a whole OFD package: OFD.xml naming Doc_0/Document.xml, that document with
+// `page_count` pages (IDs "1".."page_count") sharing one w_mm x h_mm PageArea, and one
+// Doc_0/Pages/Page_<n>/Content.xml per page. Each page content carries the same
+// PhysicalBox and an empty Content, which is all a package level test needs.
+std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm);
+
 }  // namespace ofd::test

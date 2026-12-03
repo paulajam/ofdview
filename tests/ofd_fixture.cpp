@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -110,6 +111,56 @@ std::vector<std::byte> ZipWriter::finish() {
   append_u32(out, central_offset);
   append_u16(out, 0);  // archive comment length
   return out;
+}
+
+namespace {
+
+// Page sizes are written as the shortest decimal that round-trips, so the package
+// layer reads back exactly the value the test passed in.
+std::string format_real(float value) {
+  char buffer[32];
+  std::snprintf(buffer, sizeof buffer, "%g", static_cast<double>(value));
+  return buffer;
+}
+
+constexpr std::string_view kOfdNsDeclaration = "xmlns:ofd=\"http://www.ofdspec.org/2016\"";
+constexpr std::string_view kXmlDeclaration = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+
+}  // namespace
+
+std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm) {
+  if (page_count < 0) {
+    throw std::invalid_argument("test make_minimal_ofd: page_count must not be negative");
+  }
+  const std::string box = "0 0 " + format_real(w_mm) + " " + format_real(h_mm);
+
+  ZipWriter writer;
+  writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " +
+                             std::string(kOfdNsDeclaration) +
+                             " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody><ofd:DocInfo>"
+                             "<ofd:DocID>minimal</ofd:DocID></ofd:DocInfo>"
+                             "<ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>"
+                             "</ofd:DocBody></ofd:OFD>");
+
+  std::string document = std::string(kXmlDeclaration) + "<ofd:Document " +
+                         std::string(kOfdNsDeclaration) +
+                         "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" + box +
+                         "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>";
+  for (int page = 0; page < page_count; ++page) {
+    document += "<ofd:Page ID=\"" + std::to_string(page + 1) + "\" BaseLoc=\"Pages/Page_" +
+                std::to_string(page) + "/Content.xml\"/>";
+  }
+  document += "</ofd:Pages></ofd:Document>";
+  writer.add("Doc_0/Document.xml", document);
+
+  for (int page = 0; page < page_count; ++page) {
+    writer.add("Doc_0/Pages/Page_" + std::to_string(page) + "/Content.xml",
+               std::string(kXmlDeclaration) + "<ofd:Page " +
+                   std::string(kOfdNsDeclaration) +
+                   "><ofd:Area><ofd:PhysicalBox>" + box +
+                   "</ofd:PhysicalBox></ofd:Area><ofd:Content/></ofd:Page>");
+  }
+  return writer.finish();
 }
 
 }  // namespace ofd::test
