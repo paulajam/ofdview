@@ -16,7 +16,7 @@ target_include_directories(ofd_zlib SYSTEM PUBLIC third_party/zlib)
 add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
 target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 
-add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp)
+add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp src/ofd/zip.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ofdview PRIVATE ofd_zlib ofd_pugixml)
 if(MSVC)
@@ -25,7 +25,8 @@ if(MSVC)
   target_compile_options(ofd_pugixml PRIVATE /W0)
 endif()
 
-add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_inflate.cpp)
+add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_inflate.cpp
+                           tests/ofd_fixture.cpp tests/test_zip.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml)
 if(MSVC)
   target_compile_options(ofdview_tests PRIVATE /W4 /WX /permissive-)

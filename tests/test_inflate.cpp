@@ -14,6 +14,9 @@
 // proves the wrapper picked the right framing (raw vs zlib) and parameters.
 
 using ofd::test::as_bytes;
+using ofd::test::as_string;
+using ofd::test::copy_bytes;
+using ofd::test::throws;
 
 namespace {
 
@@ -29,29 +32,6 @@ constexpr std::uint8_t kZlibHello[]{
 
 // 9-byte bare DEFLATE stored block holding "abcd".
 constexpr std::uint8_t kStoredAbcd[]{0x01, 0x04, 0x00, 0xfb, 0xff, 'a', 'b', 'c', 'd'};
-
-std::string as_string(const std::vector<std::byte>& bytes) {
-  if (bytes.empty()) {
-    return {};
-  }
-  return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-}
-
-template <typename Fn>
-bool throws_inflate_error(Fn&& fn) {
-  try {
-    fn();
-  } catch (const ofd::InflateError&) {
-    return true;
-  } catch (...) {
-    return false;
-  }
-  return false;
-}
-
-std::vector<std::byte> copy_bytes(std::span<const std::byte> bytes) {
-  return {bytes.begin(), bytes.end()};
-}
 
 }  // namespace
 
@@ -79,30 +59,33 @@ TEST(inflate_zlib_wrapper_checks_adler) {
   // Flipping the last byte corrupts the Adler-32 trailer, which zlib must verify.
   std::vector<std::byte> corrupted = copy_bytes(as_bytes(kZlibHello));
   corrupted.back() = std::byte{0x16};
-  CHECK(throws_inflate_error([&] { (void)ofd::inflate_zlib(std::span<const std::byte>(corrupted)); }));
+  CHECK(throws<ofd::InflateError>(
+      [&] { (void)ofd::inflate_zlib(std::span<const std::byte>(corrupted)); }));
 }
 
 TEST(inflate_truncated_throws) {
   const std::span<const std::byte> stream = as_bytes(kZlibHello);
   std::vector<std::byte> truncated(stream.begin(), stream.end() - 3);
-  CHECK(throws_inflate_error([&] { (void)ofd::inflate_zlib(std::span<const std::byte>(truncated)); }));
+  CHECK(throws<ofd::InflateError>(
+      [&] { (void)ofd::inflate_zlib(std::span<const std::byte>(truncated)); }));
 }
 
 TEST(inflate_trailing_garbage_throws) {
   const std::uint8_t in[]{0x01, 0x03, 0x00, 0xfc, 0xff, 'O', 'F', 'D'};
   std::vector<std::byte> garbage = copy_bytes(as_bytes(in));
   garbage.push_back(std::byte{0x00});
-  CHECK(throws_inflate_error([&] { (void)ofd::inflate_raw(std::span<const std::byte>(garbage)); }));
+  CHECK(throws<ofd::InflateError>(
+      [&] { (void)ofd::inflate_raw(std::span<const std::byte>(garbage)); }));
 }
 
 TEST(inflate_expected_size_mismatch_throws) {
-  CHECK(throws_inflate_error([&] { (void)ofd::inflate_raw(as_bytes(kStoredAbcd), 5); }));
+  CHECK(throws<ofd::InflateError>([&] { (void)ofd::inflate_raw(as_bytes(kStoredAbcd), 5); }));
   // An exact expectation still has to be accepted.
   CHECK_EQ(as_string(ofd::inflate_raw(as_bytes(kStoredAbcd), 4)), std::string("abcd"));
 }
 
 TEST(inflate_rejects_output_over_limit) {
-  CHECK(throws_inflate_error([&] { (void)ofd::inflate_raw(as_bytes(kStoredAbcd), 0, 2); }));
+  CHECK(throws<ofd::InflateError>([&] { (void)ofd::inflate_raw(as_bytes(kStoredAbcd), 0, 2); }));
   // Output exactly as large as the limit is not an overrun.
   CHECK_EQ(as_string(ofd::inflate_raw(as_bytes(kStoredAbcd), 0, 4)), std::string("abcd"));
 }
