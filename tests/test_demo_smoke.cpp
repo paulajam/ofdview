@@ -2,6 +2,8 @@
 // it, and that running it the way the README says -- open a package, export a page -- works end
 // to end. The demo is the only subject that runs the whole chain in one real process: WinMain,
 // the control's window and device, the package, the offscreen render and the WIC PNG encoder.
+// The file it writes is decoded again here, because a PNG of the right shape can still be a
+// blank page.
 
 #include <cmath>
 #include <cstddef>
@@ -14,6 +16,8 @@
 #include <vector>
 
 #include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 #include "ofd_fixture.hpp"
 #include "test_framework.hpp"
@@ -21,6 +25,14 @@
 namespace {
 
 constexpr wchar_t kDemoName[] = L"ofdview_demo.exe";
+
+// A page with one rectangle set in pure blue on it: an export of it has ink in the byte order
+// the encoder was handed, so the decoded file says whether the page reached it at all.
+constexpr char kBlueRectPage[] =
+    "<ofd:Layer>"
+    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#0000FF\" "
+    "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
+    "</ofd:Layer>";
 
 // The directory this test executable sits in. Both configurations put their artifacts in one
 // per-configuration directory, so a Debug run tests the Debug demo and a Release run the
@@ -43,8 +55,9 @@ std::filesystem::path executable_directory() {
 }
 
 // The demo executable, or an empty path when this build has none. Beside the test executable is
-// where a build puts it; the working directory is only the fallback of a test run from the build
-// root, where the binary sits in the Debug or Release subdirectory.
+// where a build puts it; the working directory and a multi-config build's Debug and Release
+// subdirectories are the fallback of a test run from the build root. Which configuration the
+// directory is -- or whether it is one at all -- is not this test's business.
 std::filesystem::path demo_binary() {
   std::vector<std::filesystem::path> directories;
   const std::filesystem::path beside = executable_directory();
@@ -106,6 +119,87 @@ std::uint32_t big_endian(const unsigned char* bytes) {
          (static_cast<std::uint32_t>(bytes[2]) << 8) | static_cast<std::uint32_t>(bytes[3]);
 }
 
+// WIC needs COM. The control initialises it for its own use, but this test decodes a file of its
+// own, and a second call in the same apartment is harmless.
+void initialise_com_once() {
+  struct Once {
+    Once() {
+      static_cast<void>(
+          ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+    }
+  };
+  static Once once;
+}
+
+// A decoded PNG: 32bpp BGRA rows, the layout the demo's encoder was handed, plus the density the
+// file declares.
+struct DecodedImage {
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+  double dpi_x{0.0};
+  double dpi_y{0.0};
+  std::vector<std::uint8_t> pixels;
+
+  // One pixel, or null outside the image. The bytes are blue, green, red, alpha.
+  const std::uint8_t* at(std::uint32_t x, std::uint32_t y) const {
+    if (x >= width || y >= height || pixels.empty()) {
+      return nullptr;
+    }
+    return pixels.data() + static_cast<std::size_t>(y) * width * 4 +
+           static_cast<std::size_t>(x) * 4;
+  }
+};
+
+// Decodes `path` with WIC, the decoder half of the encoder the demo writes with, so what comes
+// back is what a host's own imaging code would see. False when the file is not a PNG this
+// machine can read.
+bool decode_png(const std::filesystem::path& path, DecodedImage* out) {
+  using Microsoft::WRL::ComPtr;
+
+  initialise_com_once();
+  *out = DecodedImage{};
+  ComPtr<IWICImagingFactory> factory;
+  if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.GetAddressOf())))) {
+    return false;
+  }
+  ComPtr<IWICBitmapDecoder> decoder;
+  if (FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                WICDecodeMetadataCacheOnLoad,
+                                                decoder.GetAddressOf()))) {
+    return false;
+  }
+  ComPtr<IWICBitmapFrameDecode> frame;
+  if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) {
+    return false;
+  }
+  // The PNG codec reports the density the file carries -- the one the demo wrote -- or 96 for a
+  // file without any, which is exactly the difference the checks below are after.
+  if (FAILED(frame->GetResolution(&out->dpi_x, &out->dpi_y))) {
+    return false;
+  }
+  ComPtr<IWICFormatConverter> converter;
+  if (FAILED(factory->CreateFormatConverter(converter.GetAddressOf()))) {
+    return false;
+  }
+  if (FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
+                                   WICBitmapDitherTypeNone, nullptr, 0.0,
+                                   WICBitmapPaletteTypeCustom))) {
+    return false;
+  }
+  if (FAILED(converter->GetSize(&out->width, &out->height))) {
+    return false;
+  }
+  out->pixels.resize(static_cast<std::size_t>(out->width) * out->height * 4);
+  if (FAILED(converter->CopyPixels(nullptr, out->width * 4,
+                                   static_cast<UINT>(out->pixels.size()),
+                                   out->pixels.data()))) {
+    *out = DecodedImage{};
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 TEST(demo_binary_exists) {
@@ -113,10 +207,6 @@ TEST(demo_binary_exists) {
   REQUIRE(!demo.empty());
   CHECK(std::filesystem::exists(demo));
   CHECK(demo.filename() == kDemoName);
-  // The build writes the executable into its configuration's directory; a test that starts from
-  // the build root has to find either, never one hard-coded name.
-  const std::wstring configuration = demo.parent_path().filename().wstring();
-  CHECK(configuration == L"Debug" || configuration == L"Release");
 }
 
 TEST(demo_smoke_run_opens_fixture_and_exports_png) {
@@ -124,7 +214,7 @@ TEST(demo_smoke_run_opens_fixture_and_exports_png) {
   REQUIRE(!demo.empty());
 
   TemporaryFile package(L".ofd");
-  package.write(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  package.write(ofd::test::make_page_ofd(kBlueRectPage));
   TemporaryFile png(L".png");
   std::error_code ignored;
   std::filesystem::remove(png.path(), ignored);
@@ -155,8 +245,9 @@ TEST(demo_smoke_run_opens_fixture_and_exports_png) {
   CHECK_EQ(exit_code, 0u);
 
   // What the demo wrote is a PNG of the page: the signature, and the header's pixel size in the
-  // page's own proportion. The absolute size is the page at whatever DPI the machine runs at;
-  // pinning that belongs to the C API test, not to a separate process.
+  // page's own proportion. The pixel size is the page at whatever DPI the machine runs at, so
+  // this test reads the density the file declares rather than the pixels; pinning the pixels
+  // belongs to the C API test, which can set the control's DPI.
   std::ifstream file(png.path(), std::ios::binary);
   REQUIRE(file.is_open());
   std::vector<unsigned char> header(24, 0);
@@ -173,4 +264,42 @@ TEST(demo_smoke_run_opens_fixture_and_exports_png) {
   // 210 by 297 mm: the exported image has the page's shape, whatever it was rendered at.
   CHECK(std::abs(static_cast<double>(width) / static_cast<double>(height) - 210.0 / 297.0) <
         0.01);
+
+  DecodedImage image;
+  REQUIRE(decode_png(png.path(), &image));
+  CHECK_EQ(image.width, width);
+  CHECK_EQ(image.height, height);
+
+  // The file carries the density the page was rasterised at, so what it says its millimetre size
+  // is stays the page's own however many pixels the demo's DPI made of it: 210 by 297 mm to
+  // within a millimetre. A file that claims 96 dpi prints half as large again on a 150% display.
+  REQUIRE(image.dpi_x > 0.0);
+  REQUIRE(image.dpi_y > 0.0);
+  CHECK(std::abs(image.dpi_x - image.dpi_y) < 0.5);
+  CHECK(std::abs(static_cast<double>(image.width) / image.dpi_x * 25.4 - 210.0) < 1.0);
+  CHECK(std::abs(static_cast<double>(image.height) / image.dpi_y * 25.4 - 297.0) < 1.0);
+
+  // The corner of an OFD page has nothing on it, so it is the white the export cleared to -- and
+  // opaque, because a transparent corner is a page that prints black.
+  const std::uint8_t* const corner = image.at(2, 2);
+  REQUIRE(corner != nullptr);
+  CHECK_EQ(corner[0], 255u);
+  CHECK_EQ(corner[1], 255u);
+  CHECK_EQ(corner[2], 255u);
+  CHECK_EQ(corner[3], 255u);
+
+  // And the page has its rectangle on it: blue first, then green and red, the order a 32bpp BGRA
+  // buffer keeps. A page whose ink never reached the file has no such pixel at all, and a
+  // writer that handed the encoder the pixels the other way round would give pure red instead.
+  int blue_pixels = 0;
+  for (std::uint32_t y = 0; y < image.height; ++y) {
+    for (std::uint32_t x = 0; x < image.width; ++x) {
+      const std::uint8_t* const pixel = image.at(x, y);
+      if (pixel != nullptr && pixel[0] >= 250 && pixel[1] <= 5 && pixel[2] <= 5 &&
+          pixel[3] == 255) {
+        ++blue_pixels;
+      }
+    }
+  }
+  CHECK(blue_pixels > 0);
 }
