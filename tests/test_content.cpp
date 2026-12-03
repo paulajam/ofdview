@@ -254,6 +254,34 @@ TEST(content_parses_path_object_data) {
   CHECK_EQ(not_a_number->fill->alpha, 1.0f);
 }
 
+TEST(content_reads_a_one_component_colour_as_gray) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" FillColor=\"0.5\"/>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\" FillColor=\"0.25\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  // OFD writes a gray colour as one component, the way its ColorSpace says; reading it as an
+  // RGB triple would leave the three channels at 0 and paint opaque black instead.
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK(path->fill->kind == ofd::Color::Kind::Gray);
+  CHECK_EQ(path->fill->c[0], 0.5f);
+
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(text != nullptr);
+  CHECK(text->fill.kind == ofd::Color::Kind::Gray);
+  CHECK_EQ(text->fill.c[0], 0.25f);
+}
+
 TEST(content_parses_image_object) {
   pugi::xml_document doc;
   const pugi::xml_node root = parse_page_root(

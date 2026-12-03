@@ -10,7 +10,10 @@
 
 #include <wrl/client.h>
 
+#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
+#include "ofd/layout.hpp"
+#include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/d2d_device.hpp"
 #include "render/d2d_renderer.hpp"
@@ -350,6 +353,32 @@ TEST(render_odd_dash_array_still_dashes) {
     }
   }
   CHECK_EQ(flips, 39);
+}
+
+TEST(render_one_component_fill_is_gray) {
+  // OFD writes a gray colour as one component; the content layer reads it as Gray and the layout
+  // packs it with the component on all three channels, so the page shows mid-grey ink. Reading
+  // the single number as an RGB triple would leave every channel at 0 and paint opaque black.
+  pugi::xml_document doc;
+  const pugi::xml_node root = ofd::test::parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" FillColor=\"0.5\" "
+      "Data=\"M 10 10 L 90 10 L 90 90 L 10 90 Z\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent content = ofd::parse_content(root);
+  ofd::LayoutInput in;
+  in.content = &content;
+  const DisplayList list = ofd::layout_page(in);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+  // The path's coordinates are millimetres, so the rectangle is 28 to 255 DIP on both axes.
+  CHECK(pixel_near(bitmap, 50, 50, 128, 128, 128));
+  CHECK(pixel_near(bitmap, 200, 240, 128, 128, 128));
+  // And the page really carries that ink rather than a blank canvas.
+  CHECK(count_pixels_near(bitmap, 128, 128, 128, kTol) > 0);
 }
 
 TEST(render_non_finite_ctm_paints_nothing) {

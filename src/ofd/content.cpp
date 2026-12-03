@@ -159,13 +159,19 @@ bool parse_hex_color(std::string_view text, Color& out) {
   return true;
 }
 
-// The OFD list form: `r g b` is RGB and `c m y k` is CMYK, one 0..1 component per number.
+// The OFD list form: one number is gray, `r g b` is RGB and `c m y k` is CMYK, one 0..1
+// component per number. The component count is what decides the model: the ColorSpace a colour
+// object names is parsed into the resource tables but never consulted (see the README's known
+// limitations), so a one-component colour has to be read as the gray it is rather than as an RGB
+// triple with no components.
 bool parse_list_color(std::string_view text, Color& out) {
   std::vector<float> values;
   if (!parse_real_list(text, values)) {
     return false;
   }
-  if (values.size() == std::size_t{3}) {
+  if (values.size() == std::size_t{1}) {
+    out.kind = Color::Kind::Gray;
+  } else if (values.size() == std::size_t{3}) {
     out.kind = Color::Kind::Rgb;
   } else if (values.size() == std::size_t{4}) {
     out.kind = Color::Kind::Cmyk;

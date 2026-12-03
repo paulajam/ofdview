@@ -115,14 +115,22 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   + `BaseLoc` 从内存加载）→ 同名字体系统安装项 → 系统 CJK 回退。嵌入字体子集缺 `cmap` 时退回系统字体
   并把该页面标记为"字体降级"计数（通过统计回调暴露）。
 - 颜色：`Gray`、`RGB`、`CMYK` 转 sRGB（CMYK 用朴素公式，不做 ICC）；`Alpha` 参与混合。
-- D2D：`ID2D1Factory1` + `ID2D1Device`/`D2D1CreateDevice`；窗口用 `ID2D1HwndRenderTarget`
-  （硬件失败自动退 WARP）；离屏用 WIC 位图目标 `PBGRA`，用于 `render_to_bitmap` 与像素测试。
+  颜色模型按写出来的分量个数判定（1 = Gray，3 = RGB，4 = CMYK）；`Res` 里的 `ColorSpace` 表
+  v1 只解析不查用，不套用 ICC 描述文件。
+- D2D：`ID2D1Factory1` + `ID2D1Device`（`D3D11CreateDevice`，硬件失败退 WARP）；
+  窗口用 `IDXGIFactory2::CreateSwapChainForHwnd` 的 flip-model 交换链，再从后台缓冲建
+  `ID2D1Bitmap1` 作为 `ID2D1DeviceContext` 的目标 —— 不用 `ID2D1HwndRenderTarget`。
+  设备丢失（`D2DERR_RECREATE_TARGET` / `DXGI_ERROR_DEVICE_REMOVED` / `RESET`）时整组设备对象
+  重建并重画一帧。离屏用同一个 context 上的 `D2D1_BITMAP_OPTIONS_TARGET` 位图，再复制到
+  `CPU_READ` 位图读回，用于 `render_to_bitmap` 与像素测试 —— 不用 WIC 的位图渲染目标。
 - 图像：WIC 解码到 `IWICFormatConverter → 32bppPBGRA`，按 `ResourceID` 缓存（LRU，上限 64 MB）。
 
 ### 6.4 控件与 API
 - 控件是一个注册窗口类 `L"OfdViewControl"` 的普通子窗口：宿主 `CreateWindowExW` 或调
   `ofd_view_create(parent, ...)` 都可以；子窗口自行处理 `WM_PAINT/WM_SIZE/WM_MOUSEWHEEL/
-  WM_KEYDOWN/WM_SETCURSOR/WM_DPICHANGED`，不需要宿主转发消息。
+  WM_KEYDOWN/WM_DPICHANGED/WM_DPICHANGED_AFTERPARENT`，不需要宿主转发消息。DPI 变化由系统发给
+  子窗口自己的 `WM_DPICHANGED_AFTERPARENT` 送进来；宿主即使把 `WM_DPICHANGED` 转给控件，控件只取
+  其中的 DPI，不会按其中的建议矩形移动自己（那个矩形是给宿主顶层窗口的）。
 - 视图模型：页间连续竖直滚动 + 页间距 + 阴影/背景色；缩放锚点 = 鼠标位置（ctrl+滚轮）或视口中心
   （API 调用）；滚动位置按 DIP 保存。
 - 公共 C API（不透明句柄，全部 `extern "C"`）：
@@ -144,8 +152,8 @@ void       ofd_view_set_zoom(ofd_view*, float zoom);      /* 1.0 == 100% */
 float      ofd_view_zoom(ofd_view*);
 ofd_status ofd_view_fit(ofd_view*, ofd_fit_mode mode);    /* WIDTH / PAGE / ACTUAL */
 ofd_status ofd_view_render_to_bitmap(ofd_view*, int page0, float zoom,
-                                     unsigned char** pbgra, int* w, int* h, int* stride);
-void       ofd_view_free_bitmap(unsigned char*);
+                                     ofd_bitmap* out);   /* width/height/stride/dpi/pixels */
+void       ofd_view_free_bitmap(ofd_bitmap*);
 const char* ofd_view_last_error(ofd_view*);               /* UTF-8，下次调用前有效 */
 ofd_status ofd_view_set_event_callback(ofd_view*, ofd_event_cb cb, void* user);
 ```
