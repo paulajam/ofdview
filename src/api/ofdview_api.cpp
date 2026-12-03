@@ -281,6 +281,10 @@ ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd
     out->width = static_cast<std::uint32_t>(width);
     out->height = static_cast<std::uint32_t>(height);
     out->stride = static_cast<std::uint32_t>(stride);
+    // The DPI the pixel count came out of: the control's own, times the zoom asked for. A host
+    // that prints at that resolution gets the page at its real size -- 1191 pixels across is
+    // 210 mm at the 144 DPI a 150% display exports at, and 315 mm printed as if it were 96.
+    out->dpi = core->raster_dpi(zoom);
     out->pixels = static_cast<std::uint8_t*>(buffer);
     return OFD_OK;
   } catch (const std::bad_alloc&) {

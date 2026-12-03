@@ -94,6 +94,12 @@ view.fit(OFD_FIT_WIDTH);
 view.render_to_png(L"C:\\docs\\page-1.png");    // the page on show, as WIC encodes it
 ```
 
+The exported bitmap is the page at the control's DPI as well as its zoom, and it says
+which: `width / dpi * 25.4` is the page width in millimetres. `render_to_png` writes that
+density into the PNG's `pHYs` chunk, so a page exported on a 150% display prints at A4
+and not at 150% of it. A host that prints the C bitmap itself should hand `dpi` to the
+print API the same way.
+
 ### The API at a glance
 
 | Function | What it does |
@@ -107,7 +113,7 @@ view.render_to_png(L"C:\\docs\\page-1.png");    // the page on show, as WIC enco
 | `ofd_view_fit` | fits the width, fits the page, or returns to actual size |
 | `ofd_view_last_error` | the text of the most recent failure, in UTF-8 |
 | `ofd_view_set_event_callback` | document opened, page changed, zoom changed, error - synchronous, on the thread that raised it |
-| `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | renders one page offscreen into a premultiplied 32bpp BGRA buffer over white; the buffer is freed with `CoTaskMemFree` underneath |
+| `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | renders one page offscreen into a premultiplied 32bpp BGRA buffer over white, reporting the DPI it was rasterised at; the buffer is freed with `CoTaskMemFree` underneath |
 | `ofd::View` / `ofd::Error` | the RAII wrapper and its exception, in `ofdview.hpp`; `render_to_png` is the WIC PNG encoder over the export |
 
 The header documents each call's contract in full, including which failure classes each
@@ -137,7 +143,7 @@ These are deliberate for this version, not gaps to be discovered later:
 - No text selection, copy, search, annotations, form fields, signature verification,
   multimedia or 3D.
 - No editing and no saving of documents, and no print dialog: printing is the host's, from
-  the bitmap `ofd_view_render_to_bitmap` exports.
+  the bitmap `ofd_view_render_to_bitmap` exports and the DPI it reports.
 - No vertical text layout, no complex OpenType features (ligatures, kerning) and no colour
   fonts; an embedded font subset that cannot be used falls back to a system font and is
   reported as an `OFD_EVENT_ERROR`.

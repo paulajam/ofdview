@@ -114,7 +114,10 @@ class View {
 
   // Pins the DPI and the client size, so the export measures the page in DIP with one DIP per
   // pixel whatever monitor the test runs on.
-  void use_96_dpi(int width, int height) { core()->on_dpi_changed(96, width, height); }
+  void use_96_dpi(int width, int height) { use_dpi(96, width, height); }
+
+  // The DPI seam: a monitor of this density without a monitor that has one.
+  void use_dpi(UINT dpi, int width, int height) { core()->on_dpi_changed(dpi, width, height); }
 
  private:
   ofd_view* view_{nullptr};
@@ -173,15 +176,52 @@ TEST(export_bitmap_dimensions_match_zoom) {
   // Rows are tightly packed: four bytes for every pixel and nothing after a row's last one.
   CHECK_EQ(at_100.stride, at_100.width * 4);
   CHECK(at_100.pixels != nullptr);
+  // The bitmap says what density it was rasterised at, and the page's own size follows from it:
+  // a host that prints it at that resolution gets 210 by 297 mm, not a page of another size.
+  CHECK_EQ(at_100.dpi, 96u);
+  CHECK(std::abs(static_cast<double>(at_100.width) - 210.0 / 25.4 * at_100.dpi) <= 1.0);
+  CHECK(std::abs(static_cast<double>(at_100.height) - 297.0 / 25.4 * at_100.dpi) <= 1.0);
   ofd_view_free_bitmap(&at_100);
 
-  // Zoom is applied to the page: half of it is half as many pixels in each direction.
+  // Zoom is applied to the page: half of it is half as many pixels in each direction, and half
+  // the pixels per inch of the same page.
   ofd_bitmap at_50{};
   REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 0.5f, &at_50) == OFD_OK);
   CHECK(std::abs(static_cast<int>(at_50.width) - 397) <= 1);
   CHECK(std::abs(static_cast<int>(at_50.height) - 561) <= 1);
   CHECK_EQ(at_50.stride, at_50.width * 4);
+  CHECK_EQ(at_50.dpi, 48u);
+  CHECK(std::abs(static_cast<double>(at_50.height) - 297.0 / 25.4 * at_50.dpi) <= 1.0);
   ofd_view_free_bitmap(&at_50);
+}
+
+TEST(export_bitmap_reports_the_dpi_it_was_rasterised_at) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+  view.use_dpi(96, 800, 600);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  // The same page on a 150% display: 1.5 times as many pixels, and the density the bitmap reports
+  // is 144 rather than 96 -- which is what a printing host needs to know, because a bitmap of
+  // 1191 pixels printed at 96 dpi is a page half as large again.
+  view.use_dpi(144, 800, 600);
+  ofd_bitmap at_144{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &at_144) == OFD_OK);
+  CHECK_EQ(at_144.dpi, 144u);
+  CHECK(std::abs(static_cast<double>(at_144.width) - 210.0 / 25.4 * 144.0) <= 1.0);
+  CHECK(std::abs(static_cast<double>(at_144.height) - 297.0 / 25.4 * 144.0) <= 1.0);
+  ofd_view_free_bitmap(&at_144);
+
+  // Zoom is part of the density the page is rasterised at: half the zoom is half the pixels per
+  // inch of the same page, so the millimetre size the two imply is what it was.
+  ofd_bitmap at_half{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 0.5f, &at_half) == OFD_OK);
+  CHECK_EQ(at_half.dpi, 72u);
+  CHECK(std::abs(static_cast<double>(at_half.width) - 210.0 / 25.4 * 72.0) <= 1.0);
+  ofd_view_free_bitmap(&at_half);
 }
 
 TEST(export_bitmap_is_pbgra_and_white_background) {
@@ -236,6 +276,7 @@ TEST(export_bitmap_invalid_page_returns_invalid_arg) {
   CHECK_EQ(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &bitmap), OFD_E_INVALID_ARG);
   CHECK(bitmap.pixels == nullptr);
   CHECK_EQ(bitmap.width, 0u);
+  CHECK_EQ(bitmap.dpi, 0u);
 
   const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
@@ -256,6 +297,7 @@ TEST(export_bitmap_invalid_page_returns_invalid_arg) {
   // A failed call leaves nothing that would have to be freed, and the page is still there.
   CHECK(bitmap.pixels == nullptr);
   CHECK_EQ(bitmap.width, 0u);
+  CHECK_EQ(bitmap.dpi, 0u);
   CHECK_EQ(ofd_view_page_count(view.get()), 1);
 }
 
@@ -284,6 +326,7 @@ TEST(export_free_bitmap_null_is_noop) {
   CHECK_EQ(bitmap.width, 0u);
   CHECK_EQ(bitmap.height, 0u);
   CHECK_EQ(bitmap.stride, 0u);
+  CHECK_EQ(bitmap.dpi, 0u);
   ofd_view_free_bitmap(&bitmap);
 }
 

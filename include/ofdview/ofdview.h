@@ -186,6 +186,12 @@ void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* us
 // `stride` is the distance from one row to the next in bytes, and the rows are tightly packed:
 // it is always `width * 4`, with no padding after a row's last pixel.
 //
+// `dpi` is the effective DPI the page was rasterised at, in pixels per inch, so
+// `width / dpi * 25.4` is the page's width in millimetres and a host that prints the bitmap at
+// `dpi` gets the page at its real size. It carries both the control's DPI scaling and the zoom
+// the export was asked for: the same page exported at half the zoom is half as many pixels per
+// inch, and the millimetre size the two imply is unchanged.
+//
 // The buffer belongs to the caller from the moment ofd_view_render_to_bitmap() answers OFD_OK,
 // and is released with ofd_view_free_bitmap(), which is CoTaskMemFree underneath: a host that
 // keeps the pixels in a COM object of its own can take the buffer over as it stands.
@@ -193,13 +199,19 @@ typedef struct ofd_bitmap {
   uint32_t width;
   uint32_t height;
   uint32_t stride;
+  uint32_t dpi;
   uint8_t* pixels;
 } ofd_bitmap;
 
 // Renders page `index0`, counted from 0, into *out: the pixels the control would show for that
 // page at `zoom`, where 1.0 is 100%. The view's DPI scaling applies on top of `zoom` the way it
 // does on screen, and the bitmap is cleared to opaque white before the page is drawn, so what a
-// host prints does not depend on the background colour the control was created with.
+// host prints does not depend on the background colour the control was created with. `out->dpi`
+// reports the DPI that produced the pixel count -- zoom and the control's DPI both -- so the
+// printed page keeps its real size whatever display the export was made on.
+//
+// The bitmap is `width * height * 4` bytes, which is 3.5 MB for an A4 page at 96 DPI and 228 MB
+// for the same page at 800%: a main-memory buffer that grows with the square of the zoom.
 //
 // Called on the control's thread, like every other function here, because the render goes
 // through the control's own device.

@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -142,6 +143,15 @@ struct ViewCore {
 
   int page_count() const noexcept;
   float dpi_scale() const noexcept { return static_cast<float>(dpi) / 96.0f; }
+  // The pixels per inch a page rendered at `zoom_factor` is rasterised at: the control's DPI the
+  // page is scaled by, times the zoom, so `width / dpi * 25.4` is the page's width in millimetres
+  // whatever display the export was made on. Never below one, so a caller has a value to divide
+  // by. What the export reports as ofd_bitmap::dpi, and what the PNG writer puts into the file.
+  std::uint32_t raster_dpi(float zoom_factor) const noexcept {
+    const float scaled = static_cast<float>(dpi) * zoom_factor;
+    const auto rounded = static_cast<std::uint32_t>(std::lround(scaled));
+    return rounded > 0 ? rounded : 1u;
+  }
 
   // Opens `path` as the document. Throws OpenError when the file cannot be read at all, and
   // the OFD layer's PackageError or ContentError when it was read and is not a valid package.

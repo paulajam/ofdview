@@ -99,7 +99,9 @@ inline void check_wic(HRESULT hr, const char* what) {
 
 // Writes the page ofd_view_render_to_bitmap() produced to `utf16_path` as a PNG. The pixels are
 // premultiplied BGRA and every one of them is opaque -- the export is drawn over white -- so the
-// straight-alpha buffer the encoder is handed carries the same bytes.
+// straight-alpha buffer the encoder is handed carries the same bytes. The density the bitmap
+// reports goes into the file, so a host that prints the PNG at its own resolution gets the page
+// at the size it has on paper.
 inline void write_png(const wchar_t* utf16_path, const ofd_bitmap& bitmap) {
   using Microsoft::WRL::ComPtr;
 
@@ -126,6 +128,11 @@ inline void write_png(const wchar_t* utf16_path, const ofd_bitmap& bitmap) {
             "IWICBitmapEncoder::CreateNewFrame");
   check_wic(frame->Initialize(properties.Get()), "IWICBitmapFrameEncode::Initialize");
   check_wic(frame->SetSize(bitmap.width, bitmap.height), "IWICBitmapFrameEncode::SetSize");
+  // The density the page was rasterised at travels with the file. Without it the encoder would
+  // write a PNG that claims 96 DPI, and a page exported on a 150% display -- 1.5 times the pixels
+  // -- would print half as large again.
+  check_wic(frame->SetResolution(bitmap.dpi, bitmap.dpi),
+            "IWICBitmapFrameEncode::SetResolution");
 
   // A PNG has an alpha channel, and the encoder picks the 32-bit layout for it. The two names
   // for those bytes describe the same pixels here, because every one of them is opaque.
@@ -211,6 +218,7 @@ class View {
 
   // Renders the page on show at the zoom the control has to `utf16_path` as a PNG: what a host
   // that prints or saves a page needs, from the bitmap ofd_view_render_to_bitmap() would hand it.
+  // The file carries the density the bitmap reports, so its printed size is the page's own.
   // Throws Error when the page cannot be rendered or the file cannot be written.
   void render_to_png(const wchar_t* utf16_path) const {
     if (utf16_path == nullptr) {
