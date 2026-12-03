@@ -1,0 +1,126 @@
+#pragma once
+
+// Fonts for the renderer: embedded fonts loaded from memory, plus the chain that finds a
+// system font when the document's own font is not available. The provider owns the shaping
+// helper as well, so the renderer only has to place the glyphs it hands back.
+
+#include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <dwrite_3.h>
+#include <wrl/client.h>
+
+#include "ofd/display_list.hpp"
+#include "render/d2d_device.hpp"
+
+namespace ofd::render {
+
+// The font a text run is drawn with. `family` is the name to look up through
+// collection_for(); `used_embedded` says the name came from an embedded font rather than the
+// system; `fallback` says the requested family was not found at all and the system fallback
+// chain (or the last-resort default) supplied a different one.
+struct FontChoice {
+  std::string family;
+  bool used_embedded{false};
+  bool fallback{false};
+};
+
+// One run of glyphs mapped from a GlyphRunItem: what DrawGlyphRun needs, plus the vertical
+// metrics a layout pass needs. A null face with no glyph indices means nothing can be drawn.
+struct ShapedRun {
+  // The font that actually drew the run, which is not `run.font_family` when the fallback
+  // chain had to supply one.
+  FontChoice choice;
+  Microsoft::WRL::ComPtr<IDWriteFontFace> face;
+  std::vector<UINT16> glyph_indices;
+  // Per glyph, in DIP: the run's own advances where the item carried them, the font's own
+  // advances elsewhere.
+  std::vector<float> glyph_advances;
+  std::vector<DWRITE_GLYPH_OFFSET> glyph_offsets;
+  float em_dip{0};
+  float ascent_dip{0};
+  float descent_dip{0};
+};
+
+class FontProvider {
+ public:
+  // Throws RenderError when DirectWrite cannot be created. `dev` is the device the runs are
+  // drawn on: a provider without a Direct2D factory behind it could not be drawn with.
+  explicit FontProvider(D2dDevice& dev);
+
+  // Unregisters the in-memory font file loader every embedded font hangs off. Collections
+  // created by this provider must not outlive it.
+  ~FontProvider();
+
+  FontProvider(const FontProvider&) = delete;
+  FontProvider& operator=(const FontProvider&) = delete;
+
+  // Registers `ttf` under `family_name`, the name the document asked for. A font that cannot
+  // be used -- unreadable, or a subset that lost the `cmap` table without which no character
+  // maps to a glyph -- is counted in degraded_count() and dropped, so choose() falls back to
+  // the system for it. Never throws for bad font data.
+  void add_embedded_font(std::string family_name, std::span<const std::byte> ttf);
+
+  // The font a request resolves to: an embedded font first, then a system family of that
+  // name, then the system fallback chain, then "Segoe UI" as the last resort. Only the last
+  // two mark the choice as `fallback`.
+  FontChoice choose(std::string_view family, bool bold, bool italic) const;
+
+  // The collection `family` lives in: an embedded font's own one-font collection, or the
+  // system collection. Never null once the provider exists.
+  IDWriteFontCollection* collection_for(std::string_view family) const noexcept;
+
+  // How many fonts could not be used as the document asked, for the lifetime of the provider:
+  // an embedded font that was dropped, and a run the fallback chain had to rescue. A
+  // diagnostic for the page, not a per-draw count -- it only grows.
+  int degraded_count() const noexcept { return degraded_count_; }
+
+  // Maps `run` to glyphs. Not const: a run the chosen font cannot draw is counted in
+  // degraded_count().
+  ShapedRun shape(const GlyphRunItem& run);
+
+ private:
+  // One font registered from memory, with the family name the font itself reports.
+  struct LoadedFont {
+    std::string requested;
+    std::string family;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection1> collection;
+  };
+
+  struct FallbackFont {
+    Microsoft::WRL::ComPtr<IDWriteFontFace> face;
+    std::string family;
+    float scale{1.0f};
+  };
+
+  // The embedded font registered under `family`, or null when none is.
+  const LoadedFont* loaded_font_for(std::string_view family) const noexcept;
+
+  // The first font the system fallback chain offers for `text`, starting from
+  // `base_family`. Its face is null when no installed font claims the text.
+  FallbackFont fallback_font(const std::wstring& text, std::string_view base_family,
+                             IDWriteFontCollection* base_collection, bool bold,
+                             bool italic) const;
+
+  Microsoft::WRL::ComPtr<IDWriteFontFace> face_for(const FontChoice& choice, bool bold,
+                                                   bool italic) const;
+
+  Microsoft::WRL::ComPtr<IDWriteFactory5> factory_;
+  Microsoft::WRL::ComPtr<IDWriteInMemoryFontFileLoader> loader_;
+  Microsoft::WRL::ComPtr<IDWriteFontCollection> system_;
+  Microsoft::WRL::ComPtr<IDWriteFontFallback> fallback_;
+  std::vector<LoadedFont> embedded_;
+  int degraded_count_{0};
+};
+
+struct TextExtents {
+  float advance_dip{0}, ascent_dip{0}, descent_dip{0}, em_dip{0};
+};
+
+// Total advance and the vertical metrics of a run, in DIP. All zero when nothing can draw it.
+TextExtents measure_text(FontProvider&, const GlyphRunItem&);
+
+}  // namespace ofd::render

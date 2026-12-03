@@ -1,0 +1,779 @@
+#include "render/font_provider.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "render/d2d_renderer.hpp"
+
+namespace ofd::render {
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
+  char code[16];
+  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
+  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
+}
+
+void check(HRESULT hr, const char* what) {
+  if (FAILED(hr)) {
+    throw_hresult(what, hr);
+  }
+}
+
+std::string narrow(const std::wstring& wide) {
+  std::string text;
+  text.reserve(wide.size());
+  for (std::size_t i = 0; i < wide.size(); ++i) {
+    std::uint32_t code_point = static_cast<std::uint32_t>(wide[i]);
+    if (code_point >= 0xD800 && code_point <= 0xDBFF && i + 1 < wide.size()) {
+      const std::uint32_t low = static_cast<std::uint32_t>(wide[i + 1]);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+        ++i;
+      }
+    }
+    if (code_point < 0x80) {
+      text.push_back(static_cast<char>(code_point));
+    } else if (code_point < 0x800) {
+      text.push_back(static_cast<char>(0xC0 | (code_point >> 6)));
+      text.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+    } else if (code_point < 0x10000) {
+      text.push_back(static_cast<char>(0xE0 | (code_point >> 12)));
+      text.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+      text.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+    } else {
+      text.push_back(static_cast<char>(0xF0 | (code_point >> 18)));
+      text.push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3F)));
+      text.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+      text.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+    }
+  }
+  return text;
+}
+
+bool equals_icase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const unsigned char left = static_cast<unsigned char>(a[i]);
+    const unsigned char right = static_cast<unsigned char>(b[i]);
+    const unsigned char lower_left = left >= 'A' && left <= 'Z' ? left + 32 : left;
+    const unsigned char lower_right = right >= 'A' && right <= 'Z' ? right + 32 : right;
+    if (lower_left != lower_right) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A run's text in UTF-16, with the offset of every code point so an advance written per
+// character can be found again from a shaping cluster, which counts UTF-16 units.
+struct DecodedText {
+  std::wstring text;
+  std::vector<std::uint32_t> code_point_offsets;
+};
+
+DecodedText decode_utf8(std::string_view utf8) {
+  DecodedText decoded;
+  const auto* bytes = reinterpret_cast<const unsigned char*>(utf8.data());
+  std::size_t i = 0;
+  while (i < utf8.size()) {
+    const unsigned char lead = bytes[i];
+    std::uint32_t code_point = 0;
+    std::size_t extra = 0;
+    if (lead < 0x80) {
+      code_point = lead;
+    } else if ((lead & 0xE0) == 0xC0) {
+      code_point = lead & 0x1Fu;
+      extra = 1;
+    } else if ((lead & 0xF0) == 0xE0) {
+      code_point = lead & 0x0Fu;
+      extra = 2;
+    } else if ((lead & 0xF8) == 0xF0) {
+      code_point = lead & 0x07u;
+      extra = 3;
+    } else {
+      decoded.code_point_offsets.push_back(static_cast<std::uint32_t>(decoded.text.size()));
+      decoded.text.push_back(L'\uFFFD');
+      ++i;
+      continue;
+    }
+    bool valid = i + extra < utf8.size();
+    for (std::size_t k = 1; valid && k <= extra; ++k) {
+      if ((bytes[i + k] & 0xC0) != 0x80) {
+        valid = false;
+      } else {
+        code_point = (code_point << 6) | (bytes[i + k] & 0x3Fu);
+      }
+    }
+    decoded.code_point_offsets.push_back(static_cast<std::uint32_t>(decoded.text.size()));
+    if (!valid || code_point > 0x10FFFF) {
+      decoded.text.push_back(L'\uFFFD');
+      ++i;
+      continue;
+    }
+    i += extra + 1;
+    if (code_point >= 0x10000) {
+      code_point -= 0x10000;
+      decoded.text.push_back(static_cast<wchar_t>(0xD800 + (code_point >> 10)));
+      decoded.text.push_back(static_cast<wchar_t>(0xDC00 + (code_point & 0x3FF)));
+    } else {
+      decoded.text.push_back(static_cast<wchar_t>(code_point));
+    }
+  }
+  return decoded;
+}
+
+// A font family name is ASCII in almost every document, but nothing stops a package from
+// writing a Chinese one, so the conversion goes through UTF-8 rather than being assumed to
+// be Latin-1.
+std::wstring widen(std::string_view text) { return decode_utf8(text).text; }
+
+// The text-analysis source every DirectWrite shaper wants. It hands out the whole run as one
+// block, so positions are plain offsets into `text`.
+class TextSource final : public IDWriteTextAnalysisSource {
+ public:
+  explicit TextSource(const std::wstring& text) : text_(text) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override {
+    if (object == nullptr) {
+      return E_POINTER;
+    }
+    if (riid == __uuidof(IDWriteTextAnalysisSource) || riid == __uuidof(IUnknown)) {
+      *object = static_cast<IDWriteTextAnalysisSource*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG references = --references_;
+    if (references == 0) {
+      delete this;
+    }
+    return references;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 text_position, const WCHAR** text_string,
+                                              UINT32* text_length) override {
+    if (text_position >= text_.size()) {
+      *text_string = nullptr;
+      *text_length = 0;
+      return S_OK;
+    }
+    *text_string = text_.c_str() + text_position;
+    *text_length = static_cast<UINT32>(text_.size() - text_position);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetTextBeforePosition(UINT32 text_position,
+                                                  const WCHAR** text_string,
+                                                  UINT32* text_length) override {
+    if (text_position == 0 || text_position > text_.size()) {
+      *text_string = nullptr;
+      *text_length = 0;
+      return S_OK;
+    }
+    *text_string = text_.c_str();
+    *text_length = text_position;
+    return S_OK;
+  }
+  DWRITE_READING_DIRECTION STDMETHODCALLTYPE GetParagraphReadingDirection() override {
+    return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+  }
+  HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 text_position, UINT32* text_length,
+                                          const WCHAR** locale_name) override {
+    if (text_position >= text_.size()) {
+      *text_length = 0;
+      *locale_name = nullptr;
+      return S_OK;
+    }
+    // A fixed locale keeps a glyph's shape from depending on the machine's settings.
+    *text_length = static_cast<UINT32>(text_.size() - text_position);
+    *locale_name = L"en-us";
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetNumberSubstitution(
+      UINT32 text_position, UINT32* text_length,
+      IDWriteNumberSubstitution** number_substitution) override {
+    if (number_substitution != nullptr) {
+      *number_substitution = nullptr;
+    }
+    *text_length = text_position >= text_.size()
+                       ? 0u
+                       : static_cast<UINT32>(text_.size() - text_position);
+    return S_OK;
+  }
+
+ private:
+  ~TextSource() = default;
+
+  std::atomic<ULONG> references_{1};
+  const std::wstring& text_;
+};
+
+// Records the script of the run's leading characters. Shaping a run as one script is right
+// for the single-script runs an OFD TextCode carries; a run that mixes scripts would need one
+// GetGlyphs call per script segment, which this renderer does not do.
+class ScriptSink final : public IDWriteTextAnalysisSink {
+ public:
+  DWRITE_SCRIPT_ANALYSIS script{};
+  bool found{false};
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override {
+    if (object == nullptr) {
+      return E_POINTER;
+    }
+    if (riid == __uuidof(IDWriteTextAnalysisSink) || riid == __uuidof(IUnknown)) {
+      *object = static_cast<IDWriteTextAnalysisSink*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG references = --references_;
+    if (references == 0) {
+      delete this;
+    }
+    return references;
+  }
+
+  HRESULT STDMETHODCALLTYPE SetScriptAnalysis(
+      UINT32 text_position, UINT32 /*text_length*/,
+      const DWRITE_SCRIPT_ANALYSIS* script_analysis) override {
+    if (!found && text_position == 0) {
+      script = *script_analysis;
+      found = true;
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetLineBreakpoints(
+      UINT32 /*text_position*/, UINT32 /*text_length*/,
+      const DWRITE_LINE_BREAKPOINT* /*line_breakpoints*/) override {
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetBidiLevel(UINT32 /*text_position*/, UINT32 /*text_length*/,
+                                         UINT8 /*explicit_level*/,
+                                         UINT8 /*resolved_level*/) override {
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetNumberSubstitution(
+      UINT32 /*text_position*/, UINT32 /*text_length*/,
+      IDWriteNumberSubstitution* /*number_substitution*/) override {
+    return S_OK;
+  }
+
+ private:
+  ~ScriptSink() = default;
+
+  std::atomic<ULONG> references_{1};
+};
+
+// The family name a font family reports, preferred in the UI locale's spelling and in the
+// first spelling the font carries when it has none.
+std::string family_name_of(IDWriteFontFamily* family) {
+  ComPtr<IDWriteLocalizedStrings> names;
+  if (family == nullptr || FAILED(family->GetFamilyNames(names.GetAddressOf()))) {
+    return {};
+  }
+  if (names->GetCount() == 0) {
+    return {};
+  }
+  UINT32 index = 0;
+  BOOL exists = FALSE;
+  if (FAILED(names->FindLocaleName(L"en-us", &index, &exists)) || !exists) {
+    index = 0;
+  }
+  UINT32 length = 0;
+  if (FAILED(names->GetStringLength(index, &length))) {
+    return {};
+  }
+  std::wstring wide(length + 1, L'\0');
+  if (FAILED(names->GetString(index, wide.data(), length + 1))) {
+    return {};
+  }
+  wide.resize(length);
+  return narrow(wide);
+}
+
+bool family_in(IDWriteFontCollection* collection, std::string_view family) {
+  if (collection == nullptr || family.empty()) {
+    return false;
+  }
+  const std::wstring wide = widen(family);
+  UINT32 index = 0;
+  BOOL exists = FALSE;
+  if (FAILED(collection->FindFamilyName(wide.c_str(), &index, &exists))) {
+    return false;
+  }
+  return exists != FALSE;
+}
+
+// The face `collection` holds under `family`, in the weight and slant the run asks for. A
+// missing family yields null rather than an exception: every caller has a fallback.
+ComPtr<IDWriteFontFace> find_face(IDWriteFontCollection* collection, std::string_view family,
+                                  bool bold, bool italic) {
+  if (collection == nullptr || family.empty()) {
+    return nullptr;
+  }
+  const std::wstring wide = widen(family);
+  UINT32 index = 0;
+  BOOL exists = FALSE;
+  if (FAILED(collection->FindFamilyName(wide.c_str(), &index, &exists)) || !exists) {
+    return nullptr;
+  }
+  ComPtr<IDWriteFontFamily> font_family;
+  if (FAILED(collection->GetFontFamily(index, font_family.GetAddressOf()))) {
+    return nullptr;
+  }
+  ComPtr<IDWriteFont> font;
+  if (FAILED(font_family->GetFirstMatchingFont(
+          bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+          italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, font.GetAddressOf()))) {
+    return nullptr;
+  }
+  ComPtr<IDWriteFontFace> face;
+  if (FAILED(font->CreateFontFace(face.GetAddressOf()))) {
+    return nullptr;
+  }
+  return face;
+}
+
+// What one GetGlyphs call produced, kept together because GetGlyphPlacements needs the same
+// buffers back.
+struct GlyphBuffers {
+  DWRITE_SCRIPT_ANALYSIS script{};
+  std::vector<UINT16> clusters;  // per text position: the first glyph of its cluster
+  std::vector<DWRITE_SHAPING_TEXT_PROPERTIES> text_props;
+  std::vector<DWRITE_SHAPING_GLYPH_PROPERTIES> glyph_props;
+  std::vector<UINT16> indices;
+  UINT32 count{0};
+};
+
+bool map_glyphs(IDWriteTextAnalyzer* analyzer, IDWriteFontFace* face, const std::wstring& text,
+                GlyphBuffers& glyphs) {
+  glyphs = GlyphBuffers{};
+  if (analyzer == nullptr || face == nullptr || text.empty()) {
+    return false;
+  }
+  ComPtr<TextSource> source;
+  source.Attach(new TextSource(text));
+  ComPtr<ScriptSink> sink;
+  sink.Attach(new ScriptSink());
+  if (FAILED(analyzer->AnalyzeScript(source.Get(), 0, static_cast<UINT32>(text.size()),
+                                     sink.Get()))) {
+    return false;
+  }
+  glyphs.script = sink->script;
+
+  const UINT32 text_length = static_cast<UINT32>(text.size());
+  // The estimate DirectWrite's own documentation recommends for the output buffers.
+  const UINT32 capacity = text_length + text_length / 2 + 16;
+  glyphs.clusters.assign(text_length, 0);
+  glyphs.text_props.assign(text_length, DWRITE_SHAPING_TEXT_PROPERTIES{});
+  glyphs.glyph_props.assign(capacity, DWRITE_SHAPING_GLYPH_PROPERTIES{});
+  glyphs.indices.assign(capacity, 0);
+
+  UINT32 produced = 0;
+  const HRESULT hr = analyzer->GetGlyphs(
+      text.data(), text_length, face, FALSE, FALSE, &glyphs.script, nullptr, nullptr, nullptr,
+      nullptr, 0, capacity, glyphs.clusters.data(), glyphs.text_props.data(),
+      glyphs.indices.data(), glyphs.glyph_props.data(), &produced);
+  if (FAILED(hr) || produced == 0) {
+    return false;
+  }
+  glyphs.count = produced;
+  glyphs.indices.resize(produced);
+  glyphs.glyph_props.resize(produced);
+  return true;
+}
+
+bool place_glyphs(IDWriteTextAnalyzer* analyzer, IDWriteFontFace* face, const std::wstring& text,
+                  GlyphBuffers& glyphs, float em_dip, std::vector<float>& advances,
+                  std::vector<DWRITE_GLYPH_OFFSET>& offsets) {
+  advances.assign(glyphs.count, 0.0f);
+  offsets.assign(glyphs.count, DWRITE_GLYPH_OFFSET{0.0f, 0.0f});
+  const HRESULT hr = analyzer->GetGlyphPlacements(
+      text.data(), glyphs.clusters.data(), glyphs.text_props.data(),
+      static_cast<UINT32>(text.size()), glyphs.indices.data(), glyphs.glyph_props.data(),
+      glyphs.count, face, em_dip, FALSE, FALSE, &glyphs.script, nullptr, nullptr, nullptr, 0,
+      advances.data(), offsets.data());
+  return SUCCEEDED(hr);
+}
+
+// Glyph 0 is .notdef, the box a font draws for a character it has no glyph for. That is the
+// signal that the font the document asked for cannot draw this text.
+bool has_missing_glyph(const GlyphBuffers& glyphs) {
+  return std::any_of(glyphs.indices.begin(), glyphs.indices.end(),
+                     [](UINT16 index) { return index == 0; });
+}
+
+// For each glyph, the text position its cluster starts at, and whether the glyph is the first
+// of that cluster. GetGlyphs' cluster map runs the other way -- one entry per text position,
+// naming the first glyph of the cluster that position belongs to -- so it is inverted here.
+struct GlyphClusters {
+  std::vector<UINT32> start;
+  std::vector<bool> first;
+};
+
+GlyphClusters glyph_clusters(const GlyphBuffers& glyphs) {
+  GlyphClusters clusters;
+  clusters.start.assign(glyphs.count, UINT32_MAX);
+  for (std::size_t position = 0; position < glyphs.clusters.size(); ++position) {
+    const UINT16 glyph = glyphs.clusters[position];
+    if (glyph < glyphs.count && clusters.start[glyph] == UINT32_MAX) {
+      clusters.start[glyph] = static_cast<UINT32>(position);
+    }
+  }
+  clusters.first.assign(glyphs.count, false);
+  UINT32 current = 0;
+  for (UINT32 glyph = 0; glyph < glyphs.count; ++glyph) {
+    if (clusters.start[glyph] == UINT32_MAX) {
+      clusters.start[glyph] = current;
+    } else {
+      current = clusters.start[glyph];
+      clusters.first[glyph] = true;
+    }
+  }
+  return clusters;
+}
+
+// The index of the code point that starts at `utf16_position`, or `offsets.size()` when the
+// position falls inside one (which only a broken cluster map produces).
+std::size_t code_point_index(const std::vector<std::uint32_t>& offsets,
+                             std::uint32_t utf16_position) {
+  const auto found = std::lower_bound(offsets.begin(), offsets.end(), utf16_position);
+  if (found == offsets.end() || *found != utf16_position) {
+    return offsets.size();
+  }
+  return static_cast<std::size_t>(found - offsets.begin());
+}
+
+}  // namespace
+
+FontProvider::FontProvider(D2dDevice& dev) {
+  if (dev.factory() == nullptr) {
+    throw RenderError("FontProvider: the device has no Direct2D factory");
+  }
+  // A shared factory is the process-wide one, so every view's provider sees the same system
+  // font collection and the same registered loaders.
+  check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
+                            reinterpret_cast<IUnknown**>(factory_.GetAddressOf())),
+        "DWriteCreateFactory");
+  check(factory_->GetSystemFontCollection(system_.GetAddressOf(), TRUE),
+        "IDWriteFactory::GetSystemFontCollection");
+
+  ComPtr<IDWriteFactory2> factory2;
+  check(factory_.As(&factory2), "IDWriteFactory5 as IDWriteFactory2");
+  check(factory2->GetSystemFontFallback(fallback_.GetAddressOf()),
+        "IDWriteFactory2::GetSystemFontFallback");
+
+  check(factory_->CreateInMemoryFontFileLoader(loader_.GetAddressOf()),
+        "IDWriteFactory5::CreateInMemoryFontFileLoader");
+  // The loader has to be registered with the factory: the font collection resolves its file
+  // references by reaching back into the registry, not through the font set that named them.
+  check(factory_->RegisterFontFileLoader(loader_.Get()), "IDWriteFactory::RegisterFontFileLoader");
+}
+
+FontProvider::~FontProvider() {
+  if (factory_ != nullptr && loader_ != nullptr) {
+    factory_->UnregisterFontFileLoader(loader_.Get());
+  }
+}
+
+void FontProvider::add_embedded_font(std::string family_name, std::span<const std::byte> ttf) {
+  // Every way this can go wrong ends the same way: the font is counted and dropped, so
+  // choose() falls through to the system chain and the page still draws.
+  if (family_name.empty() || ttf.empty() || ttf.size() > (std::numeric_limits<UINT32>::max)() ||
+      factory_ == nullptr || loader_ == nullptr) {
+    ++degraded_count_;
+    return;
+  }
+
+  ComPtr<IDWriteFontFile> file;
+  if (FAILED(loader_->CreateInMemoryFontFileReference(
+          factory_.Get(), ttf.data(), static_cast<UINT32>(ttf.size()), nullptr,
+          file.GetAddressOf()))) {
+    ++degraded_count_;
+    return;
+  }
+
+  // One collection per embedded font: a document's fonts are looked up by family name, and a
+  // single-font set makes that lookup exact.
+  ComPtr<IDWriteFontSetBuilder1> builder;
+  if (FAILED(factory_->CreateFontSetBuilder(builder.GetAddressOf())) ||
+      FAILED(builder->AddFontFile(file.Get()))) {
+    ++degraded_count_;
+    return;
+  }
+  ComPtr<IDWriteFontSet> set;
+  if (FAILED(builder->CreateFontSet(set.GetAddressOf()))) {
+    ++degraded_count_;
+    return;
+  }
+  ComPtr<IDWriteFontCollection1> collection;
+  if (FAILED(factory_->CreateFontCollectionFromFontSet(set.Get(), collection.GetAddressOf())) ||
+      collection->GetFontFamilyCount() == 0) {
+    ++degraded_count_;
+    return;
+  }
+
+  ComPtr<IDWriteFontFamily> family;
+  ComPtr<IDWriteFont> font;
+  ComPtr<IDWriteFontFace> face;
+  if (FAILED(collection->GetFontFamily(0, family.GetAddressOf())) ||
+      FAILED(family->GetFont(0, font.GetAddressOf())) ||
+      FAILED(font->CreateFontFace(face.GetAddressOf()))) {
+    ++degraded_count_;
+    return;
+  }
+
+  // A subset that lost its `cmap` table still loads -- DirectWrite only refuses a font whose
+  // tables are malformed -- but without a character map every character maps to .notdef, so
+  // the font can draw nothing but boxes. Registering it would hide a usable system font
+  // behind it for every run, so it is dropped and counted here instead.
+  const void* cmap = nullptr;
+  UINT32 cmap_size = 0;
+  void* table_context = nullptr;
+  BOOL has_cmap = FALSE;
+  const HRESULT cmap_hr =
+      face->TryGetFontTable(DWRITE_MAKE_OPENTYPE_TAG('c', 'm', 'a', 'p'), &cmap, &cmap_size,
+                            &table_context, &has_cmap);
+  if (table_context != nullptr) {
+    face->ReleaseFontTable(table_context);
+  }
+  if (FAILED(cmap_hr) || !has_cmap) {
+    ++degraded_count_;
+    return;
+  }
+
+  LoadedFont loaded;
+  loaded.requested = std::move(family_name);
+  loaded.family = family_name_of(family.Get());
+  if (loaded.family.empty()) {
+    loaded.family = loaded.requested;
+  }
+  loaded.collection = std::move(collection);
+  embedded_.push_back(std::move(loaded));
+}
+
+const FontProvider::LoadedFont* FontProvider::loaded_font_for(
+    std::string_view family) const noexcept {
+  for (const LoadedFont& loaded : embedded_) {
+    // The document asks for the name it wrote; the collection knows the font by the name the
+    // font itself carries. Either spelling finds it.
+    if (equals_icase(loaded.requested, family) || equals_icase(loaded.family, family)) {
+      return &loaded;
+    }
+  }
+  return nullptr;
+}
+
+IDWriteFontCollection* FontProvider::collection_for(std::string_view family) const noexcept {
+  if (const LoadedFont* loaded = loaded_font_for(family)) {
+    return loaded->collection.Get();
+  }
+  return system_.Get();
+}
+
+FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic) const {
+  if (const LoadedFont* loaded = loaded_font_for(family)) {
+    return FontChoice{loaded->family, true, false};
+  }
+  if (family_in(system_.Get(), family)) {
+    return FontChoice{std::string(family), false, false};
+  }
+
+  // The document's family is not installed. choose() has no text to hand the chain, so it
+  // probes with a Latin letter -- the character a text font is expected to carry -- and
+  // takes whatever family the system fallback offers for it. A run whose own characters are
+  // not in that family is rescued per run by shape().
+  const std::wstring probe(1, L'A');
+  const FallbackFont mapped = fallback_font(probe, family, system_.Get(), bold, italic);
+  if (!mapped.family.empty()) {
+    return FontChoice{mapped.family, false, true};
+  }
+  return FontChoice{"Segoe UI", false, true};
+}
+
+ComPtr<IDWriteFontFace> FontProvider::face_for(const FontChoice& choice, bool bold,
+                                               bool italic) const {
+  if (choice.family.empty()) {
+    return nullptr;
+  }
+  IDWriteFontCollection* collection = collection_for(choice.family);
+  ComPtr<IDWriteFontFace> face = find_face(collection, choice.family, bold, italic);
+  if (face == nullptr && collection != system_.Get()) {
+    // The embedded font is registered under a name of its own; the choice may have been made
+    // against the system collection instead.
+    face = find_face(system_.Get(), choice.family, bold, italic);
+  }
+  return face;
+}
+
+FontProvider::FallbackFont FontProvider::fallback_font(const std::wstring& text,
+                                                       std::string_view base_family,
+                                                       IDWriteFontCollection* base_collection,
+                                                       bool bold, bool italic) const {
+  FallbackFont result;
+  if (fallback_ == nullptr || text.empty()) {
+    return result;
+  }
+  ComPtr<TextSource> source;
+  source.Attach(new TextSource(text));
+  const std::wstring base = widen(base_family);
+  UINT32 mapped_length = 0;
+  float scale = 1.0f;
+  ComPtr<IDWriteFont> mapped;
+  const HRESULT hr = fallback_->MapCharacters(
+      source.Get(), 0, static_cast<UINT32>(text.size()), base_collection,
+      base.empty() ? nullptr : base.c_str(),
+      bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+      italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+      &mapped_length, mapped.GetAddressOf(), &scale);
+  if (FAILED(hr) || mapped == nullptr || mapped_length == 0) {
+    return result;
+  }
+  if (FAILED(mapped->CreateFontFace(result.face.GetAddressOf()))) {
+    result.face.Reset();
+    return result;
+  }
+  ComPtr<IDWriteFontFamily> family;
+  if (SUCCEEDED(mapped->GetFontFamily(family.GetAddressOf()))) {
+    result.family = family_name_of(family.Get());
+  }
+  result.scale = scale > 0.0f && std::isfinite(scale) ? scale : 1.0f;
+  return result;
+}
+
+ShapedRun FontProvider::shape(const GlyphRunItem& run) {
+  ShapedRun shaped;
+  if (run.utf8.empty() || !std::isfinite(run.size_dip) || !(run.size_dip > 0.0f) ||
+      factory_ == nullptr) {
+    return shaped;
+  }
+  const DecodedText decoded = decode_utf8(run.utf8);
+  if (decoded.text.empty()) {
+    return shaped;
+  }
+
+  ComPtr<IDWriteTextAnalyzer> analyzer;
+  if (FAILED(factory_->CreateTextAnalyzer(analyzer.GetAddressOf()))) {
+    ++degraded_count_;
+    return shaped;
+  }
+
+  FontChoice choice = choose(run.font_family, run.bold, run.italic);
+  ComPtr<IDWriteFontFace> face = face_for(choice, run.bold, run.italic);
+  float em_dip = run.size_dip;
+  bool degraded = false;
+
+  GlyphBuffers glyphs;
+  bool mapped = map_glyphs(analyzer.Get(), face.Get(), decoded.text, glyphs);
+  if (!mapped || has_missing_glyph(glyphs)) {
+    // Either no font at all, or one that cannot draw every character of the run. Ask the
+    // system fallback chain for a font that can.
+    FallbackFont better = fallback_font(decoded.text, choice.family,
+                                        collection_for(choice.family), run.bold, run.italic);
+    GlyphBuffers replaced;
+    if (better.face != nullptr &&
+        map_glyphs(analyzer.Get(), better.face.Get(), decoded.text, replaced)) {
+      // The chain replaced the font the document asked for: exactly the degradation the
+      // display list's count is about.
+      if (!equals_icase(better.family, choice.family)) {
+        choice.family = better.family.empty() ? choice.family : better.family;
+        choice.fallback = true;
+        choice.used_embedded = false;
+      }
+      face = better.face;
+      glyphs = std::move(replaced);
+      em_dip = run.size_dip * better.scale;
+      mapped = true;
+      degraded = true;
+    }
+  }
+  if (!mapped) {
+    ++degraded_count_;
+    return shaped;
+  }
+  if (has_missing_glyph(glyphs)) {
+    degraded = true;
+  }
+  if (degraded) {
+    ++degraded_count_;
+  }
+
+  std::vector<float> advances;
+  std::vector<DWRITE_GLYPH_OFFSET> offsets;
+  if (!place_glyphs(analyzer.Get(), face.Get(), decoded.text, glyphs, em_dip, advances,
+                    offsets)) {
+    ++degraded_count_;
+    return shaped;
+  }
+
+  // The run's own advances are per character, and a zero there means "whatever the font
+  // measures". A cluster can span several glyphs; its characters' advance goes on the first
+  // of them and the rest follow with none, so the run stays as wide as the document said.
+  if (!run.advances_dip.empty()) {
+    const GlyphClusters clusters = glyph_clusters(glyphs);
+    for (UINT32 glyph = 0; glyph < glyphs.count; ++glyph) {
+      if (!clusters.first[glyph]) {
+        continue;
+      }
+      const std::size_t code_point =
+          code_point_index(decoded.code_point_offsets, clusters.start[glyph]);
+      if (code_point >= run.advances_dip.size() || !(run.advances_dip[code_point] > 0.0f)) {
+        continue;
+      }
+      advances[glyph] = run.advances_dip[code_point];
+      for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow]; ++follow) {
+        advances[follow] = 0.0f;
+      }
+    }
+  }
+
+  DWRITE_FONT_METRICS metrics{};
+  face->GetMetrics(&metrics);
+  const float units = metrics.designUnitsPerEm > 0
+                          ? static_cast<float>(metrics.designUnitsPerEm)
+                          : 0.0f;
+  const float metric_scale = units > 0.0f ? em_dip / units : 0.0f;
+
+  shaped.choice = choice;
+  shaped.face = face;
+  shaped.glyph_indices = std::move(glyphs.indices);
+  shaped.glyph_advances = std::move(advances);
+  shaped.glyph_offsets = std::move(offsets);
+  shaped.em_dip = em_dip;
+  shaped.ascent_dip = static_cast<float>(metrics.ascent) * metric_scale;
+  shaped.descent_dip = static_cast<float>(metrics.descent) * metric_scale;
+  return shaped;
+}
+
+TextExtents measure_text(FontProvider& fonts, const GlyphRunItem& run) {
+  const ShapedRun shaped = fonts.shape(run);
+  TextExtents extents;
+  for (const float advance : shaped.glyph_advances) {
+    extents.advance_dip += advance;
+  }
+  extents.ascent_dip = shaped.ascent_dip;
+  extents.descent_dip = shaped.descent_dip;
+  extents.em_dip = shaped.em_dip;
+  return extents;
+}
+
+}  // namespace ofd::render

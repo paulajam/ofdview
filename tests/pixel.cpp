@@ -12,6 +12,7 @@
 
 #include "render/d2d_device.hpp"
 #include "render/d2d_renderer.hpp"
+#include "render/font_provider.hpp"
 
 namespace ofd::test {
 namespace {
@@ -63,7 +64,8 @@ const std::uint8_t* Bitmap::at(int x, int y) const {
   return px.data() + offset;
 }
 
-Bitmap render_display_list(const ofd::DisplayList& list, float scale) {
+Bitmap render_display_list(const ofd::DisplayList& list, float scale,
+                           ofd::render::FontProvider* fonts) {
   ofd::render::D2dDevice& device = shared_device();
   const int width = canvas_pixels(list.width_dip, scale);
   const int height = canvas_pixels(list.height_dip, scale);
@@ -89,7 +91,7 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale) {
   // The harness is the caller here, so it owns the draw session the renderer expects.
   target->BeginDraw();
   target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-  ofd::render::D2dRenderer renderer(device);
+  ofd::render::D2dRenderer renderer(device, fonts);
   renderer.draw(list, target.Get(), scale);
   check(target->EndDraw(), "ID2D1RenderTarget::EndDraw");
 

@@ -10,6 +10,10 @@
 
 #include "ofd/display_list.hpp"
 
+namespace ofd::render {
+class FontProvider;
+}
+
 namespace ofd::test {
 
 // One rendered canvas. `px` holds `h` rows of `w` pixels, four bytes each in the
@@ -25,9 +29,11 @@ struct Bitmap {
 };
 
 // Draws `list` into a 32bppPBGRA WIC bitmap of `width_dip * scale` by `height_dip * scale`
-// pixels, cleared to opaque white first, and copies the result out. Throws
+// pixels, cleared to opaque white first, and copies the result out. `fonts` is the provider
+// the text runs are shaped with; without one, text items are skipped. Throws
 // std::runtime_error when the target or the read-back fails.
-Bitmap render_display_list(const ofd::DisplayList& list, float scale);
+Bitmap render_display_list(const ofd::DisplayList& list, float scale,
+                           ofd::render::FontProvider* fonts = nullptr);
 
 // Number of pixels whose red, green and blue channels are all within `tol` of the given
 // values. Alpha is not compared: the canvas starts opaque white and stays opaque.

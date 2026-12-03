@@ -20,7 +20,7 @@ add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp src/ofd/z
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/render/d2d_device.cpp
-                             src/render/d2d_renderer.cpp)
+                             src/render/d2d_renderer.cpp src/render/font_provider.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
 # Direct2D, DirectWrite, WIC and the D3D11/DXGI device they sit on are Windows system
@@ -41,7 +41,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_content.cpp tests/test_color.cpp
                            tests/test_layout_text.cpp tests/test_path_data.cpp
                            tests/test_layout_geometry.cpp tests/pixel.cpp
-                           tests/test_render_path.cpp)
+                           tests/test_render_path.cpp tests/test_font_provider.cpp
+                           tests/test_render_text.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
 if(MSVC)

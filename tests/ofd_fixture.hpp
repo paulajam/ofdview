@@ -112,4 +112,10 @@ std::vector<std::byte> make_resource_ofd_at(
     std::string_view document_res,
     std::initializer_list<std::pair<std::string, std::string>> files);
 
+// A TrueType font that is complete except for its `cmap` table -- head, hhea, maxp, hmtx,
+// loca, glyf, name, OS/2 and post, with the checksums a real file carries -- which is what an
+// embedded subset that lost its character map looks like. No character maps to a glyph, so no
+// text can be drawn with it: DirectWrite refuses to load the file at all.
+std::vector<std::byte> make_minimal_ttf_without_cmap();
+
 }  // namespace ofd::test

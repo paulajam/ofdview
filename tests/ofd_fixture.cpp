@@ -1,5 +1,6 @@
 #include "ofd_fixture.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -48,7 +49,6 @@ std::uint32_t to_u32(std::size_t size, const char* what) {
 }
 
 }  // namespace
-
 void ZipWriter::add(std::string name, std::string_view data) {
   if (name.empty()) {
     throw std::invalid_argument("test ZipWriter: entry name must not be empty");
@@ -253,6 +253,268 @@ std::vector<std::byte> make_resource_ofd_at(
     writer.add(file.first, file.second);
   }
   return writer.finish();
+}
+
+namespace {
+
+// TrueType tables are big-endian, and every field below is written field by field rather than
+// memcpy'd, so the fixture reads like the format it is imitating.
+void append_be16(std::vector<std::byte>& out, std::uint16_t value) {
+  out.push_back(static_cast<std::byte>(value >> 8));
+  out.push_back(static_cast<std::byte>(value & 0xFFu));
+}
+
+void append_be32(std::vector<std::byte>& out, std::uint32_t value) {
+  append_be16(out, static_cast<std::uint16_t>(value >> 16));
+  append_be16(out, static_cast<std::uint16_t>(value & 0xFFFFu));
+}
+
+void pad_to_four(std::vector<std::byte>& out) {
+  while (out.size() % 4 != 0) {
+    out.push_back(std::byte{0});
+  }
+}
+
+// The sum of a table's bytes read as big-endian 32-bit words, zero-padded at the end -- the
+// value a TrueType table directory records for it.
+std::uint32_t table_checksum(const std::vector<std::byte>& bytes) {
+  std::uint32_t sum = 0;
+  for (std::size_t offset = 0; offset < bytes.size(); offset += 4) {
+    std::uint32_t word = 0;
+    for (std::size_t byte = 0; byte < 4; ++byte) {
+      word <<= 8;
+      if (offset + byte < bytes.size()) {
+        word |= std::to_integer<std::uint32_t>(bytes[offset + byte]);
+      }
+    }
+    sum += word;
+  }
+  return sum;
+}
+
+struct TtfTable {
+  std::string tag;
+  std::vector<std::byte> bytes;
+};
+
+void append_utf16_be(std::vector<std::byte>& out, std::wstring_view text) {
+  for (const wchar_t character : text) {
+    append_be16(out, static_cast<std::uint16_t>(character));
+  }
+}
+
+// A `name` table holding one family and one subfamily spelling, so the font reports a family
+// name to the font collection the way an installed font does.
+std::vector<std::byte> name_table(std::wstring_view family, std::wstring_view style) {
+  constexpr std::uint16_t kRecords = 2;
+  constexpr std::uint16_t kPlatformWindows = 3;
+  constexpr std::uint16_t kEncodingUnicodeBmp = 1;
+  constexpr std::uint16_t kLanguageUsEnglish = 0x0409;
+  constexpr std::uint16_t kNameFamily = 1;
+  constexpr std::uint16_t kNameSubfamily = 2;
+
+  std::vector<std::byte> table;
+  append_be16(table, 0);  // format
+  append_be16(table, kRecords);
+  append_be16(table, static_cast<std::uint16_t>(6 + 12 * kRecords));  // string offset
+
+  const std::uint16_t family_bytes = static_cast<std::uint16_t>(family.size() * 2);
+  const std::uint16_t style_bytes = static_cast<std::uint16_t>(style.size() * 2);
+  append_be16(table, kPlatformWindows);
+  append_be16(table, kEncodingUnicodeBmp);
+  append_be16(table, kLanguageUsEnglish);
+  append_be16(table, kNameFamily);
+  append_be16(table, family_bytes);
+  append_be16(table, 0);
+
+  append_be16(table, kPlatformWindows);
+  append_be16(table, kEncodingUnicodeBmp);
+  append_be16(table, kLanguageUsEnglish);
+  append_be16(table, kNameSubfamily);
+  append_be16(table, style_bytes);
+  append_be16(table, family_bytes);
+
+  append_utf16_be(table, family);
+  append_utf16_be(table, style);
+  return table;
+}
+
+}  // namespace
+
+std::vector<std::byte> make_minimal_ttf_without_cmap() {
+  // Everything a text engine reads before it will treat the file as a font, and deliberately
+  // no `cmap`: a font with no character map cannot map a character, which is the state an
+  // embedded subset lands in when the tool that made it dropped the table.
+  std::vector<TtfTable> tables;
+
+  // head: the font-wide geometry and the magic number every parser checks first.
+  std::vector<std::byte> head;
+  append_be32(head, 0x00010000);  // version
+  append_be32(head, 0x00010000);  // fontRevision
+  append_be32(head, 0);           // checkSumAdjustment
+  append_be32(head, 0x5F0F3CF5);  // magicNumber
+  append_be16(head, 0x000B);      // flags
+  append_be16(head, 1000);        // unitsPerEm
+  append_be32(head, 0);           // created (high)
+  append_be32(head, 0);           // created (low)
+  append_be32(head, 0);           // modified (high)
+  append_be32(head, 0);           // modified (low)
+  append_be16(head, 0);           // xMin
+  append_be16(head, 0);           // yMin
+  append_be16(head, 0);           // xMax
+  append_be16(head, 0);           // yMax
+  append_be16(head, 0);           // macStyle
+  append_be16(head, 8);           // lowestRecPPEM
+  append_be16(head, 2);           // fontDirectionHint
+  append_be16(head, 0);           // indexToLocFormat: short offsets
+  append_be16(head, 0);           // glyphDataFormat
+  tables.push_back(TtfTable{"head", std::move(head)});
+
+  // hhea: the horizontal metrics header, one advance width for the one glyph.
+  std::vector<std::byte> hhea;
+  append_be32(hhea, 0x00010000);  // version
+  append_be16(hhea, 800);         // ascender
+  append_be16(hhea, 0xFF38);      // descender, -200 in font design units
+  append_be16(hhea, 0);           // lineGap
+  append_be16(hhea, 600);         // advanceWidthMax
+  append_be16(hhea, 0);           // minLeftSideBearing
+  append_be16(hhea, 0);           // minRightSideBearing
+  append_be16(hhea, 0);           // xMaxExtent
+  append_be16(hhea, 1);           // caretSlopeRise
+  append_be16(hhea, 0);           // caretSlopeRun
+  append_be16(hhea, 0);           // caretOffset
+  for (int reserved = 0; reserved < 4; ++reserved) {
+    append_be16(hhea, 0);
+  }
+  append_be16(hhea, 0);  // metricDataFormat
+  append_be16(hhea, 1);  // numberOfHMetrics
+  tables.push_back(TtfTable{"hhea", std::move(hhea)});
+
+  // maxp 1.0: one glyph, .notdef, and no contours anywhere.
+  std::vector<std::byte> maxp;
+  append_be32(maxp, 0x00010000);  // version 1.0
+  append_be16(maxp, 1);           // numGlyphs
+  for (int field = 0; field < 13; ++field) {
+    append_be16(maxp, 0);
+  }
+  tables.push_back(TtfTable{"maxp", std::move(maxp)});
+
+  // hmtx: one longHorMetric -- the advance of .notdef -- and no side bearings after it.
+  std::vector<std::byte> hmtx;
+  append_be16(hmtx, 600);  // advanceWidth
+  append_be16(hmtx, 0);    // leftSideBearing
+  tables.push_back(TtfTable{"hmtx", std::move(hmtx)});
+
+  // loca: short offsets, in two-byte units, for .notdef and the end of the glyph data.
+  std::vector<std::byte> loca;
+  append_be16(loca, 0);  // .notdef starts here
+  append_be16(loca, 5);  // and the ten bytes below are its whole outline
+  tables.push_back(TtfTable{"loca", std::move(loca)});
+
+  // glyf: .notdef with no contours at all.
+  std::vector<std::byte> glyf;
+  append_be16(glyf, 0);  // numberOfContours
+  append_be16(glyf, 0);  // xMin
+  append_be16(glyf, 0);  // yMin
+  append_be16(glyf, 0);  // xMax
+  append_be16(glyf, 0);  // yMax
+  tables.push_back(TtfTable{"glyf", std::move(glyf)});
+
+  tables.push_back(TtfTable{"name", name_table(L"Test Sans", L"Regular")});
+
+  // OS/2 version 0: weight, metrics and the unicode ranges a text engine reads before it
+  // will treat the file as a usable font.
+  std::vector<std::byte> os2;
+  append_be16(os2, 0);    // version
+  append_be16(os2, 600);  // xAvgCharWidth
+  append_be16(os2, 400);  // usWeightClass
+  append_be16(os2, 5);    // usWidthClass
+  append_be16(os2, 0);    // fsType
+  // The ten subscript/superscript/strikeout metrics, signed values that nothing here uses.
+  for (int field = 0; field < 10; ++field) {
+    append_be16(os2, 0);
+  }
+  append_be16(os2, 0);  // sFamilyClass
+  for (int panose = 0; panose < 10; ++panose) {
+    os2.push_back(std::byte{0});
+  }
+  for (int range = 0; range < 4; ++range) {
+    append_be32(os2, 0);
+  }
+  for (int vendor = 0; vendor < 4; ++vendor) {
+    os2.push_back(std::byte{0});
+  }
+  append_be16(os2, 0x0040);  // fsSelection: regular
+  append_be16(os2, 0x0020);  // usFirstCharIndex
+  append_be16(os2, 0x0020);  // usLastCharIndex
+  append_be16(os2, 800);     // sTypoAscender
+  append_be16(os2, 0xFF38);  // sTypoDescender
+  append_be16(os2, 0);       // sTypoLineGap
+  append_be16(os2, 800);     // usWinAscent
+  append_be16(os2, 200);     // usWinDescent
+  tables.push_back(TtfTable{"OS/2", std::move(os2)});
+
+  // post version 3.0: no glyph names, only the three metrics every font carries.
+  std::vector<std::byte> post;
+  append_be32(post, 0x00030000);
+  append_be32(post, 0);  // italicAngle
+  append_be16(post, 0);  // underlinePosition
+  append_be16(post, 0);  // underlineThickness
+  append_be32(post, 0);  // isFixedPitch
+  for (int field = 0; field < 4; ++field) {
+    append_be32(post, 0);
+  }
+  tables.push_back(TtfTable{"post", std::move(post)});
+
+
+  // The table directory is sorted by tag, and each record points at the table's padded offset.
+  std::sort(tables.begin(), tables.end(),
+            [](const TtfTable& a, const TtfTable& b) { return a.tag < b.tag; });
+
+  const std::uint16_t count = static_cast<std::uint16_t>(tables.size());
+  std::uint16_t entry_selector = 0;
+  while (static_cast<std::uint16_t>(2u << entry_selector) <= count) {
+    ++entry_selector;
+  }
+  const std::uint16_t search_range = static_cast<std::uint16_t>((1u << entry_selector) * 16u);
+  const std::uint16_t range_shift = static_cast<std::uint16_t>(count * 16u - search_range);
+
+  std::vector<std::byte> font;
+  append_be32(font, 0x00010000);  // sfntVersion: TrueType outlines
+  append_be16(font, count);
+  append_be16(font, search_range);
+  append_be16(font, entry_selector);
+  append_be16(font, range_shift);
+
+  std::uint32_t offset = static_cast<std::uint32_t>(12 + 12 * tables.size());
+  for (const TtfTable& table : tables) {
+    for (const char character : table.tag) {
+      font.push_back(static_cast<std::byte>(character));
+    }
+    append_be32(font, table_checksum(table.bytes));
+    append_be32(font, offset);
+    append_be32(font, static_cast<std::uint32_t>(table.bytes.size()));
+    offset += static_cast<std::uint32_t>((table.bytes.size() + 3) & ~std::size_t{3});
+  }
+  std::vector<std::uint32_t> offsets;
+  for (const TtfTable& table : tables) {
+    offsets.push_back(static_cast<std::uint32_t>(font.size()));
+    font.insert(font.end(), table.bytes.begin(), table.bytes.end());
+    pad_to_four(font);
+  }
+
+  // head's checkSumAdjustment is the value that makes the whole file sum to 0xB1B0AFBA, so it
+  // can only be written once every byte is in place.
+  std::uint32_t adjustment = 0xB1B0AFBAu - table_checksum(font);
+  for (std::size_t i = 0; i < tables.size(); ++i) {
+    if (tables[i].tag == "head") {
+      for (std::size_t byte = 0; byte < 4; ++byte) {
+        font[offsets[i] + 8 + byte] =
+            static_cast<std::byte>((adjustment >> (24 - 8 * byte)) & 0xFFu);
+      }
+    }
+  }
+  return font;
 }
 
 }  // namespace ofd::test

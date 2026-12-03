@@ -1,8 +1,8 @@
 #pragma once
 
 // The Direct2D renderer: turns a platform-independent DisplayList into Direct2D draw
-// calls. This task draws paths and clip regions; text runs and images are left to the
-// tasks that learn to map them to fonts and decoded bitmaps.
+// calls. Paths, clip regions and text runs are drawn here; images are left to the task that
+// decodes them.
 
 #include <stdexcept>
 
@@ -13,6 +13,8 @@ struct ID2D1RenderTarget;
 
 namespace ofd::render {
 
+class FontProvider;
+
 // Anything the renderer cannot carry on from: a bad argument, or a Direct2D call that
 // failed -- including a target that has to be recreated after a device-lost.
 class RenderError : public std::runtime_error {
@@ -22,7 +24,9 @@ class RenderError : public std::runtime_error {
 
 class D2dRenderer {
  public:
-  explicit D2dRenderer(D2dDevice& dev);
+  // `fonts` maps a GlyphRunItem's characters to glyphs. Without one, text items are skipped
+  // and the rest of the page still draws.
+  explicit D2dRenderer(D2dDevice& dev, FontProvider* fonts = nullptr);
 
   // Draws the whole list onto `target`, which must already be inside a draw session: the
   // caller owns BeginDraw/EndDraw, because only it knows when the session has to end -- a
@@ -39,6 +43,7 @@ class D2dRenderer {
 
  private:
   D2dDevice& device_;
+  FontProvider* fonts_;
 };
 
 }  // namespace ofd::render

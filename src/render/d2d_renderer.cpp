@@ -10,6 +10,8 @@
 #include <variant>
 #include <vector>
 
+#include "render/font_provider.hpp"
+
 namespace ofd::render {
 namespace {
 
@@ -243,9 +245,50 @@ void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem&
   layers.push_back(layer);
 }
 
+// A text run is drawn at its own origin: origin_x/origin_y and size_dip already carry the
+// object CTM's translation and scale, so only the residual linear part -- a rotation or a
+// shear, identity in the common case -- is applied here, about the run origin, before the
+// page scale.
+void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const GlyphRunItem& item) {
+  if (item.utf8.empty() || !std::isfinite(item.origin_x) || !std::isfinite(item.origin_y) ||
+      !std::isfinite(item.size_dip) || !(item.size_dip > 0.0f) || !all_finite(item.transform)) {
+    return;
+  }
+
+  // Shaping decides which font can draw the characters, so a run whose requested font is
+  // missing or incomplete still paints instead of vanishing.
+  const ShapedRun shaped = fonts.shape(item);
+  if (shaped.face == nullptr || shaped.glyph_indices.empty()) {
+    return;
+  }
+
+  DWRITE_GLYPH_RUN glyphs{};
+  glyphs.fontFace = shaped.face.Get();
+  glyphs.fontEmSize = shaped.em_dip;
+  glyphs.glyphCount = static_cast<UINT32>(shaped.glyph_indices.size());
+  glyphs.glyphIndices = shaped.glyph_indices.data();
+  glyphs.glyphAdvances = shaped.glyph_advances.data();
+  glyphs.glyphOffsets = shaped.glyph_offsets.empty() ? nullptr : shaped.glyph_offsets.data();
+  glyphs.isSideways = FALSE;
+  glyphs.bidiLevel = 0;
+
+  const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, item.color_bgra);
+  const D2D1::Matrix3x2F about_origin =
+      D2D1::Matrix3x2F::Translation(-item.origin_x, -item.origin_y) *
+      matrix_from(item.transform) *
+      D2D1::Matrix3x2F::Translation(item.origin_x, item.origin_y);
+
+  D2D1_MATRIX_3X2_F page_transform = D2D1::Matrix3x2F::Identity();
+  target->GetTransform(&page_transform);
+  target->SetTransform(about_origin * page_transform);
+  target->DrawGlyphRun(D2D1::Point2F(item.origin_x, item.origin_y), &glyphs, brush.Get(),
+                       DWRITE_MEASURING_MODE_NATURAL);
+  target->SetTransform(page_transform);
+}
+
 }  // namespace
 
-D2dRenderer::D2dRenderer(D2dDevice& dev) : device_(dev) {}
+D2dRenderer::D2dRenderer(D2dDevice& dev, FontProvider* fonts) : device_(dev), fonts_(fonts) {}
 
 void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float scale) {
   if (target == nullptr) {
@@ -264,6 +307,12 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
   target->GetTransform(&caller_transform);
   target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
 
+  // Grayscale keeps a glyph's coverage independent of the subpixel grid of whatever monitor
+  // the page is on, so the same page reads back the same values -- which is what the pixel
+  // tests, and a page exported to a bitmap, need.
+  const D2D1_TEXT_ANTIALIAS_MODE caller_text_mode = target->GetTextAntialiasMode();
+  target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
   // The open clip layers, innermost last. Popping is driven by this stack rather than by the
   // item stream alone, so a ClipPopItem with nothing to pop is ignored and a clip left open
   // at the end is still popped before the caller ends the draw session.
@@ -271,6 +320,10 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
   for (const auto& item : list.items) {
     if (const auto* path = std::get_if<PathItem>(&item)) {
       draw_path(target, factory, *path);
+    } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
+      if (fonts_ != nullptr) {
+        draw_text(target, *fonts_, *run);
+      }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       push_clip(target, factory, *clip, layers);
     } else if (std::holds_alternative<ClipPopItem>(item)) {
@@ -279,13 +332,14 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
         layers.pop_back();
       }
     }
-    // GlyphRunItem and ImageItem are drawn by the text and image tasks.
+    // ImageItem is drawn by the image task.
   }
   while (!layers.empty()) {
     target->PopLayer();
     layers.pop_back();
   }
 
+  target->SetTextAntialiasMode(caller_text_mode);
   target->SetTransform(caller_transform);
 }
 
