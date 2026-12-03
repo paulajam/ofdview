@@ -59,7 +59,7 @@
 `CMakeLists.txt` 的关键内容：
 ```cmake
 cmake_minimum_required(VERSION 3.28)
-project(ofdview LANGUAGES CXX)
+project(ofdview LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -110,7 +110,7 @@ TEST(deps_pugixml_linked) {
 - [ ] **Step 2: 配置（无网络依赖）**
 
 Run: `cmake --preset vs2026-x64`
-Expected: 配置成功，生成 `build/ofdview.sln`；日志中出现 `ofd_zlib`、`ofd_pugixml`、`ofdview`、`ofdview_tests` 四个目标。
+Expected: 配置成功，生成 `build/ofdview.slnx`（CMake 4.4 的 VS 2026 生成器产 `.slnx`，不是 `.sln`）；日志中出现 `ofd_zlib`、`ofd_pugixml`、`ofdview`、`ofdview_tests` 四个目标。
 
 - [ ] **Step 3: 构建并跑测试**
 
