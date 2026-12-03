@@ -16,9 +16,11 @@ target_include_directories(ofd_zlib SYSTEM PUBLIC third_party/zlib)
 add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
 target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 
-add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp src/ofd/zip.cpp)
+add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp src/ofd/zip.cpp
+                             src/ofd/xml.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ofdview PRIVATE ofd_zlib ofd_pugixml)
+# xml.hpp is part of this target's public headers, so pugixml is a public dependency.
+target_link_libraries(ofdview PUBLIC ofd_pugixml PRIVATE ofd_zlib)
 if(MSVC)
   target_compile_options(ofdview PRIVATE /W4 /WX /permissive-)
   target_compile_options(ofd_zlib PRIVATE /W0)
@@ -26,7 +28,7 @@ if(MSVC)
 endif()
 
 add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_inflate.cpp
-                           tests/ofd_fixture.cpp tests/test_zip.cpp)
+                           tests/ofd_fixture.cpp tests/test_zip.cpp tests/test_xml.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml)
 if(MSVC)
   target_compile_options(ofdview_tests PRIVATE /W4 /WX /permissive-)
