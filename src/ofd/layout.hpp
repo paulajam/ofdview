@@ -38,8 +38,8 @@ namespace ofd {
 // PhysicalBox. A null `content` lays out an empty page, and a null `page` costs only that
 // fallback. `res` resolves Font and MultiMedia references and may be null when the
 // document declares no resources. `fetch_entry` reads one package entry by name --
-// normally Package::read_entry -- to load each embedded font and each image file the page
-// references.
+// Package::read_entry_cached in the control, which keeps the bytes for the next layout of the
+// same page -- to load each embedded font and each image file the page references.
 struct LayoutInput {
   const PageContent* content{nullptr};
   const PageInfo* page{nullptr};

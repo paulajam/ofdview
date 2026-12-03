@@ -162,9 +162,16 @@ pugi::xml_node Package::page_content_xml(std::size_t page0) const {
 
   pugi::xml_document doc;
   load_xml(doc, entry_name);
-  const std::map<std::string, pugi::xml_document>::iterator added =
-      page_docs_.emplace(entry_name, std::move(doc)).first;
-  return page_root(added->second, entry_name);
+  // The oldest page document makes room for this one. The node handed back points into the
+  // document kept here, so a caller holding one across another page's read may be holding a
+  // document that has just been evicted: what is needed has to be copied while it is there.
+  if (page_docs_.size() >= kPageDocCacheLimit) {
+    page_docs_.erase(page_doc_order_.front());
+    page_doc_order_.erase(page_doc_order_.begin());
+  }
+  page_docs_.emplace(entry_name, std::move(doc));
+  page_doc_order_.push_back(entry_name);
+  return page_root(page_docs_.at(entry_name), entry_name);
 }
 
 std::vector<std::byte> Package::read_entry(std::string_view name) const {
@@ -173,11 +180,44 @@ std::vector<std::byte> Package::read_entry(std::string_view name) const {
     throw PackageError("OFD package: no entry named \"" + std::string(name) + "\"");
   }
   try {
-    return archive_.extract(*entry);
+    std::vector<std::byte> bytes = archive_.extract(*entry);
+    ++extract_count_;
+    return bytes;
   } catch (const ZipError& error) {
     throw PackageError("OFD package: entry \"" + std::string(name) + "\" is corrupt: " +
                        error.what());
   }
+}
+
+std::vector<std::byte> Package::read_entry_cached(std::string_view name) const {
+  const std::uint64_t tick = ++cache_tick_;
+  for (CachedEntry& cached : entry_cache_) {
+    if (cached.name == name) {
+      cached.used = tick;
+      return cached.bytes;
+    }
+  }
+
+  std::vector<std::byte> bytes = read_entry(name);
+  const std::size_t size = bytes.size();
+  // An entry bigger than the whole budget is handed back uncached: keeping it would evict every
+  // entry that does fit, for one nothing else shares the budget with.
+  if (size > entry_cache_budget_) {
+    return bytes;
+  }
+  while (!entry_cache_.empty() && cache_bytes_ + size > entry_cache_budget_) {
+    std::size_t oldest = 0;
+    for (std::size_t index = 1; index < entry_cache_.size(); ++index) {
+      if (entry_cache_[index].used < entry_cache_[oldest].used) {
+        oldest = index;
+      }
+    }
+    cache_bytes_ -= entry_cache_[oldest].bytes.size();
+    entry_cache_.erase(entry_cache_.begin() + static_cast<std::ptrdiff_t>(oldest));
+  }
+  cache_bytes_ += size;
+  entry_cache_.push_back(CachedEntry{std::string(name), std::move(bytes), tick});
+  return entry_cache_.back().bytes;
 }
 
 void Package::load() {

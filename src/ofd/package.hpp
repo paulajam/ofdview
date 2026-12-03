@@ -7,10 +7,12 @@
 // front: the declared PublicRes and DocumentRes are only resolved to their entry names,
 // and both resource documents and the page contents are parsed on first use.
 //
-// Every parsed pugi::xml_document is owned by the Package, so a returned
-// pugi::xml_node stays valid for as long as the Package lives and is not moved.
+// Every parsed pugi::xml_document is owned by the Package, and only the last few page
+// documents stay parsed, so a returned pugi::xml_node is valid until that page's entry is
+// evicted: copy what is needed while it is there.
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -75,14 +77,46 @@ class Package {
   // read and parsed by the resource layer.
   std::string_view document_res_entry() const noexcept { return document_res_entry_; }
 
-  // The `ofd:Page` root of one page's Content.xml, parsed on first use and cached.
-  // Throws PackageError for an out-of-range index or an unreadable page.
+  // The `ofd:Page` root of one page's Content.xml, parsed on first use and kept while the
+  // reader is around that page. Throws PackageError for an out-of-range index or an
+  // unreadable page. The node is valid until that page's entry is evicted -- at most
+  // kPageDocCacheLimit pages stay parsed -- so a caller copies what it needs instead of
+  // holding the node across another page's read.
   pugi::xml_node page_content_xml(std::size_t page0) const;
+
+  // How many page content documents stay parsed at once: the pages a reader is moving
+  // between, without every page of a long document costing its XML for as long as the file
+  // is open. The page that falls out is read and parsed again when it comes back.
+  static constexpr std::size_t kPageDocCacheLimit = 8;
+
+  // How many bytes of decompressed entries are kept for the next read. A page's images and
+  // fonts are read out of the archive every time that page is laid out -- a zoom, a resize
+  // and a page change all do it -- so the bytes are kept instead of inflated again. 64 MB
+  // holds the working set of the pages a view shows and is small enough that no document can
+  // make the viewer hold all of itself.
+  static constexpr std::size_t kEntryCacheBudget = std::size_t{64} * 1024 * 1024;
 
   // Raw bytes of one archive entry, named as in the archive
   // ("Doc_0/Pages/Page_0/Content.xml") and matched case-insensitively. Throws
-  // PackageError when the entry is missing or fails its size or CRC check.
+  // PackageError when the entry is missing or fails its size or CRC check. Always
+  // decompresses: this is the primitive the rest of the layer reads through.
   std::vector<std::byte> read_entry(std::string_view name) const;
+
+  // The same bytes, from the cache when it holds them: what a page's layout reads its fonts
+  // and images through, so laying the same page out again costs a copy rather than an
+  // inflate. `name` is matched exactly -- read_entry() decides case-insensitively which entry
+  // that is -- and an entry larger than the whole budget is handed back uncached. Throws what
+  // read_entry() throws.
+  std::vector<std::byte> read_entry_cached(std::string_view name) const;
+
+  // Test seam: how many bytes read_entry_cached() may keep. The default is
+  // kEntryCacheBudget; a test drives eviction with a budget of a few bytes rather than
+  // building a package of 64 MB of entries.
+  void set_entry_cache_budget(std::size_t bytes) noexcept { entry_cache_budget_ = bytes; }
+
+  // Test seam: how many entries were really decompressed, which is how a test proves an entry
+  // came out of the cache. Nothing in the library reads it.
+  int extract_count() const noexcept { return extract_count_; }
 
  private:
   explicit Package(std::unique_ptr<std::vector<std::byte>> bytes);
@@ -90,6 +124,14 @@ class Package {
   void load();
   void load_xml(pugi::xml_document& out, std::string_view entry_name) const;
   void load_public_res() const noexcept;
+
+  // One decompressed entry kept for the next read, with the tick it was last asked for: the
+  // least recently used one is what makes room when the budget is full.
+  struct CachedEntry {
+    std::string name;
+    std::vector<std::byte> bytes;
+    std::uint64_t used{0};
+  };
 
   // The ZIP reader holds a span into these bytes, so the buffer lives behind a pointer:
   // moving the Package moves the pointer and leaves the span valid.
@@ -103,7 +145,16 @@ class Package {
   std::string document_res_entry_;
   mutable std::optional<pugi::xml_document> public_res_;
   mutable bool public_res_tried_{false};
+  // The page content documents parsed so far, and their entries in the order they were parsed,
+  // oldest first: the one kPageDocCacheLimit pushes out is dropped from both.
   mutable std::map<std::string, pugi::xml_document> page_docs_;
+  mutable std::vector<std::string> page_doc_order_;
+  // The decompressed entries kept for the next read.
+  mutable std::vector<CachedEntry> entry_cache_;
+  mutable std::uint64_t cache_tick_{0};
+  mutable std::size_t cache_bytes_{0};
+  std::size_t entry_cache_budget_{kEntryCacheBudget};
+  mutable int extract_count_{0};
 };
 
 }  // namespace ofd

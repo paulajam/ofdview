@@ -96,6 +96,20 @@ std::vector<std::byte> make_package_with_box(std::string_view box) {
   });
 }
 
+// A one-page package that also carries `files`, for the tests that read entries which are not
+// part of the document structure.
+std::vector<std::byte> make_package_with_files(
+    std::initializer_list<std::pair<std::string, std::string>> files) {
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml", ofd_xml("Doc_0/Document.xml"));
+  writer.add("Doc_0/Document.xml", document_xml_with_public_res());
+  writer.add("Doc_0/Pages/Page_0/Content.xml", page_xml());
+  for (const std::pair<std::string, std::string>& file : files) {
+    writer.add(file.first, file.second);
+  }
+  return writer.finish();
+}
+
 }  // namespace
 
 TEST(package_open_minimal_three_pages) {
@@ -184,6 +198,70 @@ TEST(package_entry_name_is_case_insensitive_lookup) {
   REQUIRE(!lower.empty());
   CHECK(as_string(lower).find("<ofd:Document") != std::string::npos);
   CHECK_EQ(as_string(package.read_entry("Doc_0/Document.xml")), as_string(lower));
+}
+
+TEST(package_read_entry_cached_inflates_an_entry_once) {
+  ofd::Package package =
+      ofd::Package::open_bytes(make_package_with_files({{"Doc_0/Res/picture.png", "a picture"}}));
+  const int before = package.extract_count();
+
+  const std::vector<std::byte> first = package.read_entry_cached("Doc_0/Res/picture.png");
+  CHECK_EQ(package.extract_count(), before + 1);
+  CHECK_EQ(as_string(first), std::string("a picture"));
+
+  // The second read is served from the cache: laying the same page out again is what would ask
+  // for it, and inflating it again is what the cache is there to avoid.
+  CHECK_EQ(as_string(package.read_entry_cached("Doc_0/Res/picture.png")),
+           as_string(first));
+  CHECK_EQ(package.extract_count(), before + 1);
+
+  // read_entry is the primitive and stays uncached, so a caller that wants the archive read
+  // again still can.
+  static_cast<void>(package.read_entry("Doc_0/Res/picture.png"));
+  CHECK_EQ(package.extract_count(), before + 2);
+}
+
+TEST(package_read_entry_cache_evicts_over_its_budget) {
+  ofd::Package package = ofd::Package::open_bytes(make_package_with_files(
+      {{"Doc_0/a.bin", "aaaa"}, {"Doc_0/b.bin", "bbbb"}, {"Doc_0/c.bin", "cccc"}}));
+  // Four bytes an entry and a ten-byte budget: two fit, and the third makes room by evicting
+  // whichever was used longest ago.
+  package.set_entry_cache_budget(10);
+  const int before = package.extract_count();
+
+  static_cast<void>(package.read_entry_cached("Doc_0/a.bin"));
+  static_cast<void>(package.read_entry_cached("Doc_0/b.bin"));
+  CHECK_EQ(package.extract_count(), before + 2);
+
+  // The third evicts a.bin, which is the one the layout asked for least recently.
+  static_cast<void>(package.read_entry_cached("Doc_0/c.bin"));
+  CHECK_EQ(package.extract_count(), before + 3);
+  static_cast<void>(package.read_entry_cached("Doc_0/b.bin"));
+  CHECK_EQ(package.extract_count(), before + 3);
+
+  // a.bin was evicted, so asking for it again reads the archive; b.bin is still cached.
+  static_cast<void>(package.read_entry_cached("Doc_0/a.bin"));
+  CHECK_EQ(package.extract_count(), before + 4);
+}
+
+TEST(package_page_content_cache_is_bounded) {
+  // More pages than stay parsed: walking the document and coming back to the first page reads
+  // it again instead of the package holding every page's XML for as long as it is open.
+  ofd::Package package = ofd::Package::open_bytes(make_minimal_ofd(10, 210.0f, 297.0f));
+  for (std::size_t page = 0; page < package.pages().size(); ++page) {
+    REQUIRE(package.page_content_xml(page));
+  }
+  const int before = package.extract_count();
+
+  const pugi::xml_node first = package.page_content_xml(0);
+  REQUIRE(first);
+  CHECK_EQ(package.extract_count(), before + 1);
+  CHECK_EQ(std::string(ofd::xml::local_name(first)), std::string("Page"));
+
+  // A page still inside the cache is not read again.
+  const int after_first = package.extract_count();
+  CHECK(package.page_content_xml(9) == package.page_content_xml(9));
+  CHECK_EQ(package.extract_count(), after_first);
 }
 
 TEST(package_rejects_missing_ofd_xml) {

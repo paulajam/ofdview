@@ -605,7 +605,9 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   input.page = &pages[page0];
   input.res = &resources;
   input.fetch_entry = [document](std::string_view entry) {
-    return document->read_entry(entry);
+    // Through the package's cache: a page is laid out again every time it comes back on show,
+    // and its images and fonts must not be inflated out of the archive again for it.
+    return document->read_entry_cached(entry);
   };
 
   if (page_cache.size() >= kPageCacheLimit) {

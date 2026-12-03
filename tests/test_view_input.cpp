@@ -192,6 +192,41 @@ std::vector<std::byte> make_pages_ofd(const std::vector<std::string>& content_ch
   return make_pages_ofd(content_children, 210.0f, 297.0f, 210.0f, 297.0f);
 }
 
+// A one-page package whose page draws text in a font the package itself ships, so laying that
+// page out reads a file out of the archive besides the page's own XML.
+std::vector<std::byte> make_embedded_font_ofd() {
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+             "<ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\" DocType=\"OFD\" "
+             "Version=\"1.0\"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>"
+             "</ofd:DocBody></ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+             "<ofd:Document xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+             "<ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox>"
+             "</ofd:PageArea><ofd:PublicRes BaseLoc=\"Res\">PublicRes.xml</ofd:PublicRes>"
+             "</ofd:CommonData><ofd:Pages>"
+             "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+             "</ofd:Pages></ofd:Document>");
+  writer.add("Doc_0/Res/PublicRes.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+             "<ofd:Res xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:Fonts>"
+             "<ofd:Font ID=\"10\" FontName=\"Embedded\" FamilyName=\"Embedded\" "
+             "BaseLoc=\"font.ttf\"/></ofd:Fonts></ofd:Res>");
+  // The layout only reads the file; whether its bytes are a font is the renderer's business.
+  writer.add("Doc_0/Res/font.ttf", "not really a font");
+  writer.add("Doc_0/Pages/Page_0/Content.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+             "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+             "<ofd:Area><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:Area>"
+             "<ofd:Content><ofd:Layer>"
+             "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\" Boundary=\"10 10 100 10\">"
+             "<ofd:TextCode X=\"0\" Y=\"0\">Cached</ofd:TextCode>"
+             "</ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>");
+  return writer.finish();
+}
+
 // Text that names a font the package does not ship: the layout still lays it out, with the runs
 // falling back to a system font and counted in DisplayList::degraded_font_count.
 constexpr char kUnresolvedFontText[] =
@@ -694,6 +729,28 @@ TEST(view_open_from_a_callback_during_layout_is_safe) {
   CHECK_EQ(view.core()->page_tops_dip[0], 0.0f);
   ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
+}
+
+TEST(view_relaying_a_page_reads_no_entry_again) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(make_embedded_font_ofd());
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+  REQUIRE(view.core()->package.has_value());
+  // The open laid the first page out to measure the fit, which inflated the font's file.
+  const int after_open = view.core()->package->extract_count();
+  CHECK(after_open > 0);
+
+  // Laying the same page out again -- which is what a zoom, a resize and a page change all do --
+  // goes through the package's entry cache: neither the page's XML nor its font is inflated a
+  // second time.
+  view.core()->page_cache.clear();
+  const ofd::DisplayList& list = view.core()->page_list(0);
+  CHECK_EQ(list.embedded_fonts.size(), std::size_t{1});
+  CHECK_EQ(view.core()->package->extract_count(), after_open);
 }
 
 TEST(view_keyboard_pagedown_advances_page) {
