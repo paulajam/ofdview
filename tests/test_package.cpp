@@ -82,6 +82,20 @@ std::vector<std::byte> make_zip(
   return writer.finish();
 }
 
+// A one-page package whose Document.xml PageArea carries `box` as written.
+std::vector<std::byte> make_package_with_box(std::string_view box) {
+  return make_zip({
+      {"OFD.xml", ofd_xml("Doc_0/Document.xml")},
+      {"Doc_0/Document.xml",
+       declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" + std::string(box) +
+           "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+           "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/></ofd:Pages>"
+           "</ofd:Document>"},
+      {"Doc_0/Pages/Page_0/Content.xml", page_xml()},
+  });
+}
+
 }  // namespace
 
 TEST(package_open_minimal_three_pages) {
@@ -120,6 +134,35 @@ TEST(package_reads_page_area_size) {
   REQUIRE(offset.pages().size() == std::size_t{1});
   CHECK_EQ(offset.pages()[0].width_mm, 100.0f);
   CHECK_EQ(offset.pages()[0].height_mm, 50.0f);
+}
+
+TEST(package_reads_a_fractional_physical_box) {
+  // A box in millimetres is not integral, and it has to be read the same way whatever locale the
+  // host set: a comma-decimal C locale reads "210.5" as 210 and stops, which would make the page
+  // 210 mm wide instead of 210.5.
+  const ofd::Package package = ofd::Package::open_bytes(make_package_with_box("0 0 210.5 297.5"));
+
+  REQUIRE(package.pages().size() == std::size_t{1});
+  CHECK_EQ(package.pages()[0].width_mm, 210.5f);
+  CHECK_EQ(package.pages()[0].height_mm, 297.5f);
+}
+
+TEST(package_rejects_a_non_finite_physical_box) {
+  // std::from_chars reads "nan" and "inf" as numbers; neither is a page size a later clamp or
+  // comparison can be trusted with, so the box as a whole is rejected.
+  CHECK(throws<ofd::PackageError>(
+      [] { (void)ofd::Package::open_bytes(make_package_with_box("nan 0 210 297")); }));
+  CHECK(throws<ofd::PackageError>(
+      [] { (void)ofd::Package::open_bytes(make_package_with_box("0 0 inf 297")); }));
+}
+
+TEST(package_rejects_a_physical_box_without_area) {
+  // The page size is the box's extent, so a present box that covers nothing is a document with no
+  // page to show rather than a page of negative or zero size.
+  CHECK(throws<ofd::PackageError>(
+      [] { (void)ofd::Package::open_bytes(make_package_with_box("210 297 0 0")); }));
+  CHECK(throws<ofd::PackageError>(
+      [] { (void)ofd::Package::open_bytes(make_package_with_box("0 0 0 297")); }));
 }
 
 TEST(package_reads_page_content) {

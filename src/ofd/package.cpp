@@ -1,11 +1,13 @@
 #include "ofd/package.hpp"
 
 #include <cctype>
-#include <cstdlib>
+#include <charconv>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -18,22 +20,33 @@ namespace {
 using detail::package_path;
 using detail::parent_dir;
 
-// Parses a whitespace-separated list of numbers; false when a token is not a number.
+// Parses a whitespace-separated list of finite numbers; false -- with `out` left empty -- when a
+// token is not a number. std::from_chars reads the same way in every locale, unlike std::strtof,
+// which reads the decimal separator of the host's C locale: a host that set LC_ALL to a
+// comma-decimal locale would read "210.5" as 210 and leave the rest of the box unread. It also
+// accepts the "nan" and "inf" spellings, which are not lengths, so they are refused here.
 bool parse_real_list(const std::string& text, std::vector<float>& out) {
   out.clear();
-  const char* cursor = text.c_str();
-  while (*cursor != '\0') {
-    if (std::isspace(static_cast<unsigned char>(*cursor)) != 0) {
-      ++cursor;
+  std::size_t index = 0;
+  while (index < text.size()) {
+    if (std::isspace(static_cast<unsigned char>(text[index])) != 0) {
+      ++index;
       continue;
     }
-    char* next = nullptr;
-    const float value = std::strtof(cursor, &next);
-    if (next == cursor) {
+    std::size_t end = index;
+    while (end < text.size() && std::isspace(static_cast<unsigned char>(text[end])) == 0) {
+      ++end;
+    }
+    const char* const first = text.data() + index;
+    const char* const last = text.data() + end;
+    float value = 0.0f;
+    const std::from_chars_result result = std::from_chars(first, last, value);
+    if (result.ec != std::errc{} || result.ptr != last || !std::isfinite(value)) {
+      out.clear();
       return false;
     }
     out.push_back(value);
-    cursor = next;
+    index = end;
   }
   return true;
 }
@@ -194,7 +207,8 @@ void Package::load() {
   }
 
   // PageArea holds the document-wide page size. The PhysicalBox is "x0 y0 x1 y1" and
-  // the size is its extent; a document without one leaves every page at 0 x 0.
+  // the size is its extent; a document without one leaves every page at 0 x 0, which the
+  // page's own content box may still fill in.
   float width_mm = 0.0f;
   float height_mm = 0.0f;
   const pugi::xml_node common_data = xml::child(document_root, xml::kOfdNs, "CommonData");
@@ -208,6 +222,13 @@ void Package::load() {
     }
     width_mm = box[2] - box[0];
     height_mm = box[3] - box[1];
+    // The box is the page, so one that is present and covers no area describes a document with
+    // nothing to show: rejecting it here is what keeps a zero or negative page size out of the
+    // fit and the scroll arithmetic.
+    if (!(width_mm > 0.0f) || !(height_mm > 0.0f)) {
+      throw PackageError("OFD package: " + document_entry +
+                         " ofd:PhysicalBox is empty or inverted");
+    }
   }
 
   const std::string doc_dir = parent_dir(document_entry);

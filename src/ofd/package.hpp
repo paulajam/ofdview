@@ -40,8 +40,8 @@ class Package {
 
   // Takes ownership of the archive bytes; throws PackageError when they are not a ZIP
   // container, when OFD.xml or Document.xml is missing or not well formed, when
-  // Document.xml declares a PhysicalBox that is not "x0 y0 x1 y1", or when a page has
-  // no usable BaseLoc.
+  // Document.xml declares a PhysicalBox that is not "x0 y0 x1 y1" or that covers no
+  // area, or when a page has no usable BaseLoc.
   static Package open_bytes(std::vector<std::byte> bytes);
 
   // Move-only: the ZIP reader is a non-owning view of the bytes and the XML documents
