@@ -73,13 +73,20 @@ std::vector<Token> tokenize(std::string_view data) {
     // a number, which is what splits an operator off the value before it.
     double value = 0.0;
     const std::from_chars_result result = std::from_chars(cursor, end, value);
-    if (result.ec == std::errc{} && result.ptr != cursor && std::isfinite(value)) {
-      tokens.push_back(Token{false, 0, value});
+    if (result.ptr != cursor) {
+      // The span the number matched is consumed whether or not its value is usable. A
+      // matched-but-unusable number is a literal such as `1e999` that overflows a double;
+      // consuming only its first character instead would re-tokenize the rest of it --
+      // `e999` becomes an operator followed by a number -- and silently break the path
+      // around a number the data got wrong.
+      if (result.ec == std::errc{} && std::isfinite(value)) {
+        tokens.push_back(Token{false, 0, value});
+      }
       cursor = result.ptr;
-    } else {
-      // Not a number and not a letter: a stray character costs itself and nothing more.
-      ++cursor;
+      continue;
     }
+    // Not a number and not a letter: a stray character costs itself and nothing more.
+    ++cursor;
   }
   return tokens;
 }
@@ -93,8 +100,8 @@ class Pen {
     PathSeg& seg = push(PathSeg::Kind::MoveTo);
     seg.x[0] = static_cast<float>(px);
     seg.x[1] = static_cast<float>(py);
-    x_ = px;
-    y_ = py;
+    x_ = start_x_ = px;
+    y_ = start_y_ = py;
   }
 
   void line_to(double px, double py) {
@@ -117,9 +124,14 @@ class Pen {
     y_ = py;
   }
 
-  // Closes the current subpath. The pen stays where it is: nothing may follow a Close but
-  // a new MoveTo, because a number after `Z` is skipped by the walker.
-  void close() { push(PathSeg::Kind::Close); }
+  // Closes the current subpath. The pen returns to where that subpath started, as the
+  // geometry does, so `M 10 10 L 20 30 Z H 5` draws its horizontal line from (10, 10)
+  // rather than from the last point of the closed loop.
+  void close() {
+    push(PathSeg::Kind::Close);
+    x_ = start_x_;
+    y_ = start_y_;
+  }
 
   // Appends the ellipse arc that runs from the current point to (px, py) as cubic
   // Beziers of at most a quarter turn each (endpoint-to-center conversion from SVG's
@@ -146,6 +158,9 @@ class Pen {
   std::vector<PathSeg> segs_;
   double x_{0};
   double y_{0};
+  // Where the current subpath started: `close()` moves the pen back here.
+  double start_x_{0};
+  double start_y_{0};
 };
 
 void Pen::arc_to(double rx, double ry, double rotation_deg, bool large_arc, bool sweep, double px,
@@ -169,11 +184,24 @@ void Pen::arc_to(double rx, double ry, double rotation_deg, bool large_arc, bool
   const double y1p = -sin_phi * dx + cos_phi * dy;
 
   // Radii too small to span the chord are enlarged until they fit, as SVG prescribes.
+  // A radius small enough to underflow when squared makes lambda non-finite instead: inf
+  // when both terms divide by zero, NaN as soon as one numerator is zero too. Neither the
+  // enlargement nor the centre derived from the enlarged radii is usable then, so the arc
+  // falls back to its chord -- which is what an arc of that radius looks like on a page
+  // anyway. The second check catches an enlargement that overflows instead.
   const double lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (!std::isfinite(lambda)) {
+    line_to(px, py);
+    return;
+  }
   if (lambda > 1.0) {
     const double grow = std::sqrt(lambda);
     rx *= grow;
     ry *= grow;
+  }
+  if (!std::isfinite(rx) || !std::isfinite(ry)) {
+    line_to(px, py);
+    return;
   }
 
   const double rx2 = rx * rx;

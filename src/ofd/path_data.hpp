@@ -18,8 +18,10 @@ namespace ofd {
 // `C x1 y1 x2 y2 x y`, `B x1 y1 x2 y2 x y` (the same cubic in OFD's spelling),
 // `A rx ry rotation large-arc sweep x y` and `Z`. A coordinate pair that follows an `M`
 // starts a `LineTo`, as in SVG, and an operator repeats while more groups of its own
-// length follow it. `A` becomes cubic Beziers of at most a quarter turn each, because
-// the display list has no arc segment.
+// length follow it. `Z` closes the subpath and returns the pen to where that subpath
+// started, so `M 10 10 L 20 30 Z H 5` draws its horizontal line from (10, 10). `A` becomes
+// cubic Beziers of at most a quarter turn each, because the display list has no arc
+// segment; a radius that underflows the arc arithmetic becomes the straight chord.
 //
 // Parsing never throws and never rejects the whole string: a character that is neither
 // an operator nor a number is skipped, a group with fewer numbers than its operator needs
