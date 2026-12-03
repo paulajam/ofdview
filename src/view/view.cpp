@@ -215,6 +215,30 @@ void ViewCore::emit(ofd_event_type type, const char* message) noexcept {
   static_cast<void>(notify(OFD_EVENT_ERROR, last_error.c_str()));
 }
 
+void ViewCore::report_error(std::string message) noexcept {
+  if (holding_reports) {
+    try {
+      held_reports.push_back(std::move(message));
+    } catch (...) {
+      // A report that cannot be held cannot be delivered either; the open it belongs to is
+      // already the answer the host got.
+    }
+    return;
+  }
+  emit(OFD_EVENT_ERROR, message.c_str());
+}
+
+void ViewCore::flush_held_reports() noexcept {
+  holding_reports = false;
+  // Swapped out before the first callback runs, so a report raised by a re-entrant call is
+  // reported as it happens instead of appending to the list being walked.
+  std::vector<std::string> held;
+  held.swap(held_reports);
+  for (const std::string& message : held) {
+    emit(OFD_EVENT_ERROR, message.c_str());
+  }
+}
+
 const ofd::DisplayList* ViewCore::cached_page(int index) const noexcept {
   for (const CachedPage& cached : page_cache) {
     if (cached.index == index) {
@@ -383,12 +407,25 @@ void ViewCore::open(const std::wstring& path) {
   current_page = 0;
   scroll_y_dip = 0.0f;
   page_cache.clear();
-  relayout();
+  // Laying the page on show out to measure the fit is what finds a page whose text degraded, and
+  // an OFD_EVENT_ERROR that arrived before OFD_EVENT_DOC_OPENED would describe a document the
+  // host has not been told about yet. Those reports wait until the open has been announced.
+  holding_reports = true;
+  try {
+    relayout();
+  } catch (...) {
+    // A layout that threw did not get as far as an open the host hears about, so there is nothing
+    // left to hold the reports for.
+    holding_reports = false;
+    held_reports.clear();
+    throw;
+  }
   invalidate();
   // The state is the new document's now, which is what the two events describe: there is a
   // document, and it shows its first page.
   emit(OFD_EVENT_DOC_OPENED);
   emit(OFD_EVENT_PAGE_CHANGED);
+  flush_held_reports();
 }
 
 void ViewCore::close() {
@@ -526,14 +563,9 @@ void ViewCore::apply_fit() {
   zoom = clamp_zoom(value);
 }
 
-const ofd::DisplayList& ViewCore::page_list(int index) {
+const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   if (!package) {
     throw std::logic_error("no document is open");
-  }
-  for (const CachedPage& cached : page_cache) {
-    if (cached.index == index) {
-      return cached.list;
-    }
   }
   if (index < 0 || index >= page_count()) {
     throw std::out_of_range("page index out of range");
@@ -559,16 +591,25 @@ const ofd::DisplayList& ViewCore::page_list(int index) {
     page_cache.erase(page_cache.begin());
   }
   page_cache.push_back(CachedPage{index, ofd::layout_page(input)});
+  return page_cache.back().list;
+}
+
+const ofd::DisplayList& ViewCore::page_list(int index) {
+  if (const ofd::DisplayList* const cached = cached_page(index)) {
+    return *cached;
+  }
+  const ofd::DisplayList& laid_out = lay_out_page(index);
   // Text that fell back to another font is not the document as written, and the count the display
   // list carries is the one for this page: the font provider only keeps a running total for the
   // whole document, which says nothing about where the fallback is.
-  const int degraded = page_cache.back().list.degraded_font_count;
-  if (degraded > 0) {
-    const std::string reason = "page " + std::to_string(index + 1) + ": " +
-                               std::to_string(degraded) +
-                               " text run(s) fell back to a system font";
-    emit(OFD_EVENT_ERROR, reason.c_str());
+  const int degraded = laid_out.degraded_font_count;
+  if (degraded == 0) {
+    return laid_out;
   }
+  const std::string reason = "page " + std::to_string(index + 1) + ": " +
+                             std::to_string(degraded) +
+                             " text run(s) fell back to a system font";
+  report_error(reason);
   return page_cache.back().list;
 }
 

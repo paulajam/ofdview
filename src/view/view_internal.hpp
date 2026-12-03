@@ -108,6 +108,12 @@ struct ViewCore {
   // The host's callback, and the pointer it asked to be given back with every event.
   ofd_event_cb event_callback{nullptr};
   void* event_user{nullptr};
+  // The failure reports an open in progress has raised, held in the order they arrived until the
+  // host has been told the document opened: a report that arrives before OFD_EVENT_DOC_OPENED
+  // describes a document the host has not heard of yet. `holding_reports` says whether they are
+  // being held; the two are only non-empty and true while open() is laying the document out.
+  std::vector<std::string> held_reports;
+  bool holding_reports{false};
   // The three most recently laid-out pages, newest last.
   std::vector<CachedPage> page_cache;
 
@@ -200,6 +206,12 @@ struct ViewCore {
   // callback threw; the exception is the caller's to turn into a report.
   bool notify(ofd_event_type type, const char* message) noexcept;
 
+  // Reports a failure the host has to hear about: OFD_EVENT_ERROR now, or held in `held_reports`
+  // while a document is being opened, for open() to flush once it has announced the document.
+  void report_error(std::string message) noexcept;
+  // Stops holding reports and hands the ones that were held to the callback, oldest first.
+  void flush_held_reports() noexcept;
+
   // The document's height in DIP: the top of the last page plus that page, both measured the way
   // the pages are painted.
   float content_height_dip() const noexcept;
@@ -214,6 +226,10 @@ struct ViewCore {
   void apply_fit();
   // The laid-out page `index`, or null when it is not in the cache.
   const ofd::DisplayList* cached_page(int index) const noexcept;
+  // Lays `index` out and puts it in the cache, newest last, without reporting anything about it.
+  // The reference is valid until the next page is laid out. Throws PackageError when the page
+  // cannot be read.
+  const ofd::DisplayList& lay_out_page(int index);
   // The page's size in DIP: the box its laid-out content was measured with when it has been laid
   // out, and the box Document.xml declares for it otherwise.
   float page_width_dip(int index) const;
