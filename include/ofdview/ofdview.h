@@ -173,7 +173,8 @@ const char* ofd_view_last_error(ofd_view* view);
 //
 // A callback must not destroy the view. It may call back into the API, and an exception thrown
 // by a C++ callback never reaches the caller of the API: the view is left consistent and the
-// failure is reported by ofd_view_last_error().
+// failure is reported by ofd_view_last_error(). The callback stays registered, across documents,
+// until it is replaced or the view is destroyed.
 void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user);
 
 #ifdef __cplusplus

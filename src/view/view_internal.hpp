@@ -151,6 +151,10 @@ struct ViewCore {
   // callback that does must not reach the C boundary.
   void emit(ofd_event_type type, const char* message = nullptr) noexcept;
 
+  // Registers the host's callback, or removes it when `callback` is null. It stays registered
+  // across documents until it is replaced.
+  void set_event_callback(ofd_event_cb callback, void* user) noexcept;
+
   // Repaints the client area into the swap chain. A lost device is rebuilt and the frame
   // painted again once; any other failure is recorded in last_error rather than thrown, because
   // this runs inside WM_PAINT, and asks for one more frame -- the client of a failed frame is

@@ -194,6 +194,12 @@ bool ViewCore::notify(ofd_event_type type, const char* message) noexcept {
   }
 }
 
+void ViewCore::set_event_callback(ofd_event_cb callback, void* user) noexcept {
+  debug_assert_ui_thread(hwnd);
+  event_callback = callback;
+  event_user = callback != nullptr ? user : nullptr;
+}
+
 void ViewCore::emit(ofd_event_type type, const char* message) noexcept {
   if (notify(type, message)) {
     return;

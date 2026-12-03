@@ -662,3 +662,23 @@ TEST(view_close_returns_to_fit_width) {
   const float expected = 400.0f / view.core()->page_list(0).width_dip;
   CHECK(std::abs(ofd_view_zoom(view.get()) - expected) < 0.001f);
 }
+
+TEST(view_click_takes_the_focus) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+
+  // A plain child window gets the focus from nothing but a click, and the page keys are only sent
+  // to the window that has it.
+  ::SendMessage(view.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+  CHECK_EQ(::GetFocus(), view.hwnd());
+
+  // With the focus there, the keys the control answers arrive and do their work.
+  ::SendMessage(view.hwnd(), WM_KEYDOWN, VK_NEXT, 0);
+  CHECK_EQ(ofd_view_current_page(view.get()), 1);
+}

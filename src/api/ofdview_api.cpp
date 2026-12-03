@@ -223,8 +223,7 @@ void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* us
   if (core == nullptr) {
     return;
   }
-  core->event_callback = callback;
-  core->event_user = callback != nullptr ? user : nullptr;
+  core->set_event_callback(callback, user);
 }
 
 }  // extern "C"
