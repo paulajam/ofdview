@@ -104,6 +104,9 @@ struct ViewCore {
   int buffer_height{0};
 
   std::string last_error;
+  // The host's callback, and the pointer it asked to be given back with every event.
+  ofd_event_cb event_callback{nullptr};
+  void* event_user{nullptr};
   // The three most recently laid-out pages, newest last.
   std::vector<CachedPage> page_cache;
 
@@ -141,6 +144,12 @@ struct ViewCore {
   void set_zoom(float value);
   void fit(ofd_fit_mode mode);
 
+  // Hands `type` to the registered callback, with the state the change has already left behind.
+  // `message` is the UTF-8 reason an OFD_EVENT_ERROR carries, which is where a failure with no
+  // status to return it from is reported; it has to outlive the call. Never throws: a C++
+  // callback that does must not reach the C boundary.
+  void emit(ofd_event_type type, const char* message = nullptr) noexcept;
+
   // Repaints the client area into the swap chain. A lost device is rebuilt and the frame
   // painted again once; any other failure is recorded in last_error rather than thrown, because
   // this runs inside WM_PAINT, and asks for one more frame -- the client of a failed frame is
@@ -168,6 +177,10 @@ struct ViewCore {
   void on_window_destroyed() noexcept;
 
  private:
+  // One call through the callback, as the event `type` carrying `message`. Returns false when the
+  // callback threw; the exception is the caller's to turn into a report.
+  bool notify(ofd_event_type type, const char* message) noexcept;
+
   void apply_client_size(int width, int height);
   void apply_fit();
   float page_width_dip(int index) const;

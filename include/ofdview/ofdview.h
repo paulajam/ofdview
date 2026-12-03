@@ -21,6 +21,12 @@
 // behaviour; the mutating functions assert it in debug builds. ofd_view_destroy needs that
 // thread too, because DestroyWindow refuses to destroy another thread's window.
 //
+// Input: the control scrolls on WM_MOUSEWHEEL, zooms about the pointer while Ctrl is held,
+// and answers VK_NEXT, VK_PRIOR, VK_HOME, VK_END and the up and down arrows on WM_KEYDOWN. A
+// click gives it the focus, which is what makes those keys reach it; a wheel message arrives
+// at whatever window is under the pointer, so a host that wants the wheel to scroll the pages
+// forwards WM_MOUSEWHEEL to the control.
+//
 // No function here throws: a failure comes back as an ofd_status, and the readable text of
 // the most recent one is ofd_view_last_error. Paths are UTF-16.
 
@@ -67,6 +73,28 @@ typedef struct ofd_view_options {
   uint32_t page_gap_dip;
 } ofd_view_options;
 
+// What a control tells its host about, through the callback of ofd_view_set_event_callback().
+typedef enum ofd_event_type {
+  OFD_EVENT_DOC_OPENED,    // a document was opened
+  OFD_EVENT_PAGE_CHANGED,  // the page on show changed
+  OFD_EVENT_ZOOM_CHANGED,  // the zoom changed
+  OFD_EVENT_ERROR          // a frame failed, or a page is not shown as the document wrote it
+} ofd_event_type;
+
+// One event. It describes the state the change has already left behind: `page_index` and `zoom`
+// are the control's values at the moment of the call. `message` is the UTF-8 reason behind an
+// OFD_EVENT_ERROR and null for every other type; like the rest of the event it is valid only
+// until the callback returns.
+typedef struct ofd_event {
+  ofd_event_type type;
+  int page_index;
+  float zoom;
+  const char* message;
+} ofd_event;
+
+// Receives the control's events. `user` is the pointer handed to ofd_view_set_event_callback().
+typedef void (*ofd_event_cb)(void* user, const ofd_event* event);
+
 // Creates the control as a child of `parent`, at 0 by 0 in its client area: the host sizes and
 // places it like any other child. `options` may be null, which means the defaults. On success
 // *out is the new view; on failure it is null.
@@ -98,8 +126,10 @@ HWND ofd_view_hwnd(ofd_view* view);
 // later is reported through ofd_view_last_error() alone -- painting carries no status.
 ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path);
 
-// Closes the open document, freeing its pages, fonts and images, and returns the zoom to 1.0.
-// The control stays usable and reports no pages until another document is opened.
+// Closes the open document, freeing its pages, fonts and images, and returns the zoom to 1.0
+// and the fit mode to OFD_FIT_WIDTH: a control with no document has no page size to fit, so it
+// starts over and the next document is fitted the way the first one was. The control stays
+// usable and reports no pages until another document is opened.
 void ofd_view_close(ofd_view* view);
 
 // How many pages the open document has; 0 when none is open.
@@ -126,6 +156,25 @@ ofd_status ofd_view_fit(ofd_view* view, ofd_fit_mode mode);
 // The readable text of the most recent failure, in UTF-8, or "" when nothing has failed. It
 // stays valid until the next call that fails on this view.
 const char* ofd_view_last_error(ofd_view* view);
+
+// Registers `callback` -- or removes it, when it is null -- to be called for every event the
+// control raises: on the thread that raised it, inside the call that changed the state, and
+// with the change already in effect, so a callback that calls back into the control reads the
+// new values.
+//
+//   * OFD_EVENT_DOC_OPENED, then an OFD_EVENT_PAGE_CHANGED for the first page, from
+//     ofd_view_open();
+//   * OFD_EVENT_PAGE_CHANGED when another page starts being shown: ofd_view_go_to_page(), the
+//     page keys. Going to the page already shown changes nothing and raises nothing;
+//   * OFD_EVENT_ZOOM_CHANGED when the zoom changes: ofd_view_set_zoom(), ofd_view_fit(), the
+//     ctrl+wheel zoom;
+//   * OFD_EVENT_ERROR when a frame could not be painted, when a page could not be laid out or
+//     its text had to fall back to a system font, and when the callback itself threw.
+//
+// A callback must not destroy the view. It may call back into the API, and an exception thrown
+// by a C++ callback never reaches the caller of the API: the view is left consistent and the
+// failure is reported by ofd_view_last_error().
+void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user);
 
 #ifdef __cplusplus
 }  // extern "C"

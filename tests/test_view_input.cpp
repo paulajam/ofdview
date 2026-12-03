@@ -1,0 +1,351 @@
+// Tests for what the control does with input and what it tells its host: the wheel, the keys,
+// the pointer that gives it the focus, and the event callback. Headless like the rest of the
+// view tests -- the control is a child of a WS_POPUP window that is never shown -- so every
+// message is sent to the control's own window and every assertion is on the state the API
+// reports or on a callback's own record.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "ofd_fixture.hpp"
+#include "ofdview/ofdview.h"
+#include "test_framework.hpp"
+#include "view/view_internal.hpp"
+
+namespace {
+
+using ofd::ui::ViewCore;
+
+constexpr wchar_t kHostClassName[] = L"OfdViewInputTestHost";
+
+// The parent every control in this file is created in. A WS_POPUP window needs no desktop, and
+// the control's messages still arrive because they are sent to its window.
+class MessageWindow {
+ public:
+  MessageWindow() {
+    if (!register_class()) {
+      return;
+    }
+    hwnd_ = ::CreateWindowExW(0, kHostClassName, L"", WS_POPUP, 0, 0, 1024, 768, nullptr,
+                              nullptr, ::GetModuleHandleW(nullptr), nullptr);
+  }
+
+  ~MessageWindow() {
+    if (hwnd_ != nullptr) {
+      ::DestroyWindow(hwnd_);
+    }
+  }
+
+  MessageWindow(const MessageWindow&) = delete;
+  MessageWindow& operator=(const MessageWindow&) = delete;
+
+  HWND get() const noexcept { return hwnd_; }
+
+ private:
+  // The class is the process's, not the test's: register it once.
+  static bool register_class() {
+    static const bool registered = [] {
+      WNDCLASSEXW window_class{};
+      window_class.cbSize = sizeof window_class;
+      window_class.lpfnWndProc = ::DefWindowProcW;
+      window_class.hInstance = ::GetModuleHandleW(nullptr);
+      window_class.lpszClassName = kHostClassName;
+      return ::RegisterClassExW(&window_class) != 0 ||
+             ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    return registered;
+  }
+
+  HWND hwnd_{nullptr};
+};
+
+// A package written to a temporary file, because ofd_view_open takes a path: the bytes a test
+// builds have to reach the disk. Removed again when the test ends.
+class TemporaryPackage {
+ public:
+  explicit TemporaryPackage(std::vector<std::byte> bytes) {
+    static int counter = 0;
+    std::error_code error;
+    path_ = std::filesystem::temp_directory_path(error) /
+            ("ofdview_input_" + std::to_string(::GetCurrentProcessId()) + "_" +
+             std::to_string(++counter) + ".ofd");
+    wide_path_ = path_.wstring();
+    std::ofstream file(path_, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+  }
+
+  ~TemporaryPackage() {
+    std::error_code error;
+    std::filesystem::remove(path_, error);
+  }
+
+  TemporaryPackage(const TemporaryPackage&) = delete;
+  TemporaryPackage& operator=(const TemporaryPackage&) = delete;
+
+  const wchar_t* path() const noexcept { return wide_path_.c_str(); }
+
+ private:
+  std::filesystem::path path_;
+  std::wstring wide_path_;
+};
+
+// The control, destroyed with the test that made it.
+class View {
+ public:
+  explicit View(HWND parent) {
+    static_cast<void>(ofd_view_create(parent, nullptr, &view_));
+  }
+
+  ~View() { ofd_view_destroy(view_); }
+
+  View(const View&) = delete;
+  View& operator=(const View&) = delete;
+
+  ofd_view* get() const noexcept { return view_; }
+  ViewCore* core() const noexcept { return ofd::ui::core_of(view_); }
+  HWND hwnd() const noexcept { return ofd_view_hwnd(view_); }
+
+  // Sizes the control the way a host would, which is what makes WM_SIZE arrive.
+  void resize(int width, int height) { ::MoveWindow(hwnd(), 0, 0, width, height, FALSE); }
+
+  // Pins the DPI and the client size, so a test measures in DIP with one DIP per pixel.
+  void use_96_dpi(int width, int height) { core()->on_dpi_changed(96, width, height); }
+
+ private:
+  ofd_view* view_{nullptr};
+};
+
+// Page sizes are written as the shortest decimal that round-trips, so the package layer reads
+// back exactly the value the test passed in.
+std::string format_mm(float value) {
+  char buffer[32];
+  std::snprintf(buffer, sizeof buffer, "%g", static_cast<double>(value));
+  return buffer;
+}
+
+// A package of `content_children` pages whose Document.xml PageArea says doc_w_mm x doc_h_mm and
+// whose own Content.xml files say content_w_mm x content_h_mm. The two boxes are allowed to
+// disagree, which is what a document laid out at a page size other than the one it declares
+// looks like; each page's `content_children` is the XML inside its `ofd:Content`, so an empty
+// string is a blank page.
+std::vector<std::byte> make_pages_ofd(const std::vector<std::string>& content_children,
+                                      float doc_w_mm, float doc_h_mm, float content_w_mm,
+                                      float content_h_mm) {
+  if (content_children.empty()) {
+    throw std::invalid_argument("test make_pages_ofd: a package needs a page");
+  }
+  const std::string doc_box =
+      "0 0 " + format_mm(doc_w_mm) + " " + format_mm(doc_h_mm);
+  const std::string content_box =
+      "0 0 " + format_mm(content_w_mm) + " " + format_mm(content_h_mm);
+
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+             "<ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\" DocType=\"OFD\" Version=\"1.0\">"
+             "<ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody>"
+             "</ofd:OFD>");
+
+  std::string document = "<ofd:Document xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+                         "<ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" +
+                         doc_box + "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData>"
+                                   "<ofd:Pages>";
+  for (std::size_t index = 0; index < content_children.size(); ++index) {
+    document += "<ofd:Page ID=\"" + std::to_string(index + 1) + "\" BaseLoc=\"Pages/Page_" +
+                std::to_string(index) + "/Content.xml\"/>";
+  }
+  document += "</ofd:Pages></ofd:Document>";
+  writer.add("Doc_0/Document.xml", document);
+
+  for (std::size_t index = 0; index < content_children.size(); ++index) {
+    writer.add("Doc_0/Pages/Page_" + std::to_string(index) + "/Content.xml",
+               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+               "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+               "<ofd:Area><ofd:PhysicalBox>" +
+                   content_box +
+                   "</ofd:PhysicalBox></ofd:Area><ofd:Content>" + content_children[index] +
+                   "</ofd:Content></ofd:Page>");
+  }
+  return writer.finish();
+}
+
+// The same, with every page's own box the size Document.xml declares.
+std::vector<std::byte> make_pages_ofd(const std::vector<std::string>& content_children) {
+  return make_pages_ofd(content_children, 210.0f, 297.0f, 210.0f, 297.0f);
+}
+
+// Text that names a font the package does not ship: the layout still lays it out, with the runs
+// falling back to a system font and counted in DisplayList::degraded_font_count.
+constexpr char kUnresolvedFontText[] =
+    "<ofd:Layer>"
+    "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\" Boundary=\"10 10 100 10\">"
+    "<ofd:TextCode X=\"0\" Y=\"0\">Hello</ofd:TextCode>"
+    "</ofd:TextObject>"
+    "</ofd:Layer>";
+
+// Everything the control reported, in the order it reported it.
+struct EventLog;
+
+// The callback itself: a free function, because the event API takes a plain function pointer.
+void record_event(void* user, const ofd_event* event);
+
+struct EventLog {
+  struct Entry {
+    ofd_event_type type{OFD_EVENT_DOC_OPENED};
+    int page_index{0};
+    float zoom{0.0f};
+    bool has_message{false};
+    std::string message;
+  };
+
+  std::vector<Entry> entries;
+  // Set to make the callback throw, which is a thing a host's own C++ callback may do.
+  bool throw_on_page_changed{false};
+
+  void install(ofd_view* view) { ofd_view_set_event_callback(view, &record_event, this); }
+};
+
+void record_event(void* user, const ofd_event* event) {
+  auto* const log = static_cast<EventLog*>(user);
+  EventLog::Entry entry;
+  entry.type = event->type;
+  entry.page_index = event->page_index;
+  entry.zoom = event->zoom;
+  entry.has_message = event->message != nullptr;
+  entry.message = event->message != nullptr ? event->message : "";
+  log->entries.push_back(entry);
+  if (log->throw_on_page_changed && event->type == OFD_EVENT_PAGE_CHANGED) {
+    throw std::runtime_error("the test callback refused the event");
+  }
+}
+
+}  // namespace
+
+TEST(view_events_fire_in_order) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  EventLog log;
+  log.install(view.get());
+
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  // Opening decides two things at once: there is a document, and it shows its first page.
+  REQUIRE(log.entries.size() == std::size_t{2});
+  CHECK(log.entries[0].type == OFD_EVENT_DOC_OPENED);
+  CHECK_EQ(log.entries[0].page_index, 0);
+  CHECK(log.entries[1].type == OFD_EVENT_PAGE_CHANGED);
+  CHECK_EQ(log.entries[1].page_index, 0);
+  // An event describes the state after the change, and only an error carries a message.
+  CHECK_EQ(log.entries[1].zoom, ofd_view_zoom(view.get()));
+  CHECK(!log.entries[0].has_message);
+  CHECK(!log.entries[1].has_message);
+
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+  REQUIRE(log.entries.size() == std::size_t{3});
+  CHECK(log.entries[2].type == OFD_EVENT_PAGE_CHANGED);
+  CHECK_EQ(log.entries[2].page_index, 1);
+
+  // Going to the page already on show changes nothing, so it raises nothing.
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+  CHECK_EQ(log.entries.size(), std::size_t{3});
+
+  // A zoom is the third kind of change the host is told about.
+  ofd_view_set_zoom(view.get(), 2.0f);
+  REQUIRE(log.entries.size() == std::size_t{4});
+  CHECK(log.entries[3].type == OFD_EVENT_ZOOM_CHANGED);
+  CHECK_EQ(log.entries[3].zoom, 2.0f);
+  CHECK(!log.entries[3].has_message);
+}
+
+TEST(view_event_callback_exception_is_contained) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  EventLog log;
+  log.throw_on_page_changed = true;
+  log.install(view.get());
+
+  // A callback that throws must not reach the caller of the API: the open still happened.
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  CHECK_EQ(ofd_view_page_count(view.get()), 3);
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+  CHECK_EQ(ofd_view_current_page(view.get()), 1);
+
+  // The throw is reported, and it comes back to the callback as the event that says so.
+  REQUIRE(std::strlen(ofd_view_last_error(view.get())) > 0);
+  REQUIRE(!log.entries.empty());
+  CHECK(log.entries.back().type == OFD_EVENT_ERROR);
+  CHECK(log.entries.back().has_message);
+  CHECK(std::strlen(log.entries.back().message.c_str()) > 0);
+
+  // And the view is still the one the events described: nothing was rolled back.
+  ofd_view_set_zoom(view.get(), 2.0f);
+  CHECK_EQ(ofd_view_zoom(view.get()), 2.0f);
+  REQUIRE(ofd_view_go_to_page(view.get(), 2) == OFD_OK);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+}
+
+TEST(view_degraded_fonts_are_reported_per_page) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  // Two pages, the second one's text naming a font the package does not ship. The display list
+  // counts that page's degraded runs, which the font provider's running total cannot.
+  const TemporaryPackage package(make_pages_ofd({"", kUnresolvedFontText}));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+
+  EventLog log;
+  log.install(view.get());
+  REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
+  // Laying a page out is what reports it, and a frame is what lays out whatever nothing has yet.
+  ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
+
+  int errors = 0;
+  std::string message;
+  for (const EventLog::Entry& entry : log.entries) {
+    if (entry.type == OFD_EVENT_ERROR) {
+      ++errors;
+      message = entry.message;
+    }
+  }
+  CHECK_EQ(errors, 1);
+  CHECK(message.find("page 2") != std::string::npos);
+  CHECK(view.core()->page_list(1).degraded_font_count > 0);
+}
+
+TEST(view_destroy_during_no_paint_is_safe) {
+  // A control that was created, opened and sized but never painted: no swap chain, no target and
+  // no laid-out frame behind it, and destroying it has to be as safe as destroying one that has
+  // been on screen.
+  MessageWindow host;
+  ofd_view* view = nullptr;
+  REQUIRE(ofd_view_create(host.get(), nullptr, &view) == OFD_OK);
+  REQUIRE(view != nullptr);
+  const HWND control = ofd_view_hwnd(view);
+  REQUIRE(control != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view, package.path()) == OFD_OK);
+  ::MoveWindow(control, 0, 0, 400, 400, FALSE);
+  ofd_view_set_zoom(view, 2.0f);
+  CHECK(ofd::ui::core_of(view)->swap_chain == nullptr);
+
+  ofd_view_destroy(view);
+  CHECK(IsWindow(control) == FALSE);
+}

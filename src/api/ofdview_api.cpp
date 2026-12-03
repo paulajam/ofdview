@@ -218,4 +218,13 @@ const char* ofd_view_last_error(ofd_view* view) {
   return core != nullptr ? core->last_error.c_str() : "";
 }
 
+void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return;
+  }
+  core->event_callback = callback;
+  core->event_user = callback != nullptr ? user : nullptr;
+}
+
 }  // extern "C"

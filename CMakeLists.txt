@@ -48,7 +48,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_layout_geometry.cpp tests/pixel.cpp
                            tests/test_render_path.cpp tests/test_font_provider.cpp
                            tests/test_render_text.cpp tests/test_image_cache.cpp
-                           tests/test_render_image.cpp tests/test_view.cpp)
+                           tests/test_render_image.cpp tests/test_view.cpp
+                           tests/test_view_input.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
 if(MSVC)

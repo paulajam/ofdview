@@ -153,6 +153,38 @@ int ViewCore::page_count() const noexcept {
   return package ? static_cast<int>(package->pages().size()) : 0;
 }
 
+bool ViewCore::notify(ofd_event_type type, const char* message) noexcept {
+  if (event_callback == nullptr) {
+    return true;
+  }
+  ofd_event event{};
+  event.type = type;
+  event.page_index = current_page;
+  event.zoom = zoom;
+  event.message = type == OFD_EVENT_ERROR ? message : nullptr;
+  try {
+    event_callback(event_user, &event);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+void ViewCore::emit(ofd_event_type type, const char* message) noexcept {
+  if (notify(type, message)) {
+    return;
+  }
+  // A C++ callback that throws must not reach the C boundary, and the change it was shown is
+  // already in effect, so there is nothing to roll back. The throw itself is what the callback
+  // hears about next; a throw from that one is dropped, because by then there is nowhere left to
+  // report it and the alternative would be to report it forever.
+  try {
+    last_error = "the event callback threw an exception";
+  } catch (...) {
+  }
+  static_cast<void>(notify(OFD_EVENT_ERROR, last_error.c_str()));
+}
+
 float ViewCore::page_width_dip(int index) const {
   return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].width_mm);
 }
@@ -204,6 +236,10 @@ void ViewCore::open(const std::wstring& path) {
   page_cache.clear();
   relayout();
   invalidate();
+  // The state is the new document's now, which is what the two events describe: there is a
+  // document, and it shows its first page.
+  emit(OFD_EVENT_DOC_OPENED);
+  emit(OFD_EVENT_PAGE_CHANGED);
 }
 
 void ViewCore::close() {
@@ -227,6 +263,7 @@ void ViewCore::go_to_page(int index) {
   if (index < 0 || index >= page_count()) {
     throw std::out_of_range("page index out of range");
   }
+  const bool changed = current_page != index;
   current_page = index;
   scroll_y_dip = index < static_cast<int>(page_tops_dip.size())
                      ? page_tops_dip[static_cast<std::size_t>(index)]
@@ -234,18 +271,28 @@ void ViewCore::go_to_page(int index) {
   // Furthest change first: another page is another width, and a fit mode has to follow it.
   relayout();
   invalidate();
+  // Only another page is a change; showing the one already on show leaves the host's picture of
+  // the view right, and a page key held down at an end must not flood the callback.
+  if (changed) {
+    emit(OFD_EVENT_PAGE_CHANGED);
+  }
 }
 
 void ViewCore::set_zoom(float value) {
   debug_assert_ui_thread(hwnd);
+  const float previous = zoom;
   zoom = clamp_zoom(value);
   // A host that sets the zoom has said what it wants the page to be; a resize must not undo it.
   fit_mode = FitMode::Manual;
   invalidate();
+  if (zoom != previous) {
+    emit(OFD_EVENT_ZOOM_CHANGED);
+  }
 }
 
 void ViewCore::fit(ofd_fit_mode mode) {
   debug_assert_ui_thread(hwnd);
+  const float previous = zoom;
   switch (mode) {
     case OFD_FIT_WIDTH:
       fit_mode = FitMode::Width;
@@ -263,6 +310,10 @@ void ViewCore::fit(ofd_fit_mode mode) {
       throw std::invalid_argument("unknown fit mode");
   }
   invalidate();
+  // A fit is the host asking for another zoom, so it is one change whichever way it arrived.
+  if (zoom != previous) {
+    emit(OFD_EVENT_ZOOM_CHANGED);
+  }
 }
 
 void ViewCore::relayout() {
@@ -336,6 +387,16 @@ const ofd::DisplayList& ViewCore::page_list(int index) {
     page_cache.erase(page_cache.begin());
   }
   page_cache.push_back(CachedPage{index, ofd::layout_page(input)});
+  // Text that fell back to another font is not the document as written, and the count the display
+  // list carries is the one for this page: the font provider only keeps a running total for the
+  // whole document, which says nothing about where the fallback is.
+  const int degraded = page_cache.back().list.degraded_font_count;
+  if (degraded > 0) {
+    const std::string reason = "page " + std::to_string(index + 1) + ": " +
+                               std::to_string(degraded) +
+                               " text run(s) fell back to a system font";
+    emit(OFD_EVENT_ERROR, reason.c_str());
+  }
   return page_cache.back().list;
 }
 
@@ -485,6 +546,9 @@ void ViewCore::on_paint() {
   if (last_error.empty()) {
     last_error = hresult_text("painting the control", hr);
   }
+  // A frame that failed is a failure the host has no status to see: nothing was called that could
+  // return one.
+  emit(OFD_EVENT_ERROR, last_error.c_str());
   // The region this frame was for is already validated -- BeginPaint did that before the
   // pointer ever reached here -- so a failed frame would show as a blank client until
   // something else invalidated it. Anything but device loss (which just repainted above) asks
@@ -579,6 +643,7 @@ HRESULT ViewCore::paint_pages() {
   context->Clear(color_from_argb(options.background_argb));
 
   HRESULT result = S_OK;
+  bool page_failed = false;
   try {
     const float scale = zoom * dpi_scale();
     // Only the pages the client area shows are laid out: a document with a thousand pages must
@@ -600,6 +665,7 @@ HRESULT ViewCore::paint_pages() {
         } catch (const std::exception& error) {
           // One page the package cannot read must not cost the pages around it.
           last_error = "page " + std::to_string(index + 1) + ": " + error.what();
+          page_failed = true;
           continue;
         }
         // The page's place in the document travels as the target's transform; the renderer
@@ -618,6 +684,11 @@ HRESULT ViewCore::paint_pages() {
   }
 
   const HRESULT ended = context->EndDraw();
+  if (page_failed) {
+    // Reported once the draw session is closed, so the callback cannot be handed a frame that is
+    // half drawn.
+    emit(OFD_EVENT_ERROR, last_error.c_str());
+  }
   return FAILED(ended) ? ended : result;
 }
 
