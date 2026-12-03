@@ -1,11 +1,10 @@
 # ofdview
 
 An embeddable OFD document viewer control for Windows (C++20): a platform-independent
-parsing/layout static library, a Direct2D/DirectWrite renderer and a Win32 child-window
-control, plus a plain C API and a demo host.
-
-This repository currently contains the build skeleton and test harness only; the
-document pipeline is added task by task.
+parsing/layout static library, a Direct2D/DirectWrite renderer, a Win32 child-window
+control, and a small C API with a header-only C++ wrapper on top. A host creates the
+control as a child of its own window, hands it an OFD package and gets a scrolling,
+zoomable, DPI-aware page view; printing or saving a page is one more call.
 
 ## Requirements
 
@@ -39,25 +38,125 @@ ctest --test-dir build -C Debug --output-on-failure
 ```
 
 The preset configures a multi-config Visual Studio build in `./build`; artifacts land in
-`build/Debug` (or `build/Release`).
+`build/Debug` (or `build/Release`) as `ofdview.lib`, `ofdview_tests.exe` and
+`ofdview_demo.exe`. Nothing is installed and no DLL is produced: the static library, the
+two vendored libraries and the headers are the whole deliverable.
 
 Run the test executable directly to see individual cases, and use `--filter <substring>`
 to run only the cases whose name contains the substring:
 
 ```bash
 ./build/Debug/ofdview_tests.exe
-./build/Debug/ofdview_tests.exe --filter deps_
+./build/Debug/ofdview_tests.exe --filter export_
 ```
 
 The last line of the output is always `N tests, M failures`; the process exit code is
 non-zero if any check failed (2 if the command line itself was invalid).
 
+## Integrating the control
+
+Link the `ofdview` target in CMake and include `ofdview/ofdview.h`:
+
+```cmake
+add_subdirectory(ofdview)                       # or point at the built ofdview.lib
+target_link_libraries(my_app PRIVATE ofdview)
+```
+
+Then the whole integration is three calls: create, open, destroy.
+
+```cpp
+ofd_view* view = nullptr;
+ofd_view_create(hwnd, nullptr, &view);          // a child of your window, at 0 by 0
+ofd_view_open(view, L"C:\\docs\\sample.ofd");   // a UTF-16 path; the status says what failed
+MoveWindow(ofd_view_hwnd(view), 0, 0, width, height, TRUE);
+...
+ofd_view_destroy(view);                         // before your frame window is destroyed
+```
+
+The control paints itself and reads only its own messages (`WM_PAINT`, `WM_SIZE`,
+`WM_MOUSEWHEEL`, `WM_KEYDOWN`, and `WM_DPICHANGED`, which Windows sends to the top-level
+window only): the host sizes and places it like any other child, and forwards the wheel
+and the DPI change if it wants those to reach the pages. It never pumps messages, never
+creates a thread and never destroys itself.
+
+Every call belongs to the thread that owns the control's window. Nothing throws: a failure
+comes back as an `ofd_status` (`OFD_OK` is 0, every failure is positive) and the readable
+text of the most recent one is `ofd_view_last_error()`, in UTF-8.
+
+`include/ofdview/ofdview.hpp` is the same control as a C++ value: `ofd::View` is
+move-only, destroys the window with its lifetime, throws `ofd::Error` (a
+`std::runtime_error` carrying the `ofd_status`) and writes a page to a PNG file:
+
+```cpp
+ofd::View view(hwnd);                           // creates the control
+view.open(L"C:\\docs\\sample.ofd");
+view.fit(OFD_FIT_WIDTH);
+view.render_to_png(L"C:\\docs\\page-1.png");    // the page on show, as WIC encodes it
+```
+
+### The API at a glance
+
+| Function | What it does |
+| --- | --- |
+| `ofd_view_create` | creates the control as a child of the caller's window; the options struct is optional and versioned by its `struct_size` |
+| `ofd_view_destroy` | destroys the control and its window; the handle survives a window the host destroyed first, and must still be freed here |
+| `ofd_view_hwnd` | the control's window, for sizing, placing and showing |
+| `ofd_view_open` / `ofd_view_close` | opens an OFD package from a UTF-16 path, or closes the open one |
+| `ofd_view_page_count` / `ofd_view_current_page` / `ofd_view_go_to_page` | the pages, counted from 0 |
+| `ofd_view_set_zoom` / `ofd_view_zoom` | the zoom, 1.0 meaning 100%, clamped to 0.1 through 8.0 |
+| `ofd_view_fit` | fits the width, fits the page, or returns to actual size |
+| `ofd_view_last_error` | the text of the most recent failure, in UTF-8 |
+| `ofd_view_set_event_callback` | document opened, page changed, zoom changed, error - synchronous, on the thread that raised it |
+| `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | renders one page offscreen into a premultiplied 32bpp BGRA buffer over white; the buffer is freed with `CoTaskMemFree` underneath |
+| `ofd::View` / `ofd::Error` | the RAII wrapper and its exception, in `ofdview.hpp`; `render_to_png` is the WIC PNG encoder over the export |
+
+The header documents each call's contract in full, including which failure classes each
+`ofd_status` covers and what the exported pixels are.
+
+## The demo
+
+`build/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
+zoom combo (50/75/100/150/200%, fit width, fit page) and a page indicator, with the
+control filling the rest of the window. It opens a package from the file dialog, from a
+path on its command line, or from a file dropped on the window, and it is per-monitor DPI
+aware.
+
+It also runs headless, which is what the smoke test drives:
+
+```bash
+./build/Debug/ofdview_demo.exe --export-png sample.ofd page-1.png
+```
+
+That opens the package, renders its first page to a PNG and exits with 0 (1 when the page
+cannot be opened or written), without showing a window or a message box.
+
+## Known limitations
+
+These are deliberate for this version, not gaps to be discovered later:
+
+- No text selection, copy, search, annotations, form fields, signature verification,
+  multimedia or 3D.
+- No editing and no saving of documents, and no print dialog: printing is the host's, from
+  the bitmap `ofd_view_render_to_bitmap` exports.
+- No vertical text layout, no complex OpenType features (ligatures, kerning) and no colour
+  fonts; an embedded font subset that cannot be used falls back to a system font and is
+  reported as an `OFD_EVENT_ERROR`.
+- Windows only, x64, and the control is single-threaded: every call belongs to the thread
+  that owns its window.
+- The control has no UI of its own beyond the pages: no toolbar, menu or scrollbars; the
+  wheel, the page keys and the host's own controls are the navigation.
+
 ## Layout
 
 ```
-src/ofd/        platform-independent OFD model, ZIP/DEFLATE, XML, layout
-tests/          test harness and test cases
-third_party/    vendored dependencies (submodules)
+include/ofdview/    the public C API (ofdview.h) and the C++ wrapper (ofdview.hpp)
+src/ofd/            platform-independent OFD model, ZIP/DEFLATE, XML, layout
+src/render/         Direct2D device, renderer, font provider, image cache
+src/view/           the control: window, input, scrolling, painting
+src/api/            the C API implementation: the exception-free boundary
+demo/               the Win32 demo host
+tests/              test harness, test cases and the synthetic OFD fixtures
+third_party/        vendored dependencies (submodules)
 ```
 
 Test cases are plain functions registered by name:
@@ -77,3 +176,4 @@ TEST(my_case) {
 - C++20, MSVC `/std:c++20 /permissive- /W4 /WX`.
 - Internal text encoding is UTF-8; Win32 boundaries are UTF-16.
 - Nothing under `src/ofd` may include Windows headers.
+- Sources are ASCII.
