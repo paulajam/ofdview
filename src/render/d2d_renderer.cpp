@@ -57,6 +57,17 @@ bool all_finite(const std::vector<PathSeg>& segs) {
   return true;
 }
 
+// The CTM is part of the same guard: a non-finite matrix turns every point it touches into
+// a NaN, and the stroke width and dash lengths are derived from its determinant.
+bool all_finite(const float (&transform)[6]) {
+  for (const float value : transform) {
+    if (!std::isfinite(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 D2D1_POINT_2F point_at(const PathSeg& seg, int index, const D2D1::Matrix3x2F& transform) {
   return transform.TransformPoint(D2D1::Point2F(seg.x[index], seg.x[index + 1]));
 }
@@ -138,10 +149,13 @@ bool dash_is_usable(const std::vector<float>& dash) {
   return true;
 }
 
-// Direct2D's custom dash lengths are multiples of the stroke width, not DIP, so the
-// pattern arrives already scaled to the width the geometry is stroked with.
+// Direct2D's custom dash lengths are multiples of the width the geometry is stroked with,
+// not DIP. The display list's `dash` is in object DIP, so the CTM scales each entry into
+// `length * ctm_scale` page DIP, and dividing that by the DIP width itself
+// (`stroke_width_dip * ctm_scale`) leaves the multiple Direct2D wants. Dividing by the
+// unscaled width instead would leave the dashes unscaled while the width grows.
 ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathItem& item,
-                                            float width_dip) {
+                                            float width_dip, float ctm_scale) {
   D2D1_STROKE_STYLE_PROPERTIES properties = D2D1::StrokeStyleProperties();
   properties.startCap = item.round_cap ? D2D1_CAP_STYLE_ROUND : D2D1_CAP_STYLE_FLAT;
   properties.endCap = properties.startCap;
@@ -152,9 +166,17 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
 
   std::vector<float> dashes;
   if (!item.dash.empty() && dash_is_usable(item.dash)) {
-    dashes.reserve(item.dash.size());
+    dashes.reserve(item.dash.size() + 1);
     for (const float length : item.dash) {
-      dashes.push_back(length / width_dip);
+      dashes.push_back(length * ctm_scale / width_dip);
+    }
+    // A custom dash array is a list of on/off pairs, so an odd count -- which the layout
+    // pass emits for `DashPattern="4 2 1"` -- leaves one length with no gap to pair with.
+    // This Direct2D tolerates that by repeating the array its own way; a stricter one would
+    // fail the whole draw with E_INVALIDARG. Pairing the dangling length with a copy of
+    // itself makes the period predictable either way.
+    if (dashes.size() % 2 != 0) {
+      dashes.push_back(dashes.back());
     }
   }
   properties.dashStyle = dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM;
@@ -167,7 +189,8 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
 }
 
 void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem& item) {
-  if (item.segs.empty() || !all_finite(item.segs) || (!item.fill && !item.stroke)) {
+  if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform) ||
+      (!item.fill && !item.stroke)) {
     return;
   }
 
@@ -187,7 +210,8 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem&
   const float width_dip = item.stroke_width_dip * stroke_scale;
   if (item.stroke && width_dip > 0.0f) {
     const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, *item.stroke);
-    const ComPtr<ID2D1StrokeStyle> style = build_stroke_style(factory, item, width_dip);
+    const ComPtr<ID2D1StrokeStyle> style =
+        build_stroke_style(factory, item, width_dip, stroke_scale);
     target->DrawGeometry(geometry.Get(), brush.Get(), width_dip, style.Get());
   }
 }
@@ -200,12 +224,15 @@ void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem&
   ComPtr<ID2D1Layer> layer;
   check(target->CreateLayer(layer.GetAddressOf()), "ID2D1RenderTarget::CreateLayer");
 
-  // A clip whose geometry is empty or beyond repair masks everything out: an empty geometry
-  // is a legal, empty mask.
-  ComPtr<ID2D1PathGeometry> mask;
-  if (!item.segs.empty() && all_finite(item.segs)) {
-    mask = build_geometry(factory, item.segs, D2D1::Matrix3x2F::Identity(), item.even_odd);
-  }
+  // A clip is the boundary its content must stay inside, so a clip whose geometry cannot
+  // be built -- empty, or carrying a coordinate no rasteriser should see -- becomes an
+  // empty mask that paints nothing. A null geometricMask would do the opposite: the layer
+  // would show the content unclipped, which is the one answer a clip must never give.
+  const bool usable = !item.segs.empty() && all_finite(item.segs);
+  const std::vector<PathSeg> no_segs;
+  const ComPtr<ID2D1PathGeometry> mask =
+      build_geometry(factory, usable ? item.segs : no_segs, D2D1::Matrix3x2F::Identity(),
+                     item.even_odd);
 
   D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters();
   parameters.geometricMask = mask.Get();

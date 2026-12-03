@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #include "ofd/display_list.hpp"
@@ -238,6 +239,128 @@ TEST(render_dash_pattern_produces_gaps) {
   CHECK(is_white(bitmap, 14, 50));
   CHECK(is_red(bitmap, 18, 50));
   CHECK(is_white(bitmap, 86, 50));
+}
+
+TEST(render_path_ctm_scales_dash_lengths) {
+  // The CTM scales the dash lengths with the geometry: the same one-DIP 4-on/4-off line
+  // under a 2x CTM has to show eight painted and eight bare DIP per period, not four.
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(5, 25.5f, 45);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  line.dash = {4.0f, 4.0f};
+  line.transform[0] = 2.0f;
+  line.transform[3] = 2.0f;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  // The CTM puts the line at x=10..89 on rows 50 and 51; eight DIP of dash from x=10 to
+  // x=17, eight DIP of gap from x=18 to x=25.
+  CHECK(is_red(bitmap, 14, 51));
+  CHECK(is_white(bitmap, 22, 51));
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 80);
+
+  // Five 16-DIP periods over the eighty-pixel line flip nine times; the unscaled pattern
+  // would flip nineteen.
+  bool previous = is_red(bitmap, 10, 51);
+  CHECK(previous);
+  int flips = 0;
+  for (int x = 11; x < 90; ++x) {
+    const bool painted = is_red(bitmap, x, 51);
+    if (painted != previous) {
+      ++flips;
+      previous = painted;
+    }
+  }
+  CHECK_EQ(flips, 9);
+}
+
+TEST(render_odd_dash_array_still_dashes) {
+  // Three lengths are an on/off pair plus a dangling one. This Direct2D happens to accept
+  // the odd array and repeats it its own way; the renderer pairs the dangling length with a
+  // copy of itself, which makes the pattern on 4, off 2, on 1, off 1 -- eight DIP per
+  // period -- and keeps a stricter target from failing the whole page.
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(10, 50.5f, 90);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  line.dash = {4.0f, 2.0f, 1.0f};
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_red(bitmap, 12, 50));
+  CHECK(is_white(bitmap, 14, 50));
+  CHECK(is_red(bitmap, 16, 50));
+  CHECK(is_white(bitmap, 17, 50));
+  CHECK(is_red(bitmap, 18, 50));
+
+  bool previous = is_red(bitmap, 10, 50);
+  CHECK(previous);
+  int flips = 0;
+  for (int x = 11; x < 90; ++x) {
+    const bool painted = is_red(bitmap, x, 50);
+    if (painted != previous) {
+      ++flips;
+      previous = painted;
+    }
+  }
+  CHECK_EQ(flips, 39);
+}
+
+TEST(render_non_finite_ctm_paints_nothing) {
+  // A CTM that is not finite cannot place the path anywhere, so the item is dropped just
+  // like one with a non-finite coordinate -- no NaN reaches the rasteriser. Every slot of
+  // the SVG matrix, with both ways a value stops being finite.
+  for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
+                          std::numeric_limits<float>::infinity(),
+                          -std::numeric_limits<float>::infinity()}) {
+    for (int slot = 0; slot < 6; ++slot) {
+      DisplayList list = canvas();
+      PathItem path = filled_rect(5, 5, 25, 25, kRed);
+      path.transform[slot] = bad;
+      list.items.push_back(path);
+
+      const Bitmap bitmap = render_display_list(list, 1.0f);
+
+      CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 0);
+      CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
+    }
+  }
+}
+
+TEST(render_empty_clip_masks_everything) {
+  // A clip with no geometry is a boundary nothing can be inside: it masks the whole page
+  // out instead of turning into an unmasked layer that shows everything.
+  DisplayList list = canvas();
+  list.items.push_back(ClipItem{});
+  list.items.push_back(filled_rect(0, 0, 100, 100, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 0);
+  CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
+}
+
+TEST(render_non_finite_clip_masks_everything) {
+  // A clip no rasteriser can trust must never reveal content outside it, so an unrepairable
+  // one masks everything out as well.
+  DisplayList list = canvas();
+  ClipItem clip;
+  clip.segs = rect_segs(20, 20, 60, 60);
+  clip.segs[1].x[0] = std::numeric_limits<float>::quiet_NaN();
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 100, 100, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 0);
+  CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
 }
 
 TEST(render_scale_2x_doubles_geometry) {
