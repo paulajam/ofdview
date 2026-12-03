@@ -1,0 +1,92 @@
+#pragma once
+
+// The OFD resource tables: the fonts, colour spaces, draw parameters and multimedia
+// objects that a document references by ID from its content.
+//
+// A package declares them in two places: PublicRes, shared by the whole document, and
+// DocumentRes, whose entries override the public ones with the same ID. Both are plain
+// `ofd:Res` documents that this layer reads once into flat lookup tables; the content
+// layer then resolves its Font/ColorSpace/DrawParam references against them.
+//
+// Missing resources are not fatal: a declared Res document that is absent, corrupt or
+// not well formed contributes no entries, and a single value that cannot be read falls
+// back to its default. A document that references an entry the tables do not hold is the
+// content layer's problem to report, not an error of opening the package.
+
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+#include "pugixml.hpp"
+
+namespace ofd {
+
+class Package;
+
+// Colour model of an `ofd:ColorSpace`. An unrecognised `Type` reads as Gray, so a
+// colour space the viewer does not know degrades to grayscale instead of failing.
+enum class ColorSpaceType { Gray, Rgb, Cmyk };
+
+// One `ofd:Font` entry. `base_loc` is the package-relative entry name of the embedded
+// font file, resolved against the directory of the Res document that declares it; empty
+// when the font is not embedded and `font_name`/`family_name` must be resolved through
+// the system instead.
+struct FontRes {
+  std::string id;
+  std::string font_name;
+  std::string family_name;
+  std::string base_loc;
+};
+
+// One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel.
+struct ColorSpaceRes {
+  std::string id;
+  ColorSpaceType type{ColorSpaceType::Gray};
+  int bits{8};
+};
+
+// One `ofd:DrawParam` entry. OFD states LineWidth in millimetres; its default of 1 pt
+// is 0.353 mm, which stays in place when the attribute is absent or unreadable.
+struct DrawParamRes {
+  std::string id;
+  float line_width_mm{0.353f};
+  std::string dash_pattern;
+};
+
+// One `ofd:MultiMedia` entry. `media_file` is the MediaFile attribute exactly as the
+// document writes it, which OFD defines relative to the directory of the Res document
+// that declares it; unlike an embedded font it is not resolved here.
+struct MultimediaRes {
+  std::string id;
+  std::string media_file;
+};
+
+// The resource tables of one document, keyed by ID. Lookups never insert and never
+// throw: an unknown ID reads as nullptr.
+struct ResourceSet {
+  std::unordered_map<std::string, FontRes> fonts;
+  std::unordered_map<std::string, ColorSpaceRes> color_spaces;
+  std::unordered_map<std::string, DrawParamRes> draw_params;
+  std::unordered_map<std::string, MultimediaRes> multimedias;
+
+  const FontRes* font(std::string_view id) const noexcept;
+  const ColorSpaceRes* color_space(std::string_view id) const noexcept;
+  const MultimediaRes* multimedia(std::string_view id) const noexcept;
+};
+
+// Reads one `ofd:Res` root. An entry without an ID cannot be referenced and is skipped;
+// unknown children and attributes are ignored, so a document that carries more than this
+// layer models still yields the entries it does understand. An empty node yields an
+// empty set.
+//
+// A Res document's BaseLoc is relative to the file that declares it, which a node alone
+// cannot know: parse_resources() therefore treats it as relative to the package root.
+// Use load_resources() to read a package, where both directories are known.
+ResourceSet parse_resources(pugi::xml_node res_root);
+
+// The merged tables of `pkg`: PublicRes first, then DocumentRes, whose entries replace
+// the public ones with the same ID. A resource pkg declares but does not ship, or ships
+// malformed, is skipped.
+ResourceSet load_resources(const Package& pkg);
+
+}  // namespace ofd

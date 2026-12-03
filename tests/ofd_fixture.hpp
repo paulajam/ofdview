@@ -5,10 +5,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include "ofd/xml.hpp"
 
 namespace ofd::test {
 
@@ -76,5 +80,30 @@ class ZipWriter {
 // Doc_0/Pages/Page_<n>/Content.xml per page. Each page content carries the same
 // PhysicalBox and an empty Content, which is all a package level test needs.
 std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm);
+
+// Wraps `children` in an `ofd:Res` root, the shape of both a PublicRes and a
+// DocumentRes document.
+std::string ofd_res_xml(std::string_view children);
+
+// Wraps `children` in an `ofd:Res` root, parses it into `doc` and returns the root
+// node; an empty node when the text is not well formed, so a REQUIRE at the call site
+// reports it.
+pugi::xml_node parse_res_root(pugi::xml_document& doc, std::string_view children);
+
+// Builds a one-page 210 x 297 mm package whose Document.xml CommonData declares
+// PublicRes and/or DocumentRes, and whose archive also holds `files` (entry name ->
+// contents) verbatim. Each reference is an entry name relative to the document
+// directory ("Res/PublicRes.xml"); an empty one leaves that resource undeclared.
+std::vector<std::byte> make_resource_ofd(
+    std::string_view public_res, std::string_view document_res,
+    std::initializer_list<std::pair<std::string, std::string>> files);
+
+// Same package, with its document at `document_entry` instead of Doc_0/Document.xml, so
+// a test can nest the DocRoot as deeply as it likes and watch BaseLoc resolution follow
+// the document directory. The resource references stay relative to that directory.
+std::vector<std::byte> make_resource_ofd_at(
+    std::string_view document_entry, std::string_view public_res,
+    std::string_view document_res,
+    std::initializer_list<std::pair<std::string, std::string>> files);
 
 }  // namespace ofd::test

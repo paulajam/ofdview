@@ -62,6 +62,23 @@ std::string parent_dir(std::string_view entry_name) {
   return slash == std::string_view::npos ? std::string() : std::string(entry_name.substr(0, slash));
 }
 
+// Entry name of one CommonData resource reference (`ofd:PublicRes` or `ofd:DocumentRes`):
+// its entry name is relative to its BaseLoc, which is itself relative to the document
+// directory. Empty when the document declares no such resource or names it with an
+// empty entry name, either of which merely leaves the resource absent.
+std::string res_entry(pugi::xml_node common_data, std::string_view element,
+                      std::string_view doc_dir) {
+  const pugi::xml_node res = xml::child(common_data, xml::kOfdNs, element);
+  if (!res) {
+    return {};
+  }
+  const std::string name = xml::text(res);
+  if (name.empty()) {
+    return {};
+  }
+  return package_path(package_path(doc_dir, xml::attr(res, "BaseLoc").value_or("")), name);
+}
+
 // The `ofd:Page` root of a page content document, which is the only shape the later
 // layers accept.
 pugi::xml_node page_root(pugi::xml_document& doc, std::string_view entry_name) {
@@ -234,17 +251,11 @@ void Package::load() {
     pages_.push_back(std::move(info));
   }
 
-  // PublicRes is reachable from the document alone. Only its entry name is resolved
-  // here: parsing resources is the resource layer's job, and doing it now would make a
-  // broken resource fatal to opening the package.
-  const pugi::xml_node public_res = xml::child(common_data, xml::kOfdNs, "PublicRes");
-  if (public_res) {
-    const std::string name = xml::text(public_res);
-    if (!name.empty()) {
-      public_res_entry_ = package_path(
-          package_path(doc_dir, xml::attr(public_res, "BaseLoc").value_or("")), name);
-    }
-  }
+  // PublicRes and DocumentRes are reachable from the document alone. Only their entry
+  // names are resolved here: parsing resources is the resource layer's job, and doing it
+  // now would make a broken resource fatal to opening the package.
+  public_res_entry_ = res_entry(common_data, "PublicRes", doc_dir);
+  document_res_entry_ = res_entry(common_data, "DocumentRes", doc_dir);
 }
 
 void Package::load_xml(pugi::xml_document& out, std::string_view entry_name) const {

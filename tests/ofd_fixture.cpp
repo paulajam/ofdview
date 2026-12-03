@@ -163,4 +163,83 @@ std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm) 
   return writer.finish();
 }
 
+std::string ofd_res_xml(std::string_view children) {
+  return std::string(kXmlDeclaration) + "<ofd:Res " + std::string(kOfdNsDeclaration) + ">" +
+         std::string(children) + "</ofd:Res>";
+}
+
+pugi::xml_node parse_res_root(pugi::xml_document& doc, std::string_view children) {
+  const std::string text = ofd_res_xml(children);
+  if (!ofd::xml::load(doc, as_bytes(text), nullptr)) {
+    return pugi::xml_node();
+  }
+  return ofd::xml::child(doc, ofd::xml::kOfdNs, "Res");
+}
+
+namespace {
+
+// One CommonData resource reference: "Res/PublicRes.xml" becomes
+// `<ofd:PublicRes BaseLoc="Res">PublicRes.xml</ofd:PublicRes>`, and an entry sitting
+// directly in the document directory gets no BaseLoc.
+std::string res_reference(std::string_view element, std::string_view entry) {
+  if (entry.empty()) {
+    return std::string();
+  }
+  const std::size_t slash = entry.rfind('/');
+  std::string reference = "<ofd:" + std::string(element);
+  if (slash != std::string_view::npos) {
+    reference += " BaseLoc=\"" + std::string(entry.substr(0, slash)) + "\"";
+  }
+  const std::size_t name_offset = slash == std::string_view::npos ? 0 : slash + 1;
+  reference += ">" + std::string(entry.substr(name_offset)) + "</ofd:" + std::string(element) +
+               ">";
+  return reference;
+}
+
+}  // namespace
+
+std::vector<std::byte> make_resource_ofd(
+    std::string_view public_res, std::string_view document_res,
+    std::initializer_list<std::pair<std::string, std::string>> files) {
+  return make_resource_ofd_at("Doc_0/Document.xml", public_res, document_res, files);
+}
+
+std::vector<std::byte> make_resource_ofd_at(
+    std::string_view document_entry, std::string_view public_res,
+    std::string_view document_res,
+    std::initializer_list<std::pair<std::string, std::string>> files) {
+  ZipWriter writer;
+  writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " +
+                             std::string(kOfdNsDeclaration) +
+                             " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody>"
+                             "<ofd:DocRoot>" +
+                             std::string(document_entry) +
+                             "</ofd:DocRoot></ofd:DocBody></ofd:OFD>");
+
+  writer.add(std::string(document_entry),
+             std::string(kXmlDeclaration) + "<ofd:Document " +
+                 std::string(kOfdNsDeclaration) +
+                 "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297"
+                 "</ofd:PhysicalBox></ofd:PageArea>" +
+                 res_reference("PublicRes", public_res) +
+                 res_reference("DocumentRes", document_res) +
+                 "</ofd:CommonData><ofd:Pages>"
+                 "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+                 "</ofd:Pages></ofd:Document>");
+
+  // The page content sits under the document's own directory, exactly like a resource.
+  const std::size_t slash = document_entry.rfind('/');
+  const std::string doc_dir = slash == std::string_view::npos
+                                  ? std::string()
+                                  : std::string(document_entry.substr(0, slash + 1));
+  writer.add(doc_dir + "Pages/Page_0/Content.xml", std::string(kXmlDeclaration) +
+                                                       "<ofd:Page " +
+                                                       std::string(kOfdNsDeclaration) + "/>");
+
+  for (const std::pair<std::string, std::string>& file : files) {
+    writer.add(file.first, file.second);
+  }
+  return writer.finish();
+}
+
 }  // namespace ofd::test

@@ -4,8 +4,8 @@
 //
 // open() reads OFD.xml, follows the first DocBody to its Document.xml and exposes the
 // pages with the size declared in the document's PageArea. Nothing deeper is read up
-// front: a declared PublicRes is only resolved to its entry name, and both the
-// resource document and the page contents are parsed on first use.
+// front: the declared PublicRes and DocumentRes are only resolved to their entry names,
+// and both resource documents and the page contents are parsed on first use.
 //
 // Every parsed pugi::xml_document is owned by the Package, so a returned
 // pugi::xml_node stays valid for as long as the Package lives and is not moved.
@@ -64,6 +64,17 @@ class Package {
   // -- reporting it is the resource layer's job.
   pugi::xml_node public_res_xml() const noexcept;
 
+  // Entry name of the document's PublicRes relative to the package root
+  // ("Doc_0/Res/PublicRes.xml"), empty when Document.xml declares none. Present whether
+  // or not that entry could be read: the resource layer resolves Font@BaseLoc against
+  // this name's directory, as both live under the Res file.
+  std::string_view public_res_entry() const noexcept { return public_res_entry_; }
+
+  // Entry name of the document's DocumentRes relative to the package root, empty when
+  // Document.xml declares none. Only the name is resolved here; the XML document is
+  // read and parsed by the resource layer.
+  std::string_view document_res_entry() const noexcept { return document_res_entry_; }
+
   // The `ofd:Page` root of one page's Content.xml, parsed on first use and cached.
   // Throws PackageError for an out-of-range index or an unreadable page.
   pugi::xml_node page_content_xml(std::size_t page0) const;
@@ -86,9 +97,10 @@ class Package {
   ZipArchive archive_;
   std::vector<PageInfo> pages_;
   pugi::xml_document document_;
-  // The PublicRes entry named by Document.xml, already resolved against the document
-  // directory; empty when the document declares none.
+  // The PublicRes and DocumentRes entries named by Document.xml, already resolved
+  // against the document directory; empty when the document declares none.
   std::string public_res_entry_;
+  std::string document_res_entry_;
   mutable std::optional<pugi::xml_document> public_res_;
   mutable bool public_res_tried_{false};
   mutable std::map<std::string, pugi::xml_document> page_docs_;
