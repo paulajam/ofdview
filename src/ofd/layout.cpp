@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <map>
 #include <string>
 #include <string_view>
@@ -23,7 +22,9 @@ namespace {
 
 // Counts UTF-8 characters: every byte that is not a continuation byte (10xxxxxx) starts
 // one. The byte count would be wrong by the width of the script -- three for a CJK page,
-// two for Latin-1 accents -- and would space those runs that much too wide.
+// two for Latin-1 accents -- and would space those runs that much too wide. The count is
+// exact only for well-formed UTF-8, which upstream XML parsing guarantees: a stray
+// continuation byte would be merged with the character before it.
 std::size_t utf8_length(std::string_view text) {
   std::size_t characters = 0;
   for (const char byte : text) {
@@ -55,15 +56,17 @@ std::uint32_t text_color(const TextObject& text) {
 // empty and the renderer measures every character -- or short, in which case the missing
 // characters are padded with 0 for the same reason; a list longer than the text is cut
 // to the characters it can apply to. Either way the length is the character count, never
-// the byte count.
-std::vector<float> advances(const TextCode& code) {
+// the byte count. DeltaX is measured in the text object's own millimetre space, so the
+// same `scale` that sizes the em scales the advances; leaving it out would draw a scaled
+// run at its original spacing.
+std::vector<float> advances(const TextCode& code, float scale) {
   if (code.delta_x_mm.empty()) {
     return {};
   }
   std::vector<float> result(utf8_length(code.text), 0.0f);
   const std::size_t given = std::min(result.size(), code.delta_x_mm.size());
   for (std::size_t i = 0; i < given; ++i) {
-    result[i] = mm_to_dip(code.delta_x_mm[i]);
+    result[i] = mm_to_dip(code.delta_x_mm[i] * scale);
   }
   return result;
 }
@@ -114,9 +117,10 @@ class FontStore {
       std::vector<std::byte> bytes;
       try {
         bytes = in_.fetch_entry(entry);
-      } catch (const std::exception&) {
+      } catch (...) {
         // A font the package names but does not ship is a degraded page, not a failed
-        // one: the run falls back to the system font of the same family.
+        // one: the run falls back to the system font of the same family. Everything is
+        // caught, not just std::exception, so layout_page() can promise never to throw.
       }
       if (!bytes.empty()) {
         index = static_cast<int>(list_.embedded_fonts.size());
@@ -141,7 +145,10 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   if (text.ctm) {
     ctm = *text.ctm;
   }
-  const float size_dip = mm_to_dip(text.size_mm * ctm_scale(ctm));
+  // The CTM's uniform scale applies to the run's own millimetre space: to the em size and
+  // to every DeltaX advance alike.
+  const float scale = ctm_scale(ctm);
+  const float size_dip = mm_to_dip(text.size_mm * scale);
 
   for (const TextCode& code : text.codes) {
     GlyphRunItem run;
@@ -149,7 +156,7 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.embedded_font = font.embedded_font;
     run.size_dip = size_dip;
     run.utf8 = code.text;
-    run.advances_dip = advances(code);
+    run.advances_dip = advances(code, scale);
     run.origin_x = mm_to_dip(transform_x(ctm, code.x, code.y));
     run.origin_y = mm_to_dip(transform_y(ctm, code.x, code.y));
     run.color_bgra = color;

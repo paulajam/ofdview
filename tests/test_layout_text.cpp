@@ -117,6 +117,27 @@ TEST(layout_text_deltax_produces_advances) {
   CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(3.0f));
 }
 
+TEST(layout_text_ctm_scales_advances) {
+  // DeltaX is in the text object's own millimetre space, so the CTM factor that halves
+  // the em has to halve the advance too: otherwise the run draws at half size with
+  // full-size spacing.
+  TextCode text_code = code("Hi", 0.0f, 0.0f);
+  text_code.delta_x_mm = {2.0f, 3.0f};
+  TextObject text = text_object({text_code});
+  ofd::Matrix ctm;
+  ctm.a = 0.5f;
+  ctm.d = 0.5f;
+  text.ctm = ctm;
+
+  const DisplayList list = layout_text(text);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->size_dip, ofd::mm_to_dip(2.0f));
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(1.5f));
+}
+
 TEST(layout_text_missing_deltax_yields_empty_advances) {
   const DisplayList list = layout_text(text_object({code("Hi", 0.0f, 0.0f)}));
 
