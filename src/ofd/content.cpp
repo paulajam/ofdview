@@ -1,6 +1,7 @@
 #include "ofd/content.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -33,7 +34,9 @@ bool is_space(char c) {
 }
 
 // Reads the whole of `text` as a number; false when it is empty or carries trailing
-// characters, which is how "0.5mm" is rejected instead of read as 0.5.
+// characters, which is how "0.5mm" is rejected instead of read as 0.5. std::from_chars also
+// accepts the "inf" and "nan" spellings, which are not numbers this layer can use: a NaN
+// coordinate would survive any later clamp, so non-finite values are rejected here.
 bool parse_real(std::string_view text, float& out) {
   const char* const first = text.data();
   const char* const last = first + text.size();
@@ -41,7 +44,7 @@ bool parse_real(std::string_view text, float& out) {
     return false;
   }
   const std::from_chars_result result = std::from_chars(first, last, out);
-  return result.ec == std::errc{} && result.ptr == last;
+  return result.ec == std::errc{} && result.ptr == last && std::isfinite(out);
 }
 
 bool parse_int(std::string_view text, int& out) {
@@ -301,6 +304,12 @@ bool is_content_object(std::string_view local) {
          local == "CompositeObject";
 }
 
+// How many nested containers the layer walk descends through. The bound exists because
+// pugixml's parser has no depth limit (see xml.cpp), so a document of ~8k nested wrappers
+// would otherwise recurse once per wrapper; 64 is far beyond any real page, where a page
+// block rarely sits more than two levels below `ofd:Content`.
+constexpr int kMaxContainerDepth = 64;
+
 // Collects one `ofd:Layer` and its objects. Only direct children count, so an object type
 // this viewer does not implement is skipped without disturbing its siblings.
 void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
@@ -326,9 +335,11 @@ void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
 // Collects layers in document order, descending through OFD containers (`ofd:Content`, a
 // `ofd:PageBlock`, an element from a later revision of the format) and never into a content
 // object. A page block hands its Boundary down as the clip of every layer it holds; a block
-// whose boundary cannot be read keeps the clip that already applies.
+// whose boundary cannot be read keeps the clip that already applies. `depth` counts the
+// containers already descended, so a hostile document cannot make this walk recurse without
+// bound (see kMaxContainerDepth).
 void collect_layers(pugi::xml_node parent, std::optional<BBox> clip, const ResourceSet& resources,
-                    PageContent& content) {
+                    PageContent& content, int depth) {
   for (pugi::xml_node child = parent.first_child(); child; child = child.next_sibling()) {
     if (child.type() != pugi::node_element || xml::ns_uri(child) != xml::kOfdNs) {
       continue;
@@ -336,12 +347,20 @@ void collect_layers(pugi::xml_node parent, std::optional<BBox> clip, const Resou
     const std::string_view local = xml::local_name(child);
     if (local == "Layer") {
       collect_objects(child, clip, resources, content);
-    } else if (local == "PageBlock") {
-      const std::optional<BBox> block_clip = boundary_of(child);
-      collect_layers(child, block_clip ? block_clip : clip, resources, content);
-    } else if (!is_content_object(local)) {
-      collect_layers(child, clip, resources, content);
+      continue;
     }
+    if (is_content_object(local)) {
+      continue;
+    }
+    // Any other OFD element is a container to walk through, up to the depth bound. A layer
+    // nested deeper than that is dropped, which costs a hostile document its objects and
+    // costs a real one nothing: no page nests containers more than a few levels.
+    if (depth >= kMaxContainerDepth) {
+      continue;
+    }
+    const std::optional<BBox> block_clip =
+        local == "PageBlock" ? boundary_of(child) : std::nullopt;
+    collect_layers(child, block_clip ? block_clip : clip, resources, content, depth + 1);
   }
 }
 
@@ -366,7 +385,7 @@ PageContent parse_page(pugi::xml_node page_node, const ResourceSet& resources) {
   }
   PageContent content;
   read_page_area(page_node, content);
-  collect_layers(page_node, std::nullopt, resources, content);
+  collect_layers(page_node, std::nullopt, resources, content, 0);
   return content;
 }
 

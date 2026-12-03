@@ -34,6 +34,22 @@ const T* object_at(const ofd::PageContent& page, std::size_t layer, std::size_t 
   return std::get_if<T>(&objects[index]);
 }
 
+// `inner` wrapped in `levels` nested OFD containers, the shape a hostile document takes
+// when it tries to make a parser recurse once per wrapper. Each wrapper declares the OFD
+// namespace itself, so the walk has to bound the descent rather than let `xml`'s
+// 256-ancestor namespace lookup stop it.
+std::string wrapped_in_containers(int levels, std::string_view inner) {
+  std::string xml;
+  for (int level = 0; level < levels; ++level) {
+    xml += "<ofd:Container xmlns:ofd=\"http://www.ofdspec.org/2016\">";
+  }
+  xml += inner;
+  for (int level = 0; level < levels; ++level) {
+    xml += "</ofd:Container>";
+  }
+  return xml;
+}
+
 }  // namespace
 
 TEST(content_parses_text_object) {
@@ -175,6 +191,12 @@ TEST(content_parses_path_object_data) {
       // components.
       "<ofd:PathObject ID=\"8\" Data=\"M 0 0 L 1 1\" LineWidth=\"wide\" Fill=\"false\" "
       "FillColor=\"#FFFFFF\" StrokeColor=\"0 0 0 0\"/>"
+      // The `#RGB` shorthand repeats each digit, so #0F0 is full green.
+      "<ofd:PathObject ID=\"9\" Data=\"M 0 0 L 1 1\" FillColor=\"#0F0\"/>"
+      // A non-finite component is not a colour this layer can use. std::from_chars reads
+      // "nan" happily and a NaN component would survive any clamp, so the value as a whole
+      // falls back to opaque black.
+      "<ofd:PathObject ID=\"10\" Data=\"M 0 0 L 1 1\" FillColor=\"nan 0 0\"/>"
       "</ofd:Layer>");
   REQUIRE(root);
 
@@ -213,6 +235,23 @@ TEST(content_parses_path_object_data) {
   CHECK(!not_filled->cap_round);
   CHECK(!not_filled->join_round);
   CHECK_EQ(not_filled->dash_pattern, std::string());
+
+  const ofd::PathObject* shorthand = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(shorthand != nullptr);
+  REQUIRE(shorthand->fill.has_value());
+  CHECK(shorthand->fill->kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(shorthand->fill->c[0], 0.0f);
+  CHECK_EQ(shorthand->fill->c[1], 1.0f);
+  CHECK_EQ(shorthand->fill->c[2], 0.0f);
+
+  const ofd::PathObject* not_a_number = object_at<ofd::PathObject>(page, 0, 3);
+  REQUIRE(not_a_number != nullptr);
+  REQUIRE(not_a_number->fill.has_value());
+  CHECK(not_a_number->fill->kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(not_a_number->fill->c[0], 0.0f);
+  CHECK_EQ(not_a_number->fill->c[1], 0.0f);
+  CHECK_EQ(not_a_number->fill->c[2], 0.0f);
+  CHECK_EQ(not_a_number->fill->alpha, 1.0f);
 }
 
 TEST(content_parses_image_object) {
@@ -373,6 +412,28 @@ TEST(content_rejects_wrong_root) {
   const pugi::xml_node foreign = ofd::xml::child(doc, std::string_view(), "Page");
   REQUIRE(foreign);
   CHECK(throws<ofd::ContentError>([&foreign] { (void)ofd::parse_content(foreign); }));
+}
+
+TEST(content_bounds_container_nesting) {
+  // Container elements are walked through, and a hostile document can nest them without
+  // limit (pugixml's parser has none either). The walk bounds how far it descends instead
+  // of recursing once per wrapper and overflowing the stack.
+  const std::string layer = "<ofd:Layer ID=\"1\">"
+                            "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/>"
+                            "</ofd:Layer>";
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(doc, wrapped_in_containers(100, layer));
+  REQUIRE(root);
+  CHECK(ofd::parse_content(root).layers.empty());
+
+  // The bound is far past any real document: eight wrappers still reach their layer.
+  pugi::xml_document shallow_doc;
+  const pugi::xml_node shallow = parse_page_root(shallow_doc, wrapped_in_containers(8, layer));
+  REQUIRE(shallow);
+  const ofd::PageContent page = ofd::parse_content(shallow);
+  REQUIRE(page.layers.size() == std::size_t{1});
+  REQUIRE(page.layers[0].objects.size() == std::size_t{1});
+  CHECK(object_at<ofd::PathObject>(page, 0, 0) != nullptr);
 }
 
 TEST(content_tolerates_unknown_objects) {
