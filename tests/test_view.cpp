@@ -113,6 +113,21 @@ class TemporaryPackage {
   std::wstring wide_path_;
 };
 
+// A ZIP container whose Document.xml is not well formed: the file is readable, and it is not
+// an OFD package. What a truncated or hand-edited package looks like.
+std::vector<std::byte> make_malformed_ofd() {
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ofd:OFD "
+             "xmlns:ofd=\"http://www.ofdspec.org/2016\" DocType=\"OFD\" Version=\"1.0\">"
+             "<ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody>"
+             "</ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ofd:Document "
+             "xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:Pages>");
+  return writer.finish();
+}
+
 // The control, destroyed with the test that made it.
 class View {
  public:
@@ -425,4 +440,30 @@ TEST(view_open_missing_file_sets_last_error) {
   // Nothing was opened, so the control still reports an empty document.
   CHECK_EQ(ofd_view_page_count(view.get()), 0);
   CHECK_EQ(ofd_view_current_page(view.get()), 0);
+}
+
+TEST(view_open_malformed_package_reports_parse_failed) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  // Read, and not an OFD package: no ZIP container at all.
+  const TemporaryPackage garbage(
+      ofd::test::copy_bytes(ofd::test::as_bytes("this file is not an OFD package")));
+  CHECK_EQ(ofd_view_open(view.get(), garbage.path()), OFD_E_PARSE_FAILED);
+  REQUIRE(ofd_view_last_error(view.get()) != nullptr);
+  CHECK(std::strlen(ofd_view_last_error(view.get())) > 0);
+  CHECK_EQ(ofd_view_page_count(view.get()), 0);
+
+  // Read, a ZIP container, and structurally invalid inside: Document.xml is not well formed.
+  const TemporaryPackage malformed(make_malformed_ofd());
+  CHECK_EQ(ofd_view_open(view.get(), malformed.path()), OFD_E_PARSE_FAILED);
+  REQUIRE(ofd_view_last_error(view.get()) != nullptr);
+  CHECK(std::strlen(ofd_view_last_error(view.get())) > 0);
+  CHECK_EQ(ofd_view_page_count(view.get()), 0);
+
+  // The distinction is the point: the same control still opens a package that is one.
+  const TemporaryPackage good(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  CHECK_EQ(ofd_view_open(view.get(), good.path()), OFD_OK);
+  CHECK_EQ(ofd_view_page_count(view.get()), 1);
 }

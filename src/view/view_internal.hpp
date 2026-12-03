@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,13 @@
 #include "render/image_cache.hpp"
 
 namespace ofd::ui {
+
+// The file behind a document could not be read at all -- absent, not a file, unreadable,
+// truncated on the way in. Kept apart from the OFD layer's own errors, which mean the bytes
+// were read and are not a package: the C API reports the two with different statuses.
+struct OpenError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 
 // How the control was configured, without the C API's struct_size compatibility field.
 struct ViewOptions {
@@ -112,7 +120,8 @@ struct ViewCore {
   int page_count() const noexcept;
   float dpi_scale() const noexcept { return static_cast<float>(dpi) / 96.0f; }
 
-  // Opens `path` as the document. Throws PackageError when it cannot be read.
+  // Opens `path` as the document. Throws OpenError when the file cannot be read at all, and
+  // the OFD layer's PackageError or ContentError when it was read and is not a valid package.
   void open(const std::wstring& path);
   void close();
   void go_to_page(int index);

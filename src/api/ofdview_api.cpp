@@ -44,9 +44,14 @@ ofd_status open_view(ViewCore* core, const wchar_t* utf16_path) {
   try {
     core->open(utf16_path);
     return OFD_OK;
-  } catch (const ofd::PackageError& error) {
+  } catch (const ofd::ui::OpenError& error) {
+    // The file could not be read at all.
     core->last_error = error.what();
     return OFD_E_OPEN_FAILED;
+  } catch (const ofd::PackageError& error) {
+    // It was read, and it is not an OFD package.
+    core->last_error = error.what();
+    return OFD_E_PARSE_FAILED;
   } catch (const ofd::ContentError& error) {
     core->last_error = error.what();
     return OFD_E_PARSE_FAILED;

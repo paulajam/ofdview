@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -122,6 +124,33 @@ ViewCore* core_of_window(HWND hwnd) noexcept {
   return reinterpret_cast<ViewCore*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 }
 
+// The document's bytes, because Package::open_file reports "cannot read the file" and "read
+// it, and it is not a package" with the same exception, and the C API reports those two with
+// different statuses. The bytes read here are exactly the bytes parsed.
+std::vector<std::byte> read_document(const std::wstring& path) {
+  const std::filesystem::path file_path(path);
+  std::ifstream file(file_path, std::ios::binary);
+  if (!file) {
+    throw OpenError("the document could not be opened: \"" + file_path.string() + '"');
+  }
+  file.seekg(0, std::ios::end);
+  const std::streamoff size = file.tellg();
+  if (size < 0) {
+    throw OpenError("the size of the document could not be determined: \"" +
+                    file_path.string() + '"');
+  }
+  file.seekg(0, std::ios::beg);
+
+  std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+  if (size > 0) {
+    file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
+    if (!file) {
+      throw OpenError("the document could not be read: \"" + file_path.string() + '"');
+    }
+  }
+  return bytes;
+}
+
 }  // namespace
 
 int ViewCore::page_count() const noexcept {
@@ -165,7 +194,7 @@ ViewCore* ViewCore::create(HWND parent, const ViewOptions& options) {
 
 void ViewCore::open(const std::wstring& path) {
   debug_assert_ui_thread(hwnd);
-  ofd::Package opened = ofd::Package::open_file(std::filesystem::path(path));
+  ofd::Package opened = ofd::Package::open_bytes(read_document(path));
   ofd::ResourceSet opened_resources = ofd::load_resources(opened);
   // Neither table survives a document change (see create_render_objects), and the previous
   // document's laid-out pages are stale the moment the package is replaced. Both are rebuilt

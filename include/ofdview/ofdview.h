@@ -81,9 +81,17 @@ void ofd_view_destroy(ofd_view* view);
 // gone, which is what a host that destroyed its own window sees.
 HWND ofd_view_hwnd(ofd_view* view);
 
-// Opens the OFD package at `utf16_path`, replacing whatever document was open. An unreadable
-// or malformed file leaves the control as it was and returns OFD_E_OPEN_FAILED, with the
-// reason in ofd_view_last_error().
+// Opens the OFD package at `utf16_path`, replacing whatever document was open. The two
+// failure classes have two statuses:
+//
+//   * OFD_E_OPEN_FAILED -- the file could not be read at all: absent, not a file, no access.
+//   * OFD_E_PARSE_FAILED -- the file was read and is not a valid OFD package: not a ZIP
+//     container, a missing, malformed or structurally invalid OFD.xml or Document.xml, a bad
+//     PhysicalBox, a page without a BaseLoc.
+//
+// Either way the control is left as it was and the reason is in ofd_view_last_error(). Pages
+// are laid out when they are first shown, so a page whose content is unreadable or malformed
+// later is reported through ofd_view_last_error() alone -- painting carries no status.
 ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path);
 
 // Closes the open document, freeing its pages, fonts and images, and returns the zoom to 1.0.
