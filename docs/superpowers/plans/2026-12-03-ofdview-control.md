@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - 语言/编译：C++20，`/std:c++20 /permissive- /W4 /WX`，MSVC 工具集 v145（v143 亦可）。
-- 依赖白名单：C++ 标准库 + Windows SDK（Win32、`d2d1_1.h`、`dwrite_3.h`、`wincodec.h`）。**禁止**任何第三方库（含源码 vendor）。
+- 依赖白名单：C++ 标准库 + Windows SDK（Win32、`d2d1_1.h`、`dwrite_3.h`、`wincodec.h`）+ **zlib**（deflate/CRC32）+ **pugixml**（XML）。其他第三方一律禁止，且不 vendor 源码。
+- 依赖获取：vcpkg manifest（`vcpkg.json` + `builtin-baseline` 锁版本）+ 三元组 `x64-windows-static-md`（静态库 + `/MD` 动态 CRT，宿主不必用 `/MT`）；`VCPKG_ROOT` 指向本机 vcpkg（`F:\vcpkg`）。对外交付物仍是单个 `ofdview.lib` + 头文件。
 - 平台：Windows 10 1809+ / Windows 11，x64。`src/ofd` 下任何文件**不得** include Windows 头文件。
 - 单位：解析层用毫米（OFD 规范单位），排版层乘 `96.0f/25.4f` 转 DIP；渲染层只认 DIP。
 - 文本编码：内部 UTF-8（`std::string`），Win32 边界 UTF-16（`std::wstring`/`wchar_t*`）。
@@ -23,10 +24,12 @@
 - 提交粒度：每个 Task 一次提交，信息格式 `feat:` / `test:` / `build:` / `fix:`。
 - 构建命令（全文统一）：
   ```bash
-  cmake -S . -B build -G "Visual Studio 18 2026" -A x64
+  export VCPKG_ROOT=F:/vcpkg
+  cmake --preset vs2026-x64
   cmake --build build --config Debug --parallel
   ctest --test-dir build -C Debug --output-on-failure
   ```
+  首次配置由 vcpkg 构建 zlib + pugixml（仅首次需要网络）。
   单测筛选：`./build/Debug/ofdview_tests.exe --filter <子串>`。
 
 ## Review Focus
@@ -41,34 +44,50 @@
 
 ---
 
-### Task 1: 项目骨架、构建与测试框架
+### Task 1: 项目骨架、依赖接入、构建与测试框架
 
 **Files:**
-- Create: `CMakeLists.txt`, `.gitignore`, `tests/test_framework.hpp`, `tests/main.cpp`, `tests/test_smoke.cpp`, `README.md`
+- Create: `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.gitignore`, `tests/test_framework.hpp`, `tests/main.cpp`, `tests/test_smoke.cpp`, `README.md`
 
 **Interfaces:**
 - Consumes: 无。
-- Produces: `ofd::test::Registry`（`TEST(name)` 宏注册用例，`RUN_ALL(filter)` 执行，`CHECK/REQUIRE` 断言），测试可执行文件 `ofdview_tests` 支持 `--filter`；CMake 目标 `ofdview`（STATIC，`CXX_STANDARD 20`，`/W4 /WX`）与 `ofdview_tests`。
+- Produces: 可用的依赖链（`ZLIB::ZLIB`、`pugixml::pugixml` 已链接进 `ofdview`）；CMake 预设 `vs2026-x64`；`ofd::test::Registry`（`TEST(name)` 宏注册用例，`run_all(filter)` 执行，`CHECK/REQUIRE/CHECK_EQ` 断言），测试可执行文件 `ofdview_tests` 支持 `--filter`；CMake 目标 `ofdview`（STATIC，`CXX_STANDARD 20`，`/W4 /WX`）与 `ofdview_tests`。
 
-- [ ] **Step 1: 写 CMake 骨架与失败测试**
+- [ ] **Step 1: 写依赖清单、预设与 CMake 骨架**
+
+`vcpkg.json`：
+```json
+{ "name": "ofdview", "version-string": "0.1.0",
+  "dependencies": ["zlib", "pugixml"],
+  "builtin-baseline": "ea49500a3353603af1190ca9a786a9015d638ea0" }
+```
+`CMakePresets.json`：单预设 `vs2026-x64`（`generator`=`Visual Studio 18 2026`，`architecture`=`x64`，`binaryDir`=`${sourceDir}/build`，`CMAKE_TOOLCHAIN_FILE`=`$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake`，`VCPKG_TARGET_TRIPLET`=`x64-windows-static-md`）。
+`CMakeLists.txt`：`project(ofdview LANGUAGES CXX)`、`find_package(ZLIB REQUIRED)`、`find_package(pugixml CONFIG REQUIRED)`、`add_library(ofdview STATIC src/ofd/placeholder.cpp)`、`target_link_libraries(ofdview PUBLIC ZLIB::ZLIB pugixml::pugixml)`、`/W4 /WX /permissive-` 只加给自己目标、`enable_testing()` + `add_test(NAME ofdview_tests COMMAND ofdview_tests)`。先建 `src/ofd/placeholder.cpp`（内容 `namespace ofd { const char* version() { return "0.1"; } }`）。`.gitignore` 至少忽略 `build/`、`vcpkg_installed/`。
 
 `tests/test_framework.hpp` 提供 `TEST(case_name)`、`CHECK(expr)`、`REQUIRE(expr)`、`CHECK_EQ(a,b)`；`tests/main.cpp` 解析 `--filter` 并 `return ofd::test::run_all(filter)`；`tests/test_smoke.cpp`：
 
 ```cpp
 TEST(core_smoke_ok) { CHECK_EQ(1 + 1, 2); }
+TEST(deps_zlib_linked) {
+  const char s[] = "123456789";
+  CHECK_EQ((unsigned)::crc32(0L, (const Bytef*)s, 9), 0xCBF43926u);
+}
+TEST(deps_pugixml_linked) {
+  pugi::xml_document doc;
+  REQUIRE(doc.load_string("<a x='1'/>"));
+  CHECK_EQ(doc.child("a").attribute("x").as_int(), 1);
+}
 ```
 
-`CMakeLists.txt`：`project(ofdview LANGUAGES CXX)`，`add_library(ofdview STATIC src/ofd/placeholder.cpp)`，先建 `src/ofd/placeholder.cpp`（内容 `namespace ofd { const char* version() { return "0.1"; } }`），`enable_testing()` + `add_test(NAME ofdview_tests COMMAND ofdview_tests)`，`/W4 /WX /permissive-` 只加给自己目标，SDK 头走系统路径。
+- [ ] **Step 2: 配置（首次会由 vcpkg 构建依赖）**
 
-- [ ] **Step 2: 配置并构建，确认链接成功**
+Run: `export VCPKG_ROOT=F:/vcpkg && cmake --preset vs2026-x64`
+Expected: vcpkg 安装 `zlib`、`pugixml`（`x64-windows-static-md`）后配置成功，生成 `build/ofdview.sln`。
 
-Run: `cmake -S . -B build -G "Visual Studio 18 2026" -A x64 && cmake --build build --config Debug --parallel`
-Expected: 构建成功，产出 `build/Debug/ofdview.lib` 与 `build/Debug/ofdview_tests.exe`。
+- [ ] **Step 3: 构建并跑测试**
 
-- [ ] **Step 3: 跑测试确认通过**
-
-Run: `ctest --test-dir build -C Debug --output-on-failure`
-Expected: `1/1 Test #1: ofdview_tests ... Passed`。
+Run: `cmake --build build --config Debug --parallel && ctest --test-dir build -C Debug --output-on-failure`
+Expected: 产出 `build/Debug/ofdview.lib`、`build/Debug/ofdview_tests.exe`；`1/1 Test #1: ofdview_tests ... Passed`（3 个用例）。
 
 - [ ] **Step 4: 验证筛选参数生效**
 
@@ -78,34 +97,49 @@ Expected: 输出 `0 tests, 0 failures`，退出码 0。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add CMakeLists.txt .gitignore tests src README.md
-git commit -m "build: cmake skeleton with self-contained test harness"
+git add CMakeLists.txt CMakePresets.json vcpkg.json .gitignore tests src README.md
+git commit -m "build: cmake skeleton with vcpkg deps and test harness"
 ```
 
 ---
 
-### Task 2: DEFLATE 解压（stored / 固定霍夫曼 / 动态霍夫曼）
+### Task 2: zlib 封装（解压 + CRC32，带上限保护）
 
 **Files:**
-- Create: `src/ofd/inflate.hpp`, `src/ofd/inflate.cpp`, `tests/test_inflate.cpp`
+- Create: `src/ofd/inflate.hpp`, `src/ofd/inflate.cpp`, `tests/ofd_fixture.hpp`, `tests/test_inflate.cpp`
 - Modify: `CMakeLists.txt:1`（加入新源文件）
 
 **Interfaces:**
-- Consumes: Task 1 的构建与测试框架。
+- Consumes: `ZLIB::ZLIB`（Task 1 已链接）。
 - Produces:
   ```cpp
   namespace ofd {
   struct InflateError : std::runtime_error { using std::runtime_error::runtime_error; };
   inline constexpr std::size_t kInflateMaxOutput = 512ull * 1024 * 1024;
-  std::vector<std::byte> inflate_raw(std::span<const std::byte> in, std::size_t expected_size = 0);
-  std::vector<std::byte> inflate_zlib(std::span<const std::byte> in, std::size_t size_hint = 0);
+  std::vector<std::byte> inflate_raw(std::span<const std::byte> in, std::size_t expected_size = 0,
+                                     std::size_t limit = kInflateMaxOutput);  // 无 zlib 头的裸 deflate
+  std::vector<std::byte> inflate_zlib(std::span<const std::byte> in, std::size_t expected_size = 0,
+                                      std::size_t limit = kInflateMaxOutput); // zlib 头 + Adler-32
+  std::uint32_t crc32(std::span<const std::byte> data);                      // 委托 zlib
   }
   ```
-  `expected_size != 0` 时输出必须恰好等于该长度，否则抛 `InflateError`。
+  `expected_size != 0` 时输出必须恰好等于该长度；输出超过 `limit` 立即失败，且不留存超过 `limit` 的缓冲。
 
 - [ ] **Step 1: 写失败测试**
 
-`tests/test_inflate.cpp`（字节向量为一次性生成的真实 DEFLATE 流）：
+先在 `tests/ofd_fixture.hpp` 建最小的测试辅助（Task 3 会继续扩充此文件）：
+```cpp
+namespace ofd::test {
+inline std::span<const std::byte> as_bytes(std::string_view s) {
+  return { reinterpret_cast<const std::byte*>(s.data()), s.size() };
+}
+template <std::size_t N>
+std::span<const std::byte> as_bytes(const std::uint8_t (&a)[N]) {
+  return { reinterpret_cast<const std::byte*>(a), N };
+}
+}
+```
+然后写 `tests/test_inflate.cpp`（字节向量是真实 zlib 输出，用于验证封装参数正确）：
 
 ```cpp
 TEST(inflate_stored_block) {
@@ -123,10 +157,11 @@ TEST(inflate_dynamic_huffman) {
   CHECK_EQ(std::string((const char*)out.data(), out.size()),
            std::string("<ofd:PageArea><PhysicalBox>0 0 210 297</PhysicalBox></ofd:PageArea>"));
 }
-TEST(inflate_zlib_wrapper_checks_adler) { /* 0x78,0x9c,... "hello" -> 解出 "hello"；改末字节 adler -> REQUIRE_THROWS InflateError */ }
+TEST(inflate_zlib_wrapper_checks_adler) { /* 0x78,0x9c,... -> "hello"；篡改末字节 adler -> REQUIRE_THROWS InflateError */ }
 TEST(inflate_truncated_throws) { /* 去掉最后 3 字节 -> REQUIRE_THROWS InflateError */ }
-TEST(inflate_expected_size_mismatch_throws) { /* expected_size=5 但数据是 4 字节 -> throws */ }
-TEST(inflate_rejects_output_over_limit) { /* kInflateMaxOutput 由参数注入版本测试，见实现签名 */ }
+TEST(inflate_trailing_garbage_throws) { /* 末尾多 1 字节 -> throws */ }
+TEST(inflate_expected_size_mismatch_throws) { /* expected_size=5 但実际 4 字节 -> throws */ }
+TEST(inflate_rejects_output_over_limit) { /* limit=2 解出 4 字节 -> throws，且未分配大缓冲 */ }
 ```
 
 `kDynamicSample` = `{0xb3,0xc9,0x4f,0x4b,0xb1,0x0a,0x48,0x4c,0x4f,0x75,0x2c,0x4a,0x4d,0xb4,0xb3,0x09,0xc8,0xa8,0x2c,0xce,0x4c,0x4e,0xcc,0x71,0xca,0xaf,0xb0,0x33,0x50,0x30,0x50,0x30,0x32,0x04,0x62,0x4b,0x73,0x1b,0x7d,0x64,0x09,0x1b,0x7d,0x14,0x4d,0x00}`。
@@ -137,9 +172,9 @@ zlib 样例 `hello`：`{0x78,0x9c,0xcb,0x48,0xcd,0xc9,0xc9,0x07,0x00,0x06,0x2c,0
 Run: `./build/Debug/ofdview_tests.exe --filter inflate`
 Expected: 编译失败（`inflate_raw` 未声明）。
 
-- [ ] **Step 3: 实现 `inflate_raw` / `inflate_zlib`**
+- [ ] **Step 3: 实现封装**
 
-实现完整 RFC 1951 解码：位读取器（LSB-first）、块类型 0/1/2、固定与动态霍夫曼表（`Canonical Huffman` 用计数+偏移建表，勿用逐位查表）、长度/距离扩展表、窗口回填（32 KiB）。`inflate_zlib` 跳过 2 字节头（校验 `CM==8`、`(CMF<<8|FLG)%31==0`、无预置字典），尾部校验 Adler-32。超限、非法码、距离越界、提前结束一律抛 `InflateError`。附加内部签名 `inflate_raw_limited(std::span<const std::byte>, std::size_t expected_size, std::size_t limit)` 供上限测试使用，`kInflateMaxOutput` 作为默认上限。
+用 zlib 流式 API：裸 deflate 用 `inflateInit2(&zs, -MAX_WBITS)`，zlib 格式用 `inflateInit`；以 64 KiB 块循环 `inflate`，每块前检查 `total_out + 块长 > limit` 则立即 `InflateError`（不先扩容）；`Z_STREAM_END` 后要求 `zs.avail_in == 0`（尾随垃圾 → 错）且 `expected_size == 0 || zs.total_out == expected_size`。`Z_DATA_ERROR`/`Z_BUF_ERROR`/`Z_NEED_DICT`/`Z_MEM_ERROR` 均转 `InflateError`，消息带 `zs.msg`。用局部 RAII 类保证 `inflateEnd` 一定执行。`crc32` 直接委托 `::crc32(0, ...)` 并处理空 span。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -149,8 +184,8 @@ Expected: 全部 `inflate_*` 通过。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add src/ofd/inflate.hpp src/ofd/inflate.cpp tests/test_inflate.cpp CMakeLists.txt
-git commit -m "feat: self-contained DEFLATE/zlib inflate"
+git add src/ofd/inflate.hpp src/ofd/inflate.cpp tests/ofd_fixture.hpp tests/test_inflate.cpp CMakeLists.txt
+git commit -m "feat: zlib inflate wrapper with output limits and crc32"
 ```
 
 ---
@@ -158,28 +193,27 @@ git commit -m "feat: self-contained DEFLATE/zlib inflate"
 ### Task 3: CRC32 与 ZIP 读取（含加固）
 
 **Files:**
-- Create: `src/ofd/zip.hpp`, `src/ofd/zip.cpp`, `tests/ofd_fixture.hpp`, `tests/ofd_fixture.cpp`, `tests/test_zip.cpp`, `tests/test_crc32.cpp`
-- Modify: `CMakeLists.txt:1`
+- Create: `src/ofd/zip.hpp`, `src/ofd/zip.cpp`, `tests/ofd_fixture.cpp`, `tests/test_zip.cpp`
+- Modify: `tests/ofd_fixture.hpp`（Task 2 已建）、`CMakeLists.txt:1`
 
 **Interfaces:**
-- Consumes: `inflate_raw`、`inflate_zlib`。
+- Consumes: `inflate_raw`、`crc32`（Task 2）。
 - Produces:
   ```cpp
   namespace ofd {
   struct ZipError : std::runtime_error { using std::runtime_error::runtime_error; };
   struct ZipEntry { std::string name; std::uint32_t crc32; std::uint64_t compressed_size;
                    std::uint64_t uncompressed_size; std::uint64_t local_offset; std::uint16_t method; };
-  std::uint32_t crc32(std::span<const std::byte> data);
   class ZipArchive {
   public:
     static ZipArchive open(std::span<const std::byte> bytes);
     const std::vector<ZipEntry>& entries() const noexcept;
-    const ZipEntry* find(std::string_view name) const noexcept;
+    const ZipEntry* find(std::string_view name) const noexcept;   // 名字比较大小写不敏感
     std::vector<std::byte> extract(const ZipEntry& e) const;
   };
   }
   ```
-  以及测试期打包器：
+  以及测试期打包器与辅助：
   ```cpp
   namespace ofd::test {
   class ZipWriter {
@@ -187,16 +221,12 @@ git commit -m "feat: self-contained DEFLATE/zlib inflate"
     void add(std::string name, std::string_view data);   // stored
     std::vector<std::byte> finish();
   };
-  }
+  }   // as_bytes 系列已在 Task 2 提供
   ```
-  `ofd::test::as_bytes(std::span<T,N>)` 辅助转换。
 
-- [ ] **Step 1: 写 CRC32 失败测试**
+- [ ] **Step 1: 写失败测试**
 
-`tests/test_crc32.cpp`：`CHECK_EQ(ofd::crc32(as_bytes("123456789")), 0xCBF43926u)`；空输入为 `0`；`static_assert` 表在编译期生成。
-
-- [ ] **Step 2: 写 ZIP 失败测试**
-
+`tests/ofd_fixture.cpp`：实现 `ZipWriter`（本地头 + 数据 + 中央目录 + EOCD，仅 `stored`）。
 `tests/test_zip.cpp`：
 ```cpp
 TEST(zip_roundtrip_two_entries)   // ZipWriter 写两个文件 -> open -> entries().size()==2，extract 内容一致
@@ -208,83 +238,80 @@ TEST(zip_rejects_crc_mismatch)     // 篡改数据字节 -> throws
 TEST(zip_rejects_bomb_over_limit)  // 条目声明 uncompressed 600MB -> throws（不分配）
 TEST(zip_rejects_name_with_parent_dir) // "../x.xml" 名 -> throws
 TEST(zip_rejects_zip64_marker)     // EOCD 计数 0xFFFF -> throws
+TEST(zip_find_is_case_insensitive)  // "DOC_0/Document.xml" 能匹配 "Doc_0/Document.xml"
 ```
-其中 `zip_single_entry_shared_header` 是 Review Focus 4 的一项：**重复名取首个，不重复解压**。
+其中 `zip_single_entry_shared_header` 与 `zip_find_is_case_insensitive` 服务于 Review Focus 4（重复名、大小写不一致）。
 
-- [ ] **Step 3: 跑测试确认失败**
+- [ ] **Step 2: 跑测试确认失败**
 
 Run: `./build/Debug/ofdview_tests.exe --filter zip`
 Expected: 编译失败。
 
-- [ ] **Step 4: 实现 ZipArchive / ZipWriter**
+- [ ] **Step 3: 实现 ZipArchive / ZipWriter**
 
-EOCD 从尾部向前扫（最多 64 KiB），读中央目录数、偏移、大小；逐条目读取中央目录项（签名 `0x02014b50`）。`extract` 按 `local_offset` 读本地头，跳过 `name_len + extra_len`，`method==0` 直接切片，`method==8` 走 `inflate_raw`，校验长度与 CRC32。所有偏移/长度在读取前做边界检查。`uncompressed_size > kInflateMaxOutput` 或 `entries().size() > 65535` 抛错。`ZipWriter` 只需 `stored`（本地头 + 数据 + 中央目录 + EOCD），用于夹具。
+EOCD 从尾部向前扫（最多 64 KiB），读中央目录数、偏移、大小；逐条目读取中央目录项（签名 `0x02014b50`）。`extract` 按 `local_offset` 读本地头，跳过 `name_len + extra_len`，`method==0` 直接切片，`method==8` 走 `inflate_raw`，校验长度与 CRC32。所有偏移/长度在读取前做边界检查。`uncompressed_size > kInflateMaxOutput` 或条目数 > 65535 抛错。`ZipWriter` 只需 `stored`。
 
-- [ ] **Step 5: 跑测试确认通过**
+- [ ] **Step 4: 跑测试确认通过**
 
 Run: `ctest --test-dir build -C Debug --output-on-failure`
-Expected: 全部 `zip_*`、`crc32` 通过。
+Expected: 全部 `zip_*` 通过。
 
-- [ ] **Step 6: 提交**
+- [ ] **Step 5: 提交**
 
 ```bash
-git add src/ofd/zip.* tests/ofd_fixture.* tests/test_zip.cpp tests/test_crc32.cpp CMakeLists.txt
+git add src/ofd/zip.* tests/ofd_fixture.* tests/test_zip.cpp CMakeLists.txt
 git commit -m "feat: zip archive reader with hardening, plus test-time zip writer"
 ```
 
 ---
 
-### Task 4: XML 解析器（DOM-lite，无 DTD）
+### Task 4: pugixml 适配层（命名空间解析 + 查询助手）
 
 **Files:**
 - Create: `src/ofd/xml.hpp`, `src/ofd/xml.cpp`, `tests/test_xml.cpp`
 - Modify: `CMakeLists.txt:1`
 
 **Interfaces:**
-- Consumes: 无。
+- Consumes: `pugixml::pugixml`（Task 1 已链接）。
 - Produces:
   ```cpp
   namespace ofd::xml {
-  struct ParseError : std::runtime_error { using std::runtime_error::runtime_error; };
-  struct Node {
-    std::string name;   // 原文 "ofd:PageArea"
-    std::string local;  // "PageArea"
-    std::string ns;     // 解析后的命名空间 URI（无声明则空）
-    std::vector<std::pair<std::string, std::string>> attrs; // key 为局部名
-    std::string text;   // 直接子文本（已解码实体，UTF-8）
-    std::vector<Node> children;
-  };
   inline constexpr std::string_view kOfdNs = "http://www.ofdspec.org/2016";
-  Node parse(std::string_view utf8);
-  std::optional<std::string_view> attr(const Node& n, std::string_view local) noexcept;
-  const Node* child(const Node& n, std::string_view ns, std::string_view local) noexcept;
-  std::vector<const Node*> children(const Node& n, std::string_view ns, std::string_view local);
+  struct ParseError : std::runtime_error { using std::runtime_error::runtime_error; };
+  bool load(pugi::xml_document& out, std::span<const std::byte> bytes, std::string* err);
+  std::string_view local_name(pugi::xml_node n);   // "ofd:Page" -> "Page"
+  std::string_view ns_uri(pugi::xml_node n);       // 沿祖先 xmlns 声明解析，未声明返回空
+  std::optional<std::string_view> attr(pugi::xml_node n, std::string_view local) noexcept; // 忽略前缀
+  pugi::xml_node child(pugi::xml_node n, std::string_view ns, std::string_view local) noexcept;
+  std::vector<pugi::xml_node> children(pugi::xml_node n, std::string_view ns, std::string_view local);
+  std::string text(pugi::xml_node n);              // 直接子文本，已 trim（xml:space="preserve" 时保留）
   }
   ```
+  pugixml 本身**不做**命名空间解析（前缀只是名字的一部分），这一层把它补上，上层只按 `(URI, 局部名)` 取节点。
 
 - [ ] **Step 1: 写失败测试**
 
 ```cpp
-TEST(xml_parses_nested_with_namespace)
-TEST(xml_any_prefix_matches_ofd_ns)      // <a:Page xmlns:a="http://www.ofdspec.org/2016"/> 的 local=="Page", ns==kOfdNs
-TEST(xml_decodes_entities_and_charref)   // &amp; &lt; &quot; &#x4E2D; -> "&<\"" 与 U+4E2D
-TEST(xml_cdata_and_comments)
-TEST(xml_self_closing_and_attributes)
-TEST(xml_utf8_bom_accepted)
-TEST(xml_rejects_mismatched_close_tag)
-TEST(xml_rejects_dtd_and_external_entity) // <!DOCTYPE ...> -> throws ParseError
-TEST(xml_rejects_unclosed_element)
+TEST(xml_loads_utf8_with_bom)
+TEST(xml_any_prefix_matches_ofd_ns)      // <a:Page xmlns:a="http://www.ofdspec.org/2016"/>
+TEST(xml_default_namespace_resolved)     // <Page xmlns="http://www.ofdspec.org/2016">
+TEST(xml_nested_prefix_shadowing)        // 内层重声明前缀 -> 取最近作用域
+TEST(xml_attr_ignores_prefix)            // ofd:ID 与 ID 都能取到
+TEST(xml_decodes_entities_and_charref)   // &amp; &lt; &#x4E2D; -> "&<中"
+TEST(xml_doctype_ignored_not_expanded)   // <!DOCTYPE ... 外部实体> 不展开、不崩，文本原样保留
+TEST(xml_rejects_malformed)              // 标签不匹配 -> load() false，err 非空
+TEST(xml_children_filters_by_ns)         // 同局部名不同 URI 的子节点不混淆
 ```
-`xml_any_prefix_matches_ofd_ns` 钉住"真实文件前缀不一定是 `ofd:`"这一常见失败点。
+`xml_any_prefix_matches_ofd_ns` 与 `xml_nested_prefix_shadowing` 钉住"真实文件前缀不一定是 `ofd:`"这一常见失败点。
 
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `./build/Debug/ofdview_tests.exe --filter xml`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现解析器**
+- [ ] **Step 3: 实现适配层**
 
-递归下降；维护 `xmlns` 作用域栈；元素名 `prefix:local` 拆解后查 URI；属性值实体解码；文本节点合并并 trim 前后空白（OFD 文本对象不使用 `xml:space="preserve"` 之外语义，`preserve` 时保留）；CDATA 原样拼接。输入非 UTF-8 时的 `<?xml encoding=...?>` 仅接受 `UTF-8`/`utf-8`，其他抛 `ParseError`。深度上限 256，防止恶意嵌套爆栈。
+`load`：`doc.load_buffer(bytes.data(), bytes.size(), pugi::parse_default, pugi::encoding_utf8)`；失败时用 `xml_parse_result.description()` 填 `err`。非 UTF-8 检测：若存在 `node_declaration` 且其 `encoding` 不是 `UTF-8`/`utf-8`（忽略大小写）则返回 false 并给出明确消息。`ns_uri`：从节点向上收集 `xmlns:`/`xmlns` 声明直到根（深度上限 256），结果按节点缓存避免重复分配。`attr`：先精确比对局部名，再比对 `prefix:local` 的后缀。`text`：拼接 `node_pcdata` 子项并 trim（`xml:space="preserve"` 时跳过 trim）。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -295,7 +322,7 @@ Expected: 全部 `xml_*` 通过。
 
 ```bash
 git add src/ofd/xml.* tests/test_xml.cpp CMakeLists.txt
-git commit -m "feat: minimal namespace-aware xml parser"
+git commit -m "feat: pugixml adapter with namespace resolution helpers"
 ```
 
 ---
@@ -307,7 +334,7 @@ git commit -m "feat: minimal namespace-aware xml parser"
 - Modify: `CMakeLists.txt:1`
 
 **Interfaces:**
-- Consumes: `ZipArchive`、`xml::parse`。
+- Consumes: `ZipArchive`、`xml::load`。
 - Produces:
   ```cpp
   namespace ofd {
@@ -320,9 +347,9 @@ git commit -m "feat: minimal namespace-aware xml parser"
     static Package open_file(const std::filesystem::path& path);
     static Package open_bytes(std::vector<std::byte> bytes);
     const std::vector<PageInfo>& pages() const noexcept;
-    const xml::Node& document() const noexcept;
-    const xml::Node* public_res_xml() const noexcept;   // 可能为 nullptr
-    const xml::Node* page_content_xml(std::size_t page0) const;
+    pugi::xml_node document() const noexcept;
+    pugi::xml_node public_res_xml() const noexcept;      // 可能为空，用 .empty() 判断
+    pugi::xml_node page_content_xml(std::size_t page0) const;
     std::vector<std::byte> read_entry(std::string_view name) const; // 支持 "Doc_0/Pages/Page_0/Content.xml"
   };
   }
@@ -350,7 +377,7 @@ Expected: 编译失败。
 
 - [ ] **Step 3: 实现 Package**
 
-`OFD.xml` → `ofd:OFD/ofd:DocBody`，取首个（多文档包 v1 只取第一个 `DocBody`，其余计数告警）；`DocRoot` + `Document.xml`；`Document/ofd:Pages/ofd:Page` 属性 `ID`、`BaseLoc`；`CommonData/ofd:PageArea/ofd:PhysicalBox` 解析为宽高（按 `x0 y0 x1 y1` 格式，宽=`x1-x0`）。`base_loc` 相对目录 = `DocRoot` 所在目录。所有条目名查找走大小写不敏感比较（ZIP 规范允许任意大小写，OFD 实现间不一致）。
+`OFD.xml` → `ofd:OFD/ofd:DocBody`，取首个（多文档包 v1 只取第一个 `DocBody`，其余计数告警）；`DocRoot` + `Document.xml`；`Document/ofd:Pages/ofd:Page` 属性 `ID`、`BaseLoc`；`CommonData/ofd:PageArea/ofd:PhysicalBox` 解析为宽高（按 `x0 y0 x1 y1` 格式，宽=`x1-x0`）。`base_loc` 相对目录 = `DocRoot` 所在目录。所有条目名查找走大小写不敏感比较（ZIP 规范允许任意大小写，OFD 实现间不一致）。**节点生命周期**：解析出的 `pugi::xml_document` 缓存在 `Package` 内（`std::map<std::string, pugi::xml_document>`），返回的 `pugi::xml_node` 在 `Package` 存活期内有效；`Package` 拷贝时重解析或禁用拷贝（选后者，只允许移动）。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -391,7 +418,7 @@ git commit -m "feat: ofd package, document and page list parsing"
     const ColorSpaceRes* color_space(std::string_view id) const noexcept;
     const MultimediaRes* multimedia(std::string_view id) const noexcept;
   };
-  ResourceSet parse_resources(const xml::Node& res_root); // 接受 ofd:Res 根
+  ResourceSet parse_resources(pugi::xml_node res_root); // 接受 ofd:Res 根
   ResourceSet load_resources(const Package& pkg);         // PublicRes + DocumentRes 合并，DocumentRes 优先
   }
   ```
@@ -455,7 +482,7 @@ git commit -m "feat: ofd resource parsing with document/public merge"
   struct PageContent { float width_mm{0}, height_mm{0}; std::optional<Color> background;
                        std::vector<Layer> layers; };
   struct ContentError : std::runtime_error { using std::runtime_error::runtime_error; };
-  PageContent parse_content(const xml::Node& content_root);
+  PageContent parse_content(pugi::xml_node content_root);
   }
   ```
   v1 约定：`PageBlock` 的 `Boundary` 作裁剪矩形（转成 `Layer` 上隐式裁剪，见 Task 9），`PageBlock` 不单独建类型对外暴露。
@@ -481,7 +508,7 @@ Expected: 编译失败。
 
 - [ ] **Step 3: 实现解析**
 
-按 `Layer` 递归遍历子元素；`Boundary`/`CTM` 属性为空格分隔数字（`Boundary` 4 个，`CTM` 6 个），个数不符时忽略该项并计数。颜色属性支持 `#RRGGBB`、`#RGB`、OFD 的 `r g b` / `c m y k` 空格分隔形式；解析失败退默认黑。`parse_content` 增加重载 `parse_content(const xml::Node&, const ResourceSet&)` 以解析 `DrawParamID`。
+按 `Layer` 递归遍历子元素；`Boundary`/`CTM` 属性为空格分隔数字（`Boundary` 4 个，`CTM` 6 个），个数不符时忽略该项并计数。颜色属性支持 `#RRGGBB`、`#RGB`、OFD 的 `r g b` / `c m y k` 空格分隔形式；解析失败退默认黑。`parse_content` 增加重载 `parse_content(pugi::xml_node, const ResourceSet&)` 以解析 `DrawParamID`。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -1007,8 +1034,8 @@ git commit -m "feat: offscreen export, c++ wrapper and demo host app"
 | Spec 要求 | 任务 |
 |---|---|
 | ZIP/CRC/加固 | 3 |
-| DEFLATE | 2 |
-| XML（命名空间、实体、无 DTD） | 4 |
+| DEFLATE/CRC（zlib 封装 + 上限保护） | 2 |
+| XML 适配（命名空间解析、查询助手、拒绝非 UTF-8） | 4 |
 | 包/文档/页列表 | 5 |
 | 资源（PublicRes/DocumentRes、字体、色彩空间、DrawParam、MultiMedia） | 6 |
 | Content 模型（Text/Path/Image、PageBlock/Layer、CTM、Boundary） | 7 |

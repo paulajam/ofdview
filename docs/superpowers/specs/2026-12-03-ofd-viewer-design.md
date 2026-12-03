@@ -9,7 +9,7 @@
 宿主程序调用一个 C API / C++ 包装类，得到一个子窗口，把 OFD 文件路径交给它，它就负责
 解析、排版、渲染、滚动缩放。
 
-原因（用户口述）：要自己的实现，不依赖第三方；当前只做 Windows。
+原因（用户口述）：要自己的实现，尽量不依赖第三方（zlib、pugixml 已获批，其余自写）；当前只做 Windows。
 
 ## 2. 目标 / 非目标
 
@@ -30,7 +30,7 @@
 - 内置工具栏/菜单（控件只有画布；导航 UI 由宿主或 demo 提供）。
 
 ### 反目标（技术上能跑也算失败）
-- 引入任何需要分发的第三方二进制或源码（包括 Qt、zlib、miniz、pugixml、FreeType）。
+- 引入任何未被批准的外部依赖或需要分发的第三方 DLL（包括 Qt、miniz、FreeType、gtest）。zlib 与 pugixml 是唯一例外，且只静态编入。
 - 视觉上"大概像"但文字位置/字号错位、印章偏移、公章缺失。
 - 宿主崩溃被我们拖崩：解析畸形文件必须返回错误码，不能抛异常穿过 C API。
 
@@ -41,9 +41,10 @@
 | 语言 | C++20（`/std:c++20 /permissive-`） |
 | 编译器 | MSVC（VS 2026，工具集 v145；v143 亦可） |
 | 目标平台 | Windows 10 1809+ / Windows 11，x64 |
-| 依赖 | C++ 标准库 + Windows SDK 10.0.26100（Win32、d2d1_1、dwrite_3、wic、windowscodecs） |
-| 构建 | CMake ≥ 3.25，生成器 `Visual Studio 18 2026`，x64 |
-| 产物 | 静态库 `ofdview.lib` + 头文件（可选 `/MD` 共享版后续再加） |
+| 依赖 | C++ 标准库 + Windows SDK 10.0.26100（Win32、d2d1_1、dwrite_3、wic、windowscodecs）+ **zlib**（deflate/CRC32）+ **pugixml**（XML）。无其他第三方。 |
+| 依赖获取 | vcpkg manifest（`vcpkg.json` + `builtin-baseline` 锁版本）+ 三元组 `x64-windows-static-md`（静态库 + `/MD`）；`VCPKG_ROOT` 指向本机 vcpkg |
+| 构建 | CMake ≥ 3.25，预设 `vs2026-x64`（生成器 `Visual Studio 18 2026`，x64） |
+| 产物 | 静态库 `ofdview.lib` + 头文件（zlib/pugixml 已编入，宿主无需安装）；动态库后续再加 |
 | 异常 | 内部可用异常；所有导出 C API 在边界 `try/catch` 并转错误码 |
 | 线程 | 控件只在创建它的 UI 线程使用（不做异步解析） |
 | 告警 | `/W4 /WX`（第三方 SDK 头文件路径例外） |
@@ -56,11 +57,10 @@
 彻底无依赖，但字体解析（glyf/CFF + hinting）、JPEG/PNG 解码、抗锯齿光栅化都是几十人月级别，
 且质量大概率不如系统实现。**排除**：与"能正确显示"的目标相冲突。
 
-**B. 系统渲染能力 + 自研容器/解析/排版（选中）**
-- 手写：ZIP 容器、DEFLATE、CRC32、XML 解析、OFD 模型、排版到显示列表、视图交互。
-- 系统提供：Direct2D（矢量/位图/裁剪渲染）、DirectWrite（字形映射与字体回退）、WIC（JPEG/PNG 解码）。
-- 取舍：`DirectWrite`/`WIC` 是 Windows 组件，非第三方；缺点是绑定 Windows，且字体行为受系统字体集影响
-  （用嵌入字体子集 + 回退链来兜）。工作量大约 6–8 周单人。
+**B. 系统渲染能力 + zlib/pugixml + 自研 OFD 解析与排版（选中）**
+- 使用：zlib（DEFLATE 与 CRC32）、pugixml（XML DOM）、Direct2D（矢量/位图/裁剪渲染）、DirectWrite（字形映射与字体回退）、WIC（JPEG/PNG 解码）。
+- 自写：OFD 包结构、命名空间解析适配、OFD 模型、排版到显示列表、视图交互、控件。
+- 取舍：zlib/pugixml 是两个成熟小库，比自写 inflate/XML 更可靠且测试成本更低；代价是引入了两个依赖（由 vcpkg 管理，静态编入交付产物）。DirectWrite/WIC 是 Windows 组件，缺点同样是绑定 Windows，字体行为受系统字体集影响（用嵌入字体子集 + 回退链来兜）。工作量大约 5–7 周单人。
 
 **C. 纯无界面库，宿主自己画（只输出显示列表）**
 集成方必须自己实现渲染，落地成本高，"控件"名不副实。**排除**，但保留能力：
@@ -75,7 +75,7 @@
 ```
 include/ofdview/ofdview.h     导出 C API（稳定 ABI，不透明句柄）
 include/ofdview/ofdview.hpp   C++ RAII 包装（ofd::View）
-src/ofd/       平台无关：inflate, zip, xml, model, package, content, color, layout, display_list
+src/ofd/       平台无关：inflate(zlib 封装), zip, xml(pugixml 适配), model, package, content, color, layout, display_list
 src/render/    Windows：d2d_device, d2d_renderer, font_provider, image_cache
 src/view/      Windows：控件（窗口类、输入、滚动缩放、绘制调度）
 src/api/       C API 实现（边界 try/catch、错误码、句柄生命周期）
@@ -91,11 +91,11 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
 - ZIP：解析 EOCD → 中央目录 → 本地文件头；支持 `stored` 与 `deflate`；CRC32 校验；拒绝 ZIP64、
   拒绝条目数 > 65535 之外的多盘标记；条目名按 UTF-8 处理（GP bit 11）不做路径回溯（不从磁盘解包，
   只在内存中按名字取）。
-- DEFLATE：完整 inflate（stored / 固定霍夫曼 / 动态霍夫曼），zlib 头 + Adler-32 可选，
-  支持"已知输出大小"上限保护（防解压炸弹：超过 `uncompressed_size` 或绝对上限 512 MB 即失败）。
-- XML：手写 pull→DOM 解析器。支持元素、属性、自闭合、注释、CDATA、处理指令、`&amp;` 等实体与
-  数字字符引用、UTF-8（含 BOM）与 `encoding="UTF-8"`。不支持 DTD 与外部实体（直接报错）。
-  元素按 `局部名 + 命名空间 URI` 匹配，命名空间前缀任意（OFD 1.x URI：`http://www.ofdspec.org/2016`）。
+- DEFLATE：zlib（`inflateInit2(-15)` 裸流 / `inflateInit` zlib 流），封装带上限保护与尾随垃圾检测
+  （防解压炸弹：超过条目声明大小或绝对上限 512 MB 即失败）；CRC32 直接用 zlib。
+- XML：pugixml（`parse_default` + `encoding_utf8`）。它不展开外部实体、天然不受 XXE 影响。
+  上层加一层适配：`xmlns` 作用域解析、按 `(URI, 局部名)` 取节点、属性忽略前缀、非 UTF-8 声明拒绝；
+  命名空间前缀任意（OFD 1.x URI：`http://www.ofdspec.org/2016`）。
 
 ### 6.2 模型
 - `Document.xml`：`CommonData`、`Pages/Page@BaseLoc`、`PageArea`、`PublicRes/DocumentRes` 引用。
@@ -151,9 +151,9 @@ ofd_status ofd_view_set_event_callback(ofd_view*, ofd_event_cb cb, void* user);
 ```
 
 ### 6.5 测试策略
-- 自研极简测试框架（`CHECK/REQUIRE` + `TEST` 注册表 + `main`），不用第三方。
+- 测试框架：自写极简框架（宏 + 用例注册表），不引入 gtest/Catch2。
 - 夹具：`tests/ofd_fixture` 提供测试期 OFD 打包器（ZIP writer 仅 `stored`），构造成分可编程的最小包；
-  DEFLATE 用例用一次性生成的字节流字面量（十六进制数组）驱动。
+  DEFLATE 用例用真实 zlib 输出的字节字面量验证封装参数正确。
 - 分三层测试：解析/模型/排版（纯函数，无窗口）；渲染（WIC 位图目标 + 像素容差 + 场景断言）；
   控件（离屏位图 + 滚动/缩放不变量，不依赖真实窗口可见）。
 - 像素比较容差：同机确定性渲染，允许每通道 ±2。
@@ -168,6 +168,6 @@ ofd_status ofd_view_set_event_callback(ofd_view*, ofd_event_cb cb, void* user);
 ## 8. 需要用户后续确认（不阻塞开工，按下面默认值推进）
 
 1. **实际样张**：目前没有任何真实 OFD 文件。默认先按合成夹具 + 公开规范实现；拿到样张后跑一遍并修差异。
-2. **"不依赖第三方"是否允许源码级 vendor**：默认为**不允许**，全部自写。
+2. **“不依赖第三方”的边界**：已确认 zlib 与 pugixml 可用，其余仍不允许。
 3. **控件是否内置工具栏**：默认为**不内置**，demo 里有工具栏示范集成。
 4. **是否要 DLL 版**：默认先静态库。
