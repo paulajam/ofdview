@@ -47,6 +47,12 @@ struct OpenError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// The three ways a disappearing device reaches the control: Direct2D says the target has to be
+// recreated, DXGI says the device was removed or reset. All three are answered the same way --
+// every device-bound object is thrown away and rebuilt -- because the font provider and the
+// image cache belong to the device that made them.
+bool is_device_lost(HRESULT hr) noexcept;
+
 // How the control was configured, without the C API's struct_size compatibility field.
 struct ViewOptions {
   std::uint32_t background_argb{0xFFFFFFFFu};
@@ -101,10 +107,17 @@ struct ViewCore {
   // The three most recently laid-out pages, newest last.
   std::vector<CachedPage> page_cache;
 
-  // Test seam: the next on_paint() reports D2DERR_RECREATE_TARGET before it paints anything,
-  // which is the failure a real device reset ends a frame with. The recovery it drives is the
-  // real one.
-  bool inject_device_loss{false};
+  // Test seam: the next on_paint() reports this result before it paints anything, so a frame
+  // that fails -- a real device reset ends one with D2DERR_RECREATE_TARGET, a swap chain that
+  // cannot be made ends one with E_FAIL -- can be provoked. Cleared as it is read. The
+  // recovery and the retry it drives are the real ones.
+  HRESULT inject_paint_failure{S_OK};
+  // A frame that failed for a reason other than device loss has asked for one more frame.
+  // `paint_retry_requested` is that request, which the window procedure fulfils after EndPaint
+  // (the only point where an invalidation survives); `paint_retry_pending` says a failure
+  // episode is still in progress, so a failure that never clears cannot spin the message loop.
+  bool paint_retry_requested{false};
+  bool paint_retry_pending{false};
 
   // Makes a control as a child of `parent`, with its device and the window around it. Throws
   // std::runtime_error when Windows or Direct3D refuses. The returned core is the caller's to
@@ -129,8 +142,9 @@ struct ViewCore {
   void fit(ofd_fit_mode mode);
 
   // Repaints the client area into the swap chain. A lost device is rebuilt and the frame
-  // painted again once; a failure is recorded in last_error rather than thrown, because this
-  // runs inside WM_PAINT.
+  // painted again once; any other failure is recorded in last_error rather than thrown, because
+  // this runs inside WM_PAINT, and asks for one more frame -- the client of a failed frame is
+  // stale, and BeginPaint has already validated it.
   void on_paint();
   void on_size(int width, int height);
   // `new_dpi` is what WM_DPICHANGED carried; the client size is the one the control now has.

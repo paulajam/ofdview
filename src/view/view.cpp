@@ -45,15 +45,6 @@ std::string hresult_text(const char* what, HRESULT hr) {
   return std::string(what) + " failed (HRESULT " + code + ')';
 }
 
-// The three ways a disappearing device reaches the control: Direct2D says the target has to be
-// recreated, DXGI says the device was removed or reset. All three are answered the same way --
-// every device-bound object is thrown away and rebuilt -- because the font provider and the
-// image cache belong to the device that made them.
-bool is_device_lost(HRESULT hr) noexcept {
-  return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||
-         hr == DXGI_ERROR_DEVICE_RESET;
-}
-
 // The display list carries 0xAARRGGBB; Direct2D wants the four components separately.
 D2D1_COLOR_F color_from_argb(std::uint32_t argb) noexcept {
   return D2D1_COLOR_F{static_cast<float>((argb >> 16) & 0xFFu) / 255.0f,
@@ -152,6 +143,11 @@ std::vector<std::byte> read_document(const std::wstring& path) {
 }
 
 }  // namespace
+
+bool is_device_lost(HRESULT hr) noexcept {
+  return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||
+         hr == DXGI_ERROR_DEVICE_RESET;
+}
 
 int ViewCore::page_count() const noexcept {
   return package ? static_cast<int>(package->pages().size()) : 0;
@@ -482,8 +478,22 @@ void ViewCore::on_paint() {
   if (is_device_lost(hr) && recreate_device()) {
     hr = paint_frame();
   }
-  if (FAILED(hr) && last_error.empty()) {
+  if (!FAILED(hr)) {
+    paint_retry_pending = false;
+    return;
+  }
+  if (last_error.empty()) {
     last_error = hresult_text("painting the control", hr);
+  }
+  // The region this frame was for is already validated -- BeginPaint did that before the
+  // pointer ever reached here -- so a failed frame would show as a blank client until
+  // something else invalidated it. Anything but device loss (which just repainted above) asks
+  // for one more frame, and one only: a failure that never clears must not spin the message
+  // loop. The request is a flag rather than an InvalidateRect here, because EndPaint
+  // validates the region again on the way out; the window procedure honours the flag after it.
+  if (!is_device_lost(hr) && !paint_retry_pending) {
+    paint_retry_pending = true;
+    paint_retry_requested = true;
   }
 }
 
@@ -506,9 +516,10 @@ HRESULT ViewCore::paint_frame() {
   if (hwnd == nullptr || client_width <= 0 || client_height <= 0) {
     return S_OK;
   }
-  if (inject_device_loss) {
-    inject_device_loss = false;
-    return D2DERR_RECREATE_TARGET;
+  if (inject_paint_failure != S_OK) {
+    const HRESULT injected = inject_paint_failure;
+    inject_paint_failure = S_OK;
+    return injected;
   }
   if (!device) {
     try {
@@ -719,59 +730,77 @@ LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
   }
   ViewCore* const core = core_of_window(hwnd);
 
-  switch (message) {
-    case WM_NCCREATE:
-      // A control window without a core is not a control: refuse it rather than create one
-      // whose messages have nowhere to go.
-      return core != nullptr ? TRUE : FALSE;
-    case WM_PAINT: {
-      PAINTSTRUCT paint{};
-      ::BeginPaint(hwnd, &paint);
-      if (core != nullptr) {
-        core->on_paint();
-      }
-      ::EndPaint(hwnd, &paint);
-      return 0;
-    }
-    case WM_ERASEBKGND:
-      // The paint handler clears the whole client; letting Windows erase first would only
-      // flicker.
-      return 1;
-    case WM_SIZE:
-      if (core != nullptr) {
-        core->on_size(LOWORD(lparam), HIWORD(lparam));
-      }
-      return 0;
-    case WM_DPICHANGED:
-      if (core != nullptr) {
-        const auto* const suggested = reinterpret_cast<const RECT*>(lparam);
-        if (suggested != nullptr) {
-          ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
-                         suggested->right - suggested->left,
-                         suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+  // Nothing may cross back into user32: an exception unwinding into the message loop has no
+  // handler on the other side of it. The message is lost, so the failure is only recorded.
+  try {
+    switch (message) {
+      case WM_NCCREATE:
+        // A control window without a core is not a control: refuse it rather than create one
+        // whose messages have nowhere to go.
+        return core != nullptr ? TRUE : FALSE;
+      case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        ::BeginPaint(hwnd, &paint);
+        if (core != nullptr) {
+          core->on_paint();
         }
-        RECT client{};
-        ::GetClientRect(hwnd, &client);
-        core->on_dpi_changed(HIWORD(wparam), client.right, client.bottom);
+        ::EndPaint(hwnd, &paint);
+        // EndPaint validates the region the frame was handed, and with it any invalidation the
+        // frame itself made, so a failed frame can only be asked for again from here.
+        if (core != nullptr && core->paint_retry_requested) {
+          core->paint_retry_requested = false;
+          ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
       }
-      return 0;
-    case WM_DESTROY:
-      // The swap chain presents to this window and must not outlive it.
-      if (core != nullptr) {
-        core->release_swap_chain();
+      case WM_ERASEBKGND:
+        // The paint handler clears the whole client; letting Windows erase first would only
+        // flicker.
+        return 1;
+      case WM_SIZE:
+        if (core != nullptr) {
+          core->on_size(LOWORD(lparam), HIWORD(lparam));
+        }
+        return 0;
+      case WM_DPICHANGED:
+        if (core != nullptr) {
+          const auto* const suggested = reinterpret_cast<const RECT*>(lparam);
+          if (suggested != nullptr) {
+            ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                           suggested->right - suggested->left,
+                           suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+          }
+          RECT client{};
+          ::GetClientRect(hwnd, &client);
+          core->on_dpi_changed(HIWORD(wparam), client.right, client.bottom);
+        }
+        return 0;
+      case WM_DESTROY:
+        // The swap chain presents to this window and must not outlive it.
+        if (core != nullptr) {
+          core->release_swap_chain();
+        }
+        return 0;
+      case WM_NCDESTROY:
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        // The core is not deleted here: the host may have destroyed this window by
+        // destroying its own, without ever calling ofd_view_destroy, and the handle it holds
+        // must still be readable afterwards. ofd_view_destroy owns the delete.
+        if (core != nullptr) {
+          core->on_window_destroyed();
+        }
+        return 0;
+      default:
+        break;
+    }
+  } catch (...) {
+    if (core != nullptr) {
+      try {
+        core->last_error = "an exception escaped the control's window procedure";
+      } catch (...) {
       }
-      return 0;
-    case WM_NCDESTROY:
-      ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-      // The core is not deleted here: the host may have destroyed this window by destroying
-      // its own, without ever calling ofd_view_destroy, and the handle it holds must still be
-      // readable afterwards. ofd_view_destroy owns the delete.
-      if (core != nullptr) {
-        core->on_window_destroyed();
-      }
-      return 0;
-    default:
-      break;
+    }
+    return 0;
   }
   return ::DefWindowProcW(hwnd, message, wparam, lparam);
 }

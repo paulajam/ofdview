@@ -42,25 +42,25 @@ constexpr char kRectPageContent[] =
     "Data=\"M 10 60 L 100 60 L 100 68 L 10 68 Z\"/>"
     "</ofd:Layer>";
 
-// The parent every view in this file is created in. A WS_POPUP window is never shown and needs
-// no desktop, and the control's own messages still arrive because they are sent to its window.
+// The parent every view in this file is created in. A WS_POPUP window needs no desktop, and the
+// control's own messages still arrive because they are sent to its window.
 class MessageWindow {
  public:
-  MessageWindow() {
-    static const bool registered = [] {
-      WNDCLASSEXW window_class{};
-      window_class.cbSize = sizeof window_class;
-      window_class.lpfnWndProc = ::DefWindowProcW;
-      window_class.hInstance = ::GetModuleHandleW(nullptr);
-      window_class.lpszClassName = kHostClassName;
-      return ::RegisterClassExW(&window_class) != 0 ||
-             ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
-    }();
-    if (registered) {
-      hwnd_ = ::CreateWindowExW(0, kHostClassName, L"", WS_POPUP, 0, 0, 1024, 768, nullptr,
-                                nullptr, ::GetModuleHandleW(nullptr), nullptr);
+  // A host that is really shown -- off the edge of the desktop, without taking focus -- is what
+  // a test needs when it wants to see a window's update region: Windows only accumulates one
+  // for a window it considers visible. Every other test keeps the host hidden.
+  explicit MessageWindow(bool visible) {
+    if (!register_class()) {
+      return;
     }
+    const DWORD style = visible ? WS_POPUP | WS_VISIBLE : WS_POPUP;
+    const DWORD ex_style = visible ? WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE : 0;
+    const int origin = visible ? -32000 : 0;
+    hwnd_ = ::CreateWindowExW(ex_style, kHostClassName, L"", style, origin, origin, 1024, 768,
+                              nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
   }
+
+  MessageWindow() : MessageWindow(false) {}
 
   ~MessageWindow() { destroy(); }
 
@@ -79,6 +79,20 @@ class MessageWindow {
   }
 
  private:
+  // The class is the process's, not the test's: register it once.
+  static bool register_class() {
+    static const bool registered = [] {
+      WNDCLASSEXW window_class{};
+      window_class.cbSize = sizeof window_class;
+      window_class.lpfnWndProc = ::DefWindowProcW;
+      window_class.hInstance = ::GetModuleHandleW(nullptr);
+      window_class.lpszClassName = kHostClassName;
+      return ::RegisterClassExW(&window_class) != 0 ||
+             ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    return registered;
+  }
+
   HWND hwnd_{nullptr};
 };
 
@@ -408,7 +422,7 @@ TEST(view_device_lost_recreates_target) {
 
   // A device reset ends the frame with D2DERR_RECREATE_TARGET; the control has to rebuild the
   // device, the font provider, the image cache and the swap chain, then paint again.
-  view.core()->inject_device_loss = true;
+  view.core()->inject_paint_failure = D2DERR_RECREATE_TARGET;
   view.core()->on_paint();
 
   CHECK(view.core()->last_error.empty());
@@ -466,4 +480,54 @@ TEST(view_open_malformed_package_reports_parse_failed) {
   const TemporaryPackage good(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
   CHECK_EQ(ofd_view_open(view.get(), good.path()), OFD_OK);
   CHECK_EQ(ofd_view_page_count(view.get()), 1);
+}
+
+TEST(view_device_loss_codes) {
+  // The three results a disappearing device comes back with, and the failures that are not
+  // one: a paint that fails with the latter must not throw the device away.
+  CHECK(ofd::ui::is_device_lost(D2DERR_RECREATE_TARGET));
+  CHECK(ofd::ui::is_device_lost(DXGI_ERROR_DEVICE_REMOVED));
+  CHECK(ofd::ui::is_device_lost(DXGI_ERROR_DEVICE_RESET));
+  CHECK(!ofd::ui::is_device_lost(S_OK));
+  CHECK(!ofd::ui::is_device_lost(E_FAIL));
+  CHECK(!ofd::ui::is_device_lost(D2DERR_UNSUPPORTED_OPERATION));
+}
+
+TEST(view_failed_paint_asks_for_another_frame) {
+  // A visible host, because an update region exists only while the window is visible and the
+  // retry is exactly that: a region the control asked for again.
+  MessageWindow host(true);
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+
+  // A frame that paints leaves nothing to retry.
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  REQUIRE(view.core()->last_error.empty());
+  RECT dirty{};
+  CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) == FALSE);
+
+  // A failure that is not device loss: BeginPaint has already validated the region it was
+  // handed, so the frame has to be asked for again or the client stays blank.
+  view.core()->inject_paint_failure = E_FAIL;
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(!view.core()->last_error.empty());
+  CHECK(view.core()->paint_retry_pending);
+  CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) != FALSE);
+
+  // One more attempt, not a spin: the retry fails the same way, and a failure that never
+  // clears does not ask for yet another frame.
+  view.core()->inject_paint_failure = E_FAIL;
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) == FALSE);
+
+  // A frame that succeeds again leaves the control clean and asks for nothing.
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(!view.core()->paint_retry_pending);
+  CHECK(!view.core()->paint_retry_requested);
+  CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) == FALSE);
 }
