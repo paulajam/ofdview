@@ -1,0 +1,383 @@
+#include "ofd/content.hpp"
+
+#include <charconv>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "ofd/xml.hpp"
+
+namespace ofd {
+namespace {
+
+char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool ascii_iequals(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < a.size(); ++index) {
+    if (ascii_lower(a[index]) != ascii_lower(b[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool is_space(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// Reads the whole of `text` as a number; false when it is empty or carries trailing
+// characters, which is how "0.5mm" is rejected instead of read as 0.5.
+bool parse_real(std::string_view text, float& out) {
+  const char* const first = text.data();
+  const char* const last = first + text.size();
+  if (first == last) {
+    return false;
+  }
+  const std::from_chars_result result = std::from_chars(first, last, out);
+  return result.ec == std::errc{} && result.ptr == last;
+}
+
+bool parse_int(std::string_view text, int& out) {
+  const char* const first = text.data();
+  const char* const last = first + text.size();
+  if (first == last) {
+    return false;
+  }
+  const std::from_chars_result result = std::from_chars(first, last, out);
+  return result.ec == std::errc{} && result.ptr == last;
+}
+
+// Whitespace-separated numbers; false -- with `out` left empty -- as soon as one token is
+// not a number, so a list is either wholly usable or wholly absent.
+bool parse_real_list(std::string_view text, std::vector<float>& out) {
+  out.clear();
+  std::size_t index = 0;
+  while (index < text.size()) {
+    if (is_space(text[index])) {
+      ++index;
+      continue;
+    }
+    std::size_t end = index;
+    while (end < text.size() && !is_space(text[end])) {
+      ++end;
+    }
+    float value = 0.0f;
+    if (!parse_real(text.substr(index, end - index), value)) {
+      out.clear();
+      return false;
+    }
+    out.push_back(value);
+    index = end;
+  }
+  return true;
+}
+
+// An attribute as an owned string, an absent one as empty.
+std::string attr_string(pugi::xml_node n, std::string_view local) {
+  return std::string(xml::attr(n, local).value_or(""));
+}
+
+// Reads an attribute into `out`, leaving it untouched when the attribute is absent or is
+// not a single number: a value this layer cannot read never invalidates the object.
+void read_real_attr(pugi::xml_node n, std::string_view local, float& out) {
+  float value = 0.0f;
+  const std::optional<std::string_view> text = xml::attr(n, local);
+  if (text && parse_real(*text, value)) {
+    out = value;
+  }
+}
+
+// `Boundary` is four space-separated numbers (x y w h). A value of any other length, or one
+// that is not numbers, is reported as absent so the object keeps its default placement
+// instead of landing somewhere arbitrary.
+std::optional<BBox> boundary_of(pugi::xml_node n) {
+  const std::optional<std::string_view> text = xml::attr(n, "Boundary");
+  std::vector<float> values;
+  if (!text || !parse_real_list(*text, values) || values.size() != std::size_t{4}) {
+    return std::nullopt;
+  }
+  return BBox{values[0], values[1], values[2], values[3]};
+}
+
+// `CTM` is six space-separated numbers in the OFD matrix order; a value of any other length
+// reads as no transformation, which leaves the object in page coordinates.
+std::optional<Matrix> ctm_of(pugi::xml_node n) {
+  const std::optional<std::string_view> text = xml::attr(n, "CTM");
+  std::vector<float> values;
+  if (!text || !parse_real_list(*text, values) || values.size() != std::size_t{6}) {
+    return std::nullopt;
+  }
+  return Matrix{values[0], values[1], values[2], values[3], values[4], values[5]};
+}
+
+int hex_digit(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return c - 'A' + 10;
+  }
+  return -1;
+}
+
+// `#RRGGBB`, and the `#RGB` shorthand whose digits are repeated (0xF -> 0xFF).
+bool parse_hex_color(std::string_view text, Color& out) {
+  if (text.size() != std::size_t{7} && text.size() != std::size_t{4}) {
+    return false;
+  }
+  const bool doubled = text.size() == std::size_t{7};
+  int channels[3] = {0, 0, 0};
+  std::size_t offset = 1;
+  for (int channel = 0; channel < 3; ++channel) {
+    int value = 0;
+    for (int digit = 0; digit < (doubled ? 2 : 1); ++digit) {
+      const int nibble = hex_digit(text[offset++]);
+      if (nibble < 0) {
+        return false;
+      }
+      value = value * 16 + nibble;
+    }
+    channels[channel] = doubled ? value : value * 17;
+  }
+  out.kind = Color::Kind::Rgb;
+  out.c[0] = static_cast<float>(channels[0]) / 255.0f;
+  out.c[1] = static_cast<float>(channels[1]) / 255.0f;
+  out.c[2] = static_cast<float>(channels[2]) / 255.0f;
+  return true;
+}
+
+// The OFD list form: `r g b` is RGB and `c m y k` is CMYK, one 0..1 component per number.
+bool parse_list_color(std::string_view text, Color& out) {
+  std::vector<float> values;
+  if (!parse_real_list(text, values)) {
+    return false;
+  }
+  if (values.size() == std::size_t{3}) {
+    out.kind = Color::Kind::Rgb;
+  } else if (values.size() == std::size_t{4}) {
+    out.kind = Color::Kind::Cmyk;
+  } else {
+    return false;
+  }
+  for (std::size_t index = 0; index < values.size(); ++index) {
+    out.c[index] = values[index];
+  }
+  return true;
+}
+
+// One colour attribute value. A value that is neither hex nor a component list falls back to
+// opaque black, so an unreadable colour shows up as black ink instead of dropping the object
+// that carries it.
+Color parse_color(std::string_view text) {
+  Color color;
+  const bool parsed = !text.empty() && text.front() == '#'
+                          ? parse_hex_color(text, color)
+                          : parse_list_color(text, color);
+  return parsed ? color : Color{};
+}
+
+// A paint attribute (`StrokeColor`, `FillColor`) together with the boolean that switches it
+// off. OFD writes `Fill="false"` on a path that only strokes and keeps the colour attribute
+// in the file, and such a path must not be filled.
+std::optional<Color> paint_of(pugi::xml_node n, std::string_view color_attr,
+                              std::string_view flag_attr) {
+  const std::optional<std::string_view> text = xml::attr(n, color_attr);
+  if (!text || text->empty()) {
+    return std::nullopt;
+  }
+  const std::optional<std::string_view> flag = xml::attr(n, flag_attr);
+  if (flag && (ascii_iequals(*flag, "false") || *flag == "0")) {
+    return std::nullopt;
+  }
+  return parse_color(*text);
+}
+
+// `Cap` and `Join` name the end-cap and corner styles; this layer only distinguishes the
+// round ones, which the renderer draws differently from the mitered/square default.
+bool attr_is_round(pugi::xml_node n, std::string_view local) {
+  const std::optional<std::string_view> text = xml::attr(n, local);
+  return text && ascii_iequals(*text, "Round");
+}
+
+// The text colour: OFD writes it as `FillColor`, with `Color` as the spelling some
+// generators use. Without either, text paints opaque black.
+Color text_fill(pugi::xml_node n) {
+  const std::optional<std::string_view> fill = xml::attr(n, "FillColor");
+  if (fill) {
+    return parse_color(*fill);
+  }
+  const std::optional<std::string_view> color = xml::attr(n, "Color");
+  if (color) {
+    return parse_color(*color);
+  }
+  return Color{};
+}
+
+TextCode parse_text_code(pugi::xml_node n) {
+  TextCode code;
+  code.text = xml::text(n);
+  read_real_attr(n, "X", code.x);
+  read_real_attr(n, "Y", code.y);
+  // A list with one dropped entry would shift every later glyph, so an unusable DeltaX is
+  // reported as no list at all and the layout layer falls back to font metrics.
+  const std::optional<std::string_view> delta = xml::attr(n, "DeltaX");
+  std::vector<float> advances;
+  if (delta && parse_real_list(*delta, advances)) {
+    code.delta_x_mm = std::move(advances);
+  }
+  return code;
+}
+
+TextObject parse_text_object(pugi::xml_node n) {
+  TextObject text;
+  text.id = attr_string(n, "ID");
+  text.font_id = attr_string(n, "Font");
+  read_real_attr(n, "Size", text.size_mm);
+  text.fill = text_fill(n);
+  int alpha = 0;
+  const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
+  if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
+    text.alpha = alpha;
+  }
+  text.ctm = ctm_of(n);
+  for (const pugi::xml_node code : xml::children(n, xml::kOfdNs, "TextCode")) {
+    text.codes.push_back(parse_text_code(code));
+  }
+  return text;
+}
+
+PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources) {
+  PathObject path;
+  path.id = attr_string(n, "ID");
+  path.data = attr_string(n, "Data");
+  const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
+  float line_width = 0.0f;
+  if (width && parse_real(*width, line_width)) {
+    path.line_width_mm = line_width;
+  } else {
+    // Without its own LineWidth a path takes the width of the draw parameter it references;
+    // an absent or unknown reference leaves the OFD default of 1 pt (0.353 mm) in place.
+    const std::string draw_param_id = attr_string(n, "DrawParamID");
+    if (!draw_param_id.empty()) {
+      const auto param = resources.draw_params.find(draw_param_id);
+      if (param != resources.draw_params.end()) {
+        path.line_width_mm = param->second.line_width_mm;
+      }
+    }
+  }
+  path.stroke = paint_of(n, "StrokeColor", "Stroke");
+  path.fill = paint_of(n, "FillColor", "Fill");
+  path.dash_pattern = attr_string(n, "DashPattern");
+  path.cap_round = attr_is_round(n, "Cap");
+  path.join_round = attr_is_round(n, "Join");
+  path.ctm = ctm_of(n);
+  return path;
+}
+
+ImageObject parse_image_object(pugi::xml_node n) {
+  ImageObject image;
+  image.id = attr_string(n, "ID");
+  image.resource_id = attr_string(n, "ResourceID");
+  image.boundary = boundary_of(n).value_or(BBox{});
+  image.ctm = ctm_of(n);
+  return image;
+}
+
+// Element names that carry page content. `CompositeObject` is on the list on purpose: v1 does
+// not composite, and walking into one would pull its nested objects into the layer that owns
+// it -- which is exactly what skipping it must avoid.
+bool is_content_object(std::string_view local) {
+  return local == "TextObject" || local == "PathObject" || local == "ImageObject" ||
+         local == "CompositeObject";
+}
+
+// Collects one `ofd:Layer` and its objects. Only direct children count, so an object type
+// this viewer does not implement is skipped without disturbing its siblings.
+void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
+                     const ResourceSet& resources, PageContent& content) {
+  Layer layer;
+  layer.clip = std::move(clip);
+  for (pugi::xml_node child = layer_node.first_child(); child; child = child.next_sibling()) {
+    if (child.type() != pugi::node_element || xml::ns_uri(child) != xml::kOfdNs) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child);
+    if (local == "TextObject") {
+      layer.objects.emplace_back(parse_text_object(child));
+    } else if (local == "PathObject") {
+      layer.objects.emplace_back(parse_path_object(child, resources));
+    } else if (local == "ImageObject") {
+      layer.objects.emplace_back(parse_image_object(child));
+    }
+  }
+  content.layers.push_back(std::move(layer));
+}
+
+// Collects layers in document order, descending through OFD containers (`ofd:Content`, a
+// `ofd:PageBlock`, an element from a later revision of the format) and never into a content
+// object. A page block hands its Boundary down as the clip of every layer it holds; a block
+// whose boundary cannot be read keeps the clip that already applies.
+void collect_layers(pugi::xml_node parent, std::optional<BBox> clip, const ResourceSet& resources,
+                    PageContent& content) {
+  for (pugi::xml_node child = parent.first_child(); child; child = child.next_sibling()) {
+    if (child.type() != pugi::node_element || xml::ns_uri(child) != xml::kOfdNs) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child);
+    if (local == "Layer") {
+      collect_objects(child, clip, resources, content);
+    } else if (local == "PageBlock") {
+      const std::optional<BBox> block_clip = boundary_of(child);
+      collect_layers(child, block_clip ? block_clip : clip, resources, content);
+    } else if (!is_content_object(local)) {
+      collect_layers(child, clip, resources, content);
+    }
+  }
+}
+
+// The page size from the content document's own Area. OFD's PhysicalBox is "x0 y0 x1 y1" and
+// the page is its extent, like the document-wide PageArea; an unreadable box leaves both
+// sizes at 0 so the caller can fall back to Document.xml.
+void read_page_area(pugi::xml_node page_node, PageContent& content) {
+  const pugi::xml_node box = xml::child(xml::child(page_node, xml::kOfdNs, "Area"), xml::kOfdNs,
+                                        "PhysicalBox");
+  std::vector<float> values;
+  if (!box || !parse_real_list(xml::text(box), values) || values.size() != std::size_t{4}) {
+    return;
+  }
+  content.width_mm = values[2] - values[0];
+  content.height_mm = values[3] - values[1];
+}
+
+PageContent parse_page(pugi::xml_node page_node, const ResourceSet& resources) {
+  if (page_node.type() != pugi::node_element || xml::ns_uri(page_node) != xml::kOfdNs ||
+      xml::local_name(page_node) != "Page") {
+    throw ContentError("ofd content: root is not an ofd:Page element");
+  }
+  PageContent content;
+  read_page_area(page_node, content);
+  collect_layers(page_node, std::nullopt, resources, content);
+  return content;
+}
+
+}  // namespace
+
+PageContent parse_content(pugi::xml_node content_root) {
+  return parse_content(content_root, ResourceSet{});
+}
+
+PageContent parse_content(pugi::xml_node content_root, const ResourceSet& resources) {
+  return parse_page(content_root, resources);
+}
+
+}  // namespace ofd

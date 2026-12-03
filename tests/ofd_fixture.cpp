@@ -176,6 +176,19 @@ pugi::xml_node parse_res_root(pugi::xml_document& doc, std::string_view children
   return ofd::xml::child(doc, ofd::xml::kOfdNs, "Res");
 }
 
+pugi::xml_node parse_page_root(pugi::xml_document& doc, std::string_view children, float w_mm,
+                               float h_mm) {
+  const std::string text =
+      std::string(kXmlDeclaration) + "<ofd:Page " + std::string(kOfdNsDeclaration) +
+      "><ofd:Area><ofd:PhysicalBox>0 0 " + format_real(w_mm) + " " + format_real(h_mm) +
+      "</ofd:PhysicalBox></ofd:Area><ofd:Content>" + std::string(children) +
+      "</ofd:Content></ofd:Page>";
+  if (!ofd::xml::load(doc, as_bytes(text), nullptr)) {
+    return pugi::xml_node();
+  }
+  return ofd::xml::child(doc, ofd::xml::kOfdNs, "Page");
+}
+
 namespace {
 
 // One CommonData resource reference: "Res/PublicRes.xml" becomes

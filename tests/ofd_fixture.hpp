@@ -90,6 +90,12 @@ std::string ofd_res_xml(std::string_view children);
 // reports it.
 pugi::xml_node parse_res_root(pugi::xml_document& doc, std::string_view children);
 
+// Wraps `children` in an `ofd:Page` root whose Area carries a w_mm x h_mm PhysicalBox and
+// whose Content holds them, parses it into `doc` and returns the `ofd:Page` node; an empty
+// node when the text is not well formed, so a REQUIRE at the call site reports it.
+pugi::xml_node parse_page_root(pugi::xml_document& doc, std::string_view children,
+                               float w_mm = 210.0f, float h_mm = 297.0f);
+
 // Builds a one-page 210 x 297 mm package whose Document.xml CommonData declares
 // PublicRes and/or DocumentRes, and whose archive also holds `files` (entry name ->
 // contents) verbatim. Each reference is an entry name relative to the document

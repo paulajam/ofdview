@@ -1,0 +1,116 @@
+#pragma once
+
+// The page content model: a page's Content.xml parsed into layers of text, path and image
+// objects. Everything here stays in the millimetres OFD writes: converting to device
+// units, applying transformations and resolving resources is the layout layer's job.
+//
+// Parsing is deliberately tolerant. An attribute that cannot be read keeps its default, an
+// object type this viewer does not implement is skipped, and an unknown element is walked
+// past -- so one damaged object never costs the rest of the page. Only a document that is
+// not an `ofd:Page` document at all is rejected, with ContentError.
+
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "ofd/resources.hpp"
+#include "ofd/types.hpp"
+#include "pugixml.hpp"
+
+namespace ofd {
+
+// A colour as a content attribute writes it: components in the 0..1 range the file uses
+// (not converted to 8-bit and not clamped) plus a separate opacity.
+struct Color {
+  enum class Kind { Gray, Rgb, Cmyk };
+  Kind kind{Kind::Rgb};
+  float c[4]{0, 0, 0, 0};
+  float alpha{1.0f};
+};
+
+// One `ofd:TextCode`: the text, its origin inside the text object, and the advances OFD
+// lists in `DeltaX`. The advance list is kept exactly as parsed even though it may be
+// shorter than the text or empty; the layout layer pads it from font metrics.
+struct TextCode {
+  std::string text;
+  float x{0};
+  float y{0};
+  std::vector<float> delta_x_mm;
+};
+
+// One `ofd:TextObject`. `size_mm` is the OFD `Size` in millimetres, `alpha` the 0-255
+// `Alpha` attribute that multiplies the colour's own opacity.
+struct TextObject {
+  std::string id;
+  std::string font_id;
+  float size_mm{3.5f};
+  Color fill;
+  int alpha{255};
+  std::optional<Matrix> ctm;
+  std::vector<TextCode> codes;
+};
+
+// One `ofd:PathObject`. `data` is the OFD path data string verbatim; `stroke` and `fill` are
+// unset when the object paints nothing with them. `dash_pattern` is the `DashPattern`
+// attribute as written, in millimetres, and empty when the path is solid.
+struct PathObject {
+  std::string id;
+  std::string data;
+  float line_width_mm{0.353f};
+  std::optional<Color> stroke;
+  std::optional<Color> fill;
+  std::string dash_pattern;
+  bool join_round{false};
+  bool cap_round{false};
+  std::optional<Matrix> ctm;
+};
+
+// One `ofd:ImageObject`. `resource_id` names an `ofd:MultiMedia` entry in the resource
+// tables; `boundary` is where the image is placed on the page.
+struct ImageObject {
+  std::string id;
+  std::string resource_id;
+  BBox boundary;
+  std::optional<Matrix> ctm;
+};
+
+using ContentObject = std::variant<TextObject, PathObject, ImageObject>;
+
+// One `ofd:Layer` with its objects in document order. `clip` is the `Boundary` of the
+// `ofd:PageBlock` the layer sits in, carried as the layer's implicit clip rectangle; a
+// page-level layer, or a page block whose boundary cannot be read, leaves it unset.
+struct Layer {
+  std::vector<ContentObject> objects;
+  std::optional<BBox> clip;
+};
+
+// One page's content in document order. A page block has no separate representation: its
+// layers are flattened into `layers`, each carrying the block's boundary as its `clip`.
+// `background` stays unset because OFD gives the Page element no background colour -- a
+// document that wants one paints a filled rectangle like any other object.
+struct PageContent {
+  float width_mm{0};
+  float height_mm{0};
+  std::optional<Color> background;
+  std::vector<Layer> layers;
+};
+
+// Thrown when the node handed to parse_content() is not an `ofd:Page` element.
+struct ContentError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+// Parses a page's Content.xml root, which must be the `ofd:Page` element; anything else
+// throws ContentError. The page size comes from `Area/PhysicalBox`, and a box that cannot
+// be read leaves both sizes at 0 so the caller can fall back to the size Document.xml
+// declares for the page. Draw-parameter references stay unresolved.
+PageContent parse_content(pugi::xml_node content_root);
+
+// The same, resolving each path's `DrawParamID` against `resources`: a path without a
+// usable `LineWidth` takes the width of the draw parameter it references. An ID the tables
+// do not hold leaves the OFD default of 1 pt (0.353 mm) in place.
+PageContent parse_content(pugi::xml_node content_root, const ResourceSet& resources);
+
+}  // namespace ofd
