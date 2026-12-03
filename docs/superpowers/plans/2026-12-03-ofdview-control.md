@@ -654,7 +654,7 @@ git commit -m "feat: color conversion and text layout into display list"
   std::vector<PathSeg> parse_path_data(std::string_view data); // OFD Data 语法见下
   }
   ```
-  并扩展 `GlyphRunItem` 增加 `float transform[6]`（默认单位阵）、`ImageItem{int image_index; float dest_x, dest_y, dest_w, dest_h;}`、`ClipItem{std::vector<PathSeg> segs; bool even_odd;}`。
+  并扩展 `GlyphRunItem` 增加 `float transform[6]`（默认单位阵）、`ImageItem{int image_index; float dest_x, dest_y, dest_w, dest_h; float transform[6]{1,0,0,1,0,0};}`（`dest_*` 是未过 CTM 的 Boundary DIP 值，渲染器按 `transform` 映射）、`ClipItem{std::vector<PathSeg> segs; bool even_odd;}`。
 
 - [ ] **Step 1: 写路径数据失败测试**
 

@@ -109,7 +109,7 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
 ### 6.3 排版与渲染
 - 排版层把毫米坐标 + `CTM` 矩阵组合后转成 DIP，产出 `DisplayList`：
   `GlyphRunItem{字体请求, 字号, UTF-8 文本, 每个字符的 advance, 原点, 颜色}`、
-  `PathItem{路径段, 填充规则, 填充色, 描边参数}`、`ImageItem{图像索引, 目标矩形}`、
+  `PathItem{路径段, 填充规则, 填充色, 描边参数, 对象 CTM 矩阵}`、`ImageItem{图像索引, 目标矩形, 对象 CTM 矩阵}`、
   `ClipItem/ClipPopItem`。
 - 字形映射放在渲染层（DirectWrite `GetGlyphs`）：字体选择顺序 = 嵌入字体（按 `FontName`/`FamilyName`
   + `BaseLoc` 从内存加载）→ 同名字体系统安装项 → 系统 CJK 回退。嵌入字体子集缺 `cmap` 时退回系统字体
