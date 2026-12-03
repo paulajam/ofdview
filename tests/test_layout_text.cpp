@@ -1,0 +1,299 @@
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "ofd/content.hpp"
+#include "ofd/display_list.hpp"
+#include "ofd/layout.hpp"
+#include "ofd/resources.hpp"
+#include "ofd/types.hpp"
+#include "ofd/units.hpp"
+#include "test_framework.hpp"
+
+using ofd::ContentObject;
+using ofd::DisplayList;
+using ofd::GlyphRunItem;
+using ofd::Layer;
+using ofd::LayoutInput;
+using ofd::PageContent;
+using ofd::ResourceSet;
+using ofd::TextCode;
+using ofd::TextObject;
+
+namespace {
+
+// Reads one package entry the way Package::read_entry does; a test supplies its own to
+// watch which embedded font the layout asks for, or to make that read fail.
+using Fetch = std::function<std::vector<std::byte>(std::string_view)>;
+
+// "aou" written with two-byte UTF-8 letters: three characters in six bytes, so a run
+// whose advances were counted in bytes would come out twice as long.
+const std::string kTwoByteChars = "\xC3\xA4\xC3\xB6\xC3\xBC";
+
+TextCode code(std::string text, float x = 0.0f, float y = 0.0f) {
+  TextCode text_code;
+  text_code.text = std::move(text);
+  text_code.x = x;
+  text_code.y = y;
+  return text_code;
+}
+
+// A text object with the given codes, on font ID "10" at 4 mm.
+TextObject text_object(std::vector<TextCode> codes) {
+  TextObject text;
+  text.font_id = "10";
+  text.size_mm = 4.0f;
+  text.codes = std::move(codes);
+  return text;
+}
+
+DisplayList layout_texts(const std::vector<TextObject>& texts, const ResourceSet* res = nullptr,
+                         Fetch fetch = {}) {
+  std::vector<ContentObject> objects(texts.begin(), texts.end());
+  PageContent page;
+  page.width_mm = 210.0f;
+  page.height_mm = 297.0f;
+  page.layers.push_back(Layer{std::move(objects), std::nullopt});
+
+  LayoutInput in;
+  in.content = &page;
+  in.res = res;
+  in.fetch_entry = std::move(fetch);
+  return ofd::layout_page(in);
+}
+
+DisplayList layout_text(const TextObject& text, const ResourceSet* res = nullptr, Fetch fetch = {}) {
+  return layout_texts({text}, res, std::move(fetch));
+}
+
+// The single glyph run a one-object page produces, or nullptr so a REQUIRE at the call
+// site reports a layout that produced something else.
+const GlyphRunItem* only_run(const DisplayList& list) {
+  if (list.items.size() != std::size_t{1}) {
+    return nullptr;
+  }
+  return std::get_if<GlyphRunItem>(&list.items[0]);
+}
+
+// A resource set holding one font entry, `base_loc` empty for a system font.
+ResourceSet font_resources(std::string base_loc) {
+  ResourceSet resources;
+  resources.fonts["10"] = ofd::FontRes{"10", "Embedded Sans Regular", "Embedded Sans",
+                                      std::move(base_loc)};
+  return resources;
+}
+
+}  // namespace
+
+TEST(layout_text_single_code_origin_and_size) {
+  const DisplayList list = layout_text(text_object({code("Hi", 10.0f, 20.0f)}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->utf8, std::string("Hi"));
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(10.0f));
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(run->size_dip, ofd::mm_to_dip(4.0f));
+  // The page box follows the content's own size, converted the same way.
+  CHECK_EQ(list.width_dip, ofd::mm_to_dip(210.0f));
+  CHECK_EQ(list.height_dip, ofd::mm_to_dip(297.0f));
+}
+
+TEST(layout_text_deltax_produces_advances) {
+  TextCode text_code = code("Hi", 0.0f, 0.0f);
+  text_code.delta_x_mm = {2.0f, 3.0f};
+  const DisplayList list = layout_text(text_object({text_code}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(3.0f));
+}
+
+TEST(layout_text_missing_deltax_yields_empty_advances) {
+  const DisplayList list = layout_text(text_object({code("Hi", 0.0f, 0.0f)}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(run->advances_dip.empty());
+}
+
+TEST(layout_text_short_deltax_padded) {
+  // Three characters, one advance: the rest stay 0 so the font measures them. The
+  // length is the character count, not the six bytes these three letters occupy.
+  TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
+  text_code.delta_x_mm = {2.0f};
+  const DisplayList list = layout_text(text_object({text_code}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{3});
+  CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(run->advances_dip[1], 0.0f);
+  CHECK_EQ(run->advances_dip[2], 0.0f);
+}
+
+TEST(layout_text_ctm_translates_origin) {
+  TextObject text = text_object({code("Hi", 10.0f, 20.0f)});
+  ofd::Matrix ctm;
+  ctm.e = 5.0f;
+  ctm.f = 7.0f;
+  text.ctm = ctm;
+
+  const DisplayList list = layout_text(text);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(15.0f));
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(27.0f));
+  // A translation moves the origin and leaves the glyph size alone.
+  CHECK_EQ(run->size_dip, ofd::mm_to_dip(4.0f));
+}
+
+TEST(layout_text_ctm_scales_size) {
+  TextObject text = text_object({code("Hi", 10.0f, 20.0f)});
+  ofd::Matrix ctm;
+  ctm.a = 0.5f;
+  ctm.d = 0.5f;
+  text.ctm = ctm;
+
+  const DisplayList list = layout_text(text);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->size_dip, ofd::mm_to_dip(2.0f));
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(5.0f));
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(10.0f));
+}
+
+TEST(layout_text_multiple_codes_concatenate) {
+  // One text object, two TextCodes: each one is its own run, at its own origin.
+  const DisplayList list = layout_texts(
+      {text_object({code("A", 0.0f, 0.0f), code("B", 5.0f, 1.0f)}), text_object({code("C")})});
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  const GlyphRunItem* first = std::get_if<GlyphRunItem>(&list.items[0]);
+  const GlyphRunItem* second = std::get_if<GlyphRunItem>(&list.items[1]);
+  const GlyphRunItem* third = std::get_if<GlyphRunItem>(&list.items[2]);
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  REQUIRE(third != nullptr);
+  CHECK_EQ(first->utf8, std::string("A"));
+  CHECK_EQ(second->utf8, std::string("B"));
+  CHECK_EQ(second->origin_x, ofd::mm_to_dip(5.0f));
+  CHECK_EQ(second->origin_y, ofd::mm_to_dip(1.0f));
+  CHECK_EQ(third->utf8, std::string("C"));
+}
+
+TEST(layout_color_clamped_in_item) {
+  // Out-of-range CMYK from a damaged document still yields a legal opaque colour.
+  TextObject text = text_object({code("x", 0.0f, 0.0f)});
+  text.fill.kind = ofd::Color::Kind::Cmyk;
+  text.fill.c[0] = -1e9f;
+  text.fill.c[1] = 5.0f;
+  text.fill.c[2] = 2.0f;
+  text.fill.c[3] = 0.0f;
+
+  const DisplayList list = layout_text(text);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  // Clamped to c=0, m=1, y=1: red.
+  CHECK_EQ(run->color_bgra, 0xFFFF0000u);
+}
+
+TEST(layout_text_alpha_attribute_multiplies) {
+  // OFD's 0-255 Alpha multiplies the colour's own opacity: white at 128 is half
+  // transparent.
+  TextObject text = text_object({code("A", 0.0f, 0.0f)});
+  text.fill.kind = ofd::Color::Kind::Rgb;
+  text.fill.c[0] = 1.0f;
+  text.fill.c[1] = 1.0f;
+  text.fill.c[2] = 1.0f;
+  text.alpha = 128;
+
+  const DisplayList list = layout_text(text);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->color_bgra, 0x80FFFFFFu);
+}
+
+TEST(layout_page_uses_page_size_when_content_has_none) {
+  // A Content.xml without a usable PhysicalBox leaves the size to Document.xml.
+  PageContent content;
+  content.layers.push_back(Layer{{text_object({code("A")})}, std::nullopt});
+  ofd::PageInfo page;
+  page.width_mm = 100.0f;
+  page.height_mm = 50.0f;
+
+  LayoutInput in;
+  in.content = &content;
+  in.page = &page;
+  const DisplayList list = ofd::layout_page(in);
+
+  CHECK_EQ(list.width_dip, ofd::mm_to_dip(100.0f));
+  CHECK_EQ(list.height_dip, ofd::mm_to_dip(50.0f));
+  CHECK_EQ(list.items.size(), std::size_t{1});
+}
+
+TEST(layout_text_font_family_and_embedded_font) {
+  // Two text objects sharing one font entry: the file is read once and both runs point
+  // at the same entry of embedded_fonts.
+  const ResourceSet resources = font_resources("Res/EmbeddedSans.ttf");
+  std::vector<std::string> fetched;
+  const DisplayList list = layout_texts(
+      {text_object({code("A", 0.0f, 0.0f)}), text_object({code("B", 0.0f, 0.0f)})}, &resources,
+      [&fetched](std::string_view entry) {
+        fetched.emplace_back(entry);
+        return std::vector<std::byte>{std::byte{0x00}, std::byte{0x01}, std::byte{0x00}};
+      });
+
+  REQUIRE(list.items.size() == std::size_t{2});
+  const GlyphRunItem* first = std::get_if<GlyphRunItem>(&list.items[0]);
+  const GlyphRunItem* second = std::get_if<GlyphRunItem>(&list.items[1]);
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  CHECK_EQ(first->font_family, std::string("Embedded Sans"));
+  CHECK_EQ(first->embedded_font, 0);
+  CHECK_EQ(second->embedded_font, 0);
+  REQUIRE(list.embedded_fonts.size() == std::size_t{1});
+  CHECK_EQ(list.embedded_fonts[0].family_name, std::string("Embedded Sans"));
+  CHECK_EQ(list.embedded_fonts[0].bytes.size(), std::size_t{3});
+  REQUIRE(fetched.size() == std::size_t{1});
+  CHECK_EQ(fetched[0], std::string("Res/EmbeddedSans.ttf"));
+  CHECK_EQ(list.degraded_font_count, 0);
+}
+
+TEST(layout_text_missing_font_degrades) {
+  // No font table at all: the text still lays out, with the family left for the system
+  // to choose and the degradation counted.
+  const DisplayList list = layout_text(text_object({code("A", 0.0f, 0.0f)}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->font_family, std::string());
+  CHECK_EQ(run->embedded_font, -1);
+  CHECK_EQ(list.degraded_font_count, 1);
+}
+
+TEST(layout_text_failed_font_fetch_degrades) {
+  // The document names an embedded font the package does not ship: a degraded run, not
+  // a failed page.
+  const ResourceSet resources = font_resources("Res/Missing.ttf");
+  const DisplayList list = layout_text(text_object({code("A", 0.0f, 0.0f)}), &resources,
+                                       [](std::string_view) -> std::vector<std::byte> {
+                                         throw std::runtime_error("entry not found");
+                                       });
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  // The family is still known, so the renderer can try the system font of that name.
+  CHECK_EQ(run->font_family, std::string("Embedded Sans"));
+  CHECK_EQ(run->embedded_font, -1);
+  CHECK(list.embedded_fonts.empty());
+  CHECK_EQ(list.degraded_font_count, 1);
+}
