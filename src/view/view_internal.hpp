@@ -1,0 +1,183 @@
+#pragma once
+
+// The control's own model: one ViewCore per window, reached through the window's
+// GWLP_USERDATA and handed out as the opaque ofd_view the C API exposes.
+//
+// The window class, the message handling and the painting live in view.cpp; the C API in
+// src/api/ofdview_api.cpp is only the exception-free surface over this. Tests reach in here
+// as well, because the parts that cannot be provoked from outside -- a device reset, a DPI
+// change without a monitor that has one -- are the parts worth pinning.
+
+// The control measures in pixels and does its own DPI scaling (zoom times DPI over 96), so
+// windows.h's min/max macros must not shadow std::min/std::max in the sources that include
+// this header. The public header is included after them for the same reason.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <d2d1_1.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include "ofd/display_list.hpp"
+#include "ofd/package.hpp"
+#include "ofd/resources.hpp"
+#include "ofdview/ofdview.h"
+#include "render/d2d_device.hpp"
+#include "render/d2d_renderer.hpp"
+#include "render/font_provider.hpp"
+#include "render/image_cache.hpp"
+
+namespace ofd::ui {
+
+// How the control was configured, without the C API's struct_size compatibility field.
+struct ViewOptions {
+  std::uint32_t background_argb{0xFFFFFFFFu};
+  float page_gap_dip{12.0f};
+};
+
+// One laid-out page, kept so a repaint does not lay out again.
+struct CachedPage {
+  int index{-1};
+  ofd::DisplayList list;
+};
+
+struct ViewCore {
+  // What WM_SIZE leaves the zoom at: Manual means the host set the zoom itself and a resize
+  // must not change it.
+  enum class FitMode { Manual, Width, Page };
+
+  HWND hwnd{nullptr};
+  ViewOptions options;
+  // The open document. Optional because Package is move-only with no empty state, and "no
+  // document" is what a control that was created but not opened holds.
+  std::optional<ofd::Package> package;
+  ofd::ResourceSet resources;
+
+  int current_page{0};
+  float zoom{1.0f};
+  // Where the document is scrolled to, in DIP. Task 14 moves it; the paint loop reads it.
+  float scroll_y_dip{0.0f};
+  FitMode fit_mode{FitMode::Width};
+  UINT dpi{96};
+  int client_width{0};
+  int client_height{0};
+  // Top of each page in DIP, from the sizes Document.xml declares for them, so the paint loop
+  // can place a page without laying out every page before it.
+  std::vector<float> page_tops_dip;
+
+  // Everything device-bound. Declared device first, so the caches built on it are destroyed
+  // before the device they belong to: an image bitmap outliving its device is a leak of
+  // device memory, not a crash, but it is still wrong.
+  std::unique_ptr<render::D2dDevice> device;
+  std::unique_ptr<render::FontProvider> fonts;
+  std::unique_ptr<render::ImageCache> images;
+  std::unique_ptr<render::D2dRenderer> renderer;
+  // The swap chain's buffers are client-sized pixels; a flip-model chain forbids anything
+  // holding a back-buffer reference across Present(), so the target is made per frame and is
+  // not kept here.
+  Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain;
+  int buffer_width{0};
+  int buffer_height{0};
+
+  std::string last_error;
+  // The three most recently laid-out pages, newest last.
+  std::vector<CachedPage> page_cache;
+
+  // Test seam: the next on_paint() reports D2DERR_RECREATE_TARGET before it paints anything,
+  // which is the failure a real device reset ends a frame with. The recovery it drives is the
+  // real one.
+  bool inject_device_loss{false};
+
+  // Makes a control as a child of `parent`, with its device and the window around it. Throws
+  // std::runtime_error when Windows or Direct3D refuses; the window owns the core from then on
+  // -- WM_NCDESTROY deletes it -- so the caller must not delete it.
+  static ViewCore* create(HWND parent, const ViewOptions& options);
+
+  ViewCore() = default;
+  ViewCore(const ViewCore&) = delete;
+  ViewCore& operator=(const ViewCore&) = delete;
+  ~ViewCore() = default;
+
+  int page_count() const noexcept;
+  float dpi_scale() const noexcept { return static_cast<float>(dpi) / 96.0f; }
+
+  // Opens `path` as the document. Throws PackageError when it cannot be read.
+  void open(const std::wstring& path);
+  void close();
+  void go_to_page(int index);
+  void set_zoom(float value);
+  void fit(ofd_fit_mode mode);
+
+  // Repaints the client area into the swap chain. A lost device is rebuilt and the frame
+  // painted again once; a failure is recorded in last_error rather than thrown, because this
+  // runs inside WM_PAINT.
+  void on_paint();
+  void on_size(int width, int height);
+  // `new_dpi` is what WM_DPICHANGED carried; the client size is the one the control now has.
+  void on_dpi_changed(UINT new_dpi, int width, int height);
+
+  // Recomputes the page tops and, while a fit mode is on, the zoom.
+  void relayout();
+
+  // One page laid out, from the cache when it is there. The reference is valid until the next
+  // call. Throws PackageError when the page cannot be read.
+  const ofd::DisplayList& page_list(int index);
+
+  // Releases the swap chain, which the window does before it dies: a flip-model chain must not
+  // outlive the window it presents to.
+  void release_swap_chain() noexcept;
+
+ private:
+  void apply_client_size(int width, int height);
+  void apply_fit();
+  float page_width_dip(int index) const;
+  float page_height_dip(int index) const;
+  void invalidate() const;
+
+  // Device-bound objects: created together, thrown away together, because a cached bitmap
+  // belongs to the resource domain of the device that made it.
+  void create_device_objects();
+  void release_device_objects() noexcept;
+  // The font provider and the image cache, rebuilt on the current device; both are
+  // document-scoped as well -- font registrations are append-only and image entries are keyed
+  // by resource id -- so a new document must not inherit the previous one's.
+  void create_render_objects();
+
+  void create_swap_chain(int width, int height);
+  HRESULT resize_swap_chain(int width, int height) noexcept;
+
+  HRESULT paint_frame();
+  HRESULT paint_pages();
+  bool recreate_device();
+};
+
+// The control object behind the opaque handle. The C API hands the core itself out, so the two
+// are the same address.
+inline ViewCore* core_of(ofd_view* handle) noexcept {
+  return reinterpret_cast<ViewCore*>(handle);
+}
+
+// Paints one page into an offscreen bitmap the CPU can read: a target bitmap on the view's own
+// device context, copied into a CPU-readable bitmap and mapped -- the path the renderer's pixel
+// tests read back through. `zoom` is the caller's, not the view's, and the view's DPI is
+// applied on top of it, so the bitmap is what the control would show at that zoom. The result
+// is `*w` by `*h` pixels, `*stride` bytes per row of a tightly packed 32bpp PBGRA buffer (the
+// byte order a 0xAARRGGBB word stores), cleared to the view's background colour first.
+//
+// Returns false -- with the out parameters zeroed and the buffer empty -- when there is no
+// document, the page is out of range, or Direct2D fails. Unused by the control itself; this is
+// what the export API in Task 15 wraps and what the control's tests assert on.
+bool render_page_to_bitmap(ViewCore& view, int page, float zoom, int* w, int* h, int* stride,
+                           std::vector<std::uint8_t>* out);
+
+}  // namespace ofd::ui

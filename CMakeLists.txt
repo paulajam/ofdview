@@ -21,13 +21,17 @@ add_library(ofdview STATIC src/ofd/placeholder.cpp src/ofd/inflate.cpp src/ofd/z
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/render/d2d_device.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
-                             src/render/image_cache.cpp)
-target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+                             src/render/image_cache.cpp src/view/view.cpp
+                             src/api/ofdview_api.cpp)
+target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+                                        ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
 # Direct2D, DirectWrite, WIC and the D3D11/DXGI device they sit on are Windows system
-# libraries; ole32 is COM, which WIC and the imaging formats need.
+# libraries; ole32 is COM, which WIC and the imaging formats need. user32 and gdi32 are the
+# window itself, gdi32 the BeginPaint/EndPaint pair around a frame. shlwapi is the export
+# path's later dependency.
 target_link_libraries(ofdview PUBLIC ofd_pugixml d2d1 dwrite windowscodecs ole32 d3d11 dxgi
-                              PRIVATE ofd_zlib)
+                              user32 gdi32 shlwapi PRIVATE ofd_zlib)
 if(MSVC)
   # /utf-8: sources are pure ASCII, but the compiler's default code page would still
   # turn one stray non-ASCII byte into a C4819 diagnostic that /WX rejects.

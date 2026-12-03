@@ -1,0 +1,209 @@
+// The public C API: the only entry points the outside world has into the control.
+//
+// This file holds no policy of its own. It reads the caller's options, calls the ViewCore and
+// turns an exception into an ofd_status -- the boundary is exception-free on purpose, because
+// a C caller has nowhere to catch one. Every exported function is wrapped that way, including
+// the ones whose return type cannot carry a status: they answer 0, null or an empty string.
+
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <stdexcept>
+#include <string>
+
+#include "ofd/content.hpp"
+#include "ofd/package.hpp"
+#include "view/view_internal.hpp"
+
+namespace {
+
+using ofd::ui::ViewCore;
+
+// Reads the caller's options structure, honouring struct_size: a field past the end of what
+// the caller's header knows about is past the end of what it allocated, so it keeps the
+// default instead of being read.
+ofd::ui::ViewOptions resolve_options(const ofd_view_options* options) {
+  ofd::ui::ViewOptions resolved;
+  if (options == nullptr) {
+    return resolved;
+  }
+  const std::size_t known = options->struct_size;
+  if (known >= offsetof(ofd_view_options, background_argb) + sizeof(std::uint32_t)) {
+    resolved.background_argb = options->background_argb;
+  }
+  if (known >= offsetof(ofd_view_options, page_gap_dip) + sizeof(std::uint32_t)) {
+    resolved.page_gap_dip = static_cast<float>(options->page_gap_dip);
+  }
+  return resolved;
+}
+
+ofd_status open_view(ViewCore* core, const wchar_t* utf16_path) {
+  if (core == nullptr || utf16_path == nullptr) {
+    return OFD_E_INVALID_ARG;
+  }
+  try {
+    core->open(utf16_path);
+    return OFD_OK;
+  } catch (const ofd::PackageError& error) {
+    core->last_error = error.what();
+    return OFD_E_OPEN_FAILED;
+  } catch (const ofd::ContentError& error) {
+    core->last_error = error.what();
+    return OFD_E_PARSE_FAILED;
+  } catch (const std::bad_alloc&) {
+    core->last_error = "out of memory while opening the document";
+    return OFD_E_NO_MEMORY;
+  } catch (const std::exception& error) {
+    core->last_error = error.what();
+    return OFD_E_OPEN_FAILED;
+  }
+}
+
+// Records a failure the way the API reports it: the text of the exception that carried it, or
+// a fixed sentence for the exceptions that carry none.
+void note_failure(ViewCore* core, const char* fallback) noexcept {
+  try {
+    core->last_error = fallback;
+  } catch (...) {
+  }
+}
+
+}  // namespace
+
+extern "C" {
+
+ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out) {
+  if (out == nullptr) {
+    return OFD_E_INVALID_ARG;
+  }
+  *out = nullptr;
+  if (parent == nullptr || ::IsWindow(parent) == FALSE) {
+    return OFD_E_INVALID_ARG;
+  }
+  try {
+    ofd::ui::ViewCore* const core = ViewCore::create(parent, resolve_options(options));
+    *out = reinterpret_cast<ofd_view*>(core);
+    return OFD_OK;
+  } catch (const std::bad_alloc&) {
+    return OFD_E_NO_MEMORY;
+  } catch (...) {
+    // The device or the window could not be made, and there is no view to record why on.
+    return OFD_E_RENDER_FAILED;
+  }
+}
+
+void ofd_view_destroy(ofd_view* view) {
+  try {
+    ViewCore* const core = ofd::ui::core_of(view);
+    if (core == nullptr) {
+      return;
+    }
+    if (core->hwnd != nullptr) {
+      // The window owns the core: its WM_NCDESTROY deletes it. A DestroyWindow from another
+      // thread fails instead, which leaves both alone rather than freeing underneath a window
+      // that is still alive.
+      ::DestroyWindow(core->hwnd);
+      return;
+    }
+    delete core;
+  } catch (...) {
+  }
+}
+
+HWND ofd_view_hwnd(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  return core != nullptr ? core->hwnd : nullptr;
+}
+
+ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path) {
+  try {
+    return open_view(ofd::ui::core_of(view), utf16_path);
+  } catch (...) {
+    return OFD_E_OPEN_FAILED;
+  }
+}
+
+void ofd_view_close(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return;
+  }
+  try {
+    core->close();
+  } catch (const std::exception& error) {
+    note_failure(core, error.what());
+  } catch (...) {
+    note_failure(core, "the document could not be closed");
+  }
+}
+
+int ofd_view_page_count(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  return core != nullptr ? core->page_count() : 0;
+}
+
+ofd_status ofd_view_go_to_page(ofd_view* view, int index0) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return OFD_E_INVALID_ARG;
+  }
+  try {
+    core->go_to_page(index0);
+    return OFD_OK;
+  } catch (const std::invalid_argument&) {
+    note_failure(core, "no document is open");
+    return OFD_E_INVALID_ARG;
+  } catch (const std::out_of_range& error) {
+    note_failure(core, error.what());
+    return OFD_E_INVALID_ARG;
+  } catch (...) {
+    note_failure(core, "the page could not be shown");
+    return OFD_E_RENDER_FAILED;
+  }
+}
+
+int ofd_view_current_page(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  return core != nullptr ? core->current_page : 0;
+}
+
+void ofd_view_set_zoom(ofd_view* view, float zoom) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return;
+  }
+  try {
+    core->set_zoom(zoom);
+  } catch (...) {
+    note_failure(core, "the zoom could not be set");
+  }
+}
+
+float ofd_view_zoom(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  return core != nullptr ? core->zoom : 1.0f;
+}
+
+ofd_status ofd_view_fit(ofd_view* view, ofd_fit_mode mode) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return OFD_E_INVALID_ARG;
+  }
+  try {
+    core->fit(mode);
+    return OFD_OK;
+  } catch (const std::invalid_argument&) {
+    note_failure(core, "unknown fit mode");
+    return OFD_E_INVALID_ARG;
+  } catch (...) {
+    note_failure(core, "the page could not be fitted");
+    return OFD_E_RENDER_FAILED;
+  }
+}
+
+const char* ofd_view_last_error(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  return core != nullptr ? core->last_error.c_str() : "";
+}
+
+}  // extern "C"

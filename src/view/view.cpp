@@ -1,0 +1,723 @@
+#include "view/view_internal.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "ofd/content.hpp"
+#include "ofd/layout.hpp"
+#include "ofd/units.hpp"
+
+namespace ofd::ui {
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+constexpr wchar_t kWindowClassName[] = L"OfdViewControl";
+constexpr float kMinZoom = 0.1f;
+constexpr float kMaxZoom = 8.0f;
+constexpr std::size_t kPageCacheLimit = 3;
+// What a window without a usable DPI is measured at, and the DPI the device context works in.
+constexpr UINT kBaseDpi = 96;
+// The colour a page-less control clears to when the host asked for nothing specific.
+constexpr std::uint32_t kDefaultBackground = 0xFFFFFFFFu;
+
+[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
+  char code[16];
+  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
+  throw std::runtime_error(std::string(what) + " failed (HRESULT " + code + ')');
+}
+
+void check(HRESULT hr, const char* what) {
+  if (FAILED(hr)) {
+    throw_hresult(what, hr);
+  }
+}
+
+std::string hresult_text(const char* what, HRESULT hr) {
+  char code[16];
+  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
+  return std::string(what) + " failed (HRESULT " + code + ')';
+}
+
+// The three ways a disappearing device reaches the control: Direct2D says the target has to be
+// recreated, DXGI says the device was removed or reset. All three are answered the same way --
+// every device-bound object is thrown away and rebuilt -- because the font provider and the
+// image cache belong to the device that made them.
+bool is_device_lost(HRESULT hr) noexcept {
+  return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||
+         hr == DXGI_ERROR_DEVICE_RESET;
+}
+
+// The display list carries 0xAARRGGBB; Direct2D wants the four components separately.
+D2D1_COLOR_F color_from_argb(std::uint32_t argb) noexcept {
+  return D2D1_COLOR_F{static_cast<float>((argb >> 16) & 0xFFu) / 255.0f,
+                      static_cast<float>((argb >> 8) & 0xFFu) / 255.0f,
+                      static_cast<float>(argb & 0xFFu) / 255.0f,
+                      static_cast<float>((argb >> 24) & 0xFFu) / 255.0f};
+}
+
+UINT dpi_of(HWND hwnd) noexcept {
+  const UINT dpi = hwnd != nullptr ? ::GetDpiForWindow(hwnd) : 0;
+  return dpi != 0 ? dpi : kBaseDpi;
+}
+
+float clamp_zoom(float value) noexcept {
+  if (!std::isfinite(value)) {
+    return 1.0f;
+  }
+  return std::clamp(value, kMinZoom, kMaxZoom);
+}
+
+// A canvas smaller than one pixel still needs a pixel, and the pixel count is what a target
+// bitmap has to be.
+int canvas_pixels(float dip, float scale) noexcept {
+  const int pixels = static_cast<int>(std::lround(dip * scale));
+  return pixels > 0 ? pixels : 1;
+}
+
+D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options,
+                                         D2D1_ALPHA_MODE alpha_mode) noexcept {
+  return D2D1::BitmapProperties1(
+      options, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha_mode), 96.0f, 96.0f);
+}
+
+LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+bool register_window_class() {
+  // A second view of the same process finds the class already registered, which is not a
+  // failure: the class is the process's, not the view's.
+  static const bool registered = [] {
+    WNDCLASSEXW window_class{};
+    window_class.cbSize = sizeof window_class;
+    // CS_HREDRAW and CS_VREDRAW repaint the whole client on a resize, and CS_DBLCLKS has the
+    // system report double clicks, which page selection will need.
+    window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    window_class.lpfnWndProc = &view_window_proc;
+    window_class.hInstance = ::GetModuleHandleW(nullptr);
+    // No class cursor: the host's own cursor shows over the pages until the control starts
+    // managing one of its own.
+    window_class.hCursor = nullptr;
+    // Every pixel comes from the paint handler, which erases with the background colour itself.
+    window_class.hbrBackground = nullptr;
+    window_class.lpszClassName = kWindowClassName;
+    return ::RegisterClassExW(&window_class) != 0 ||
+           ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+  }();
+  return registered;
+}
+
+ViewCore* core_of_window(HWND hwnd) noexcept {
+  return reinterpret_cast<ViewCore*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+}
+
+}  // namespace
+
+int ViewCore::page_count() const noexcept {
+  return package ? static_cast<int>(package->pages().size()) : 0;
+}
+
+float ViewCore::page_width_dip(int index) const {
+  return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].width_mm);
+}
+
+float ViewCore::page_height_dip(int index) const {
+  return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].height_mm);
+}
+
+void ViewCore::invalidate() const {
+  if (hwnd != nullptr) {
+    ::InvalidateRect(hwnd, nullptr, FALSE);
+  }
+}
+
+ViewCore* ViewCore::create(HWND parent, const ViewOptions& options) {
+  if (!register_window_class()) {
+    throw std::runtime_error("the control's window class could not be registered");
+  }
+
+  auto core = std::make_unique<ViewCore>();
+  core->options = options;
+  // A control inherits the DPI of the monitor its parent is on; WM_DPICHANGED corrects this
+  // as soon as either moves to another one.
+  core->dpi = dpi_of(parent);
+  core->create_device_objects();
+
+  const HWND hwnd = ::CreateWindowExW(0, kWindowClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0,
+                                     0, parent, nullptr, ::GetModuleHandleW(nullptr), core.get());
+  if (hwnd == nullptr) {
+    throw std::runtime_error("the control window could not be created");
+  }
+  core->hwnd = hwnd;
+  return core.release();
+}
+
+void ViewCore::open(const std::wstring& path) {
+  ofd::Package opened = ofd::Package::open_file(std::filesystem::path(path));
+  ofd::ResourceSet opened_resources = ofd::load_resources(opened);
+  // Neither table survives a document change (see create_render_objects), and the previous
+  // document's laid-out pages are stale the moment the package is replaced. Both are rebuilt
+  // before the new document is committed, so nothing half-opened is left behind.
+  create_render_objects();
+  package = std::move(opened);
+  resources = std::move(opened_resources);
+
+  current_page = 0;
+  scroll_y_dip = 0.0f;
+  page_cache.clear();
+  relayout();
+  invalidate();
+}
+
+void ViewCore::close() {
+  package.reset();
+  resources = ofd::ResourceSet{};
+  page_cache.clear();
+  page_tops_dip.clear();
+  current_page = 0;
+  scroll_y_dip = 0.0f;
+  zoom = 1.0f;
+  create_render_objects();
+  invalidate();
+}
+
+void ViewCore::go_to_page(int index) {
+  if (!package) {
+    throw std::invalid_argument("no document is open");
+  }
+  if (index < 0 || index >= page_count()) {
+    throw std::out_of_range("page index out of range");
+  }
+  current_page = index;
+  scroll_y_dip = index < static_cast<int>(page_tops_dip.size())
+                     ? page_tops_dip[static_cast<std::size_t>(index)]
+                     : 0.0f;
+  // Furthest change first: another page is another width, and a fit mode has to follow it.
+  relayout();
+  invalidate();
+}
+
+void ViewCore::set_zoom(float value) {
+  zoom = clamp_zoom(value);
+  // A host that sets the zoom has said what it wants the page to be; a resize must not undo it.
+  fit_mode = FitMode::Manual;
+  invalidate();
+}
+
+void ViewCore::fit(ofd_fit_mode mode) {
+  switch (mode) {
+    case OFD_FIT_WIDTH:
+      fit_mode = FitMode::Width;
+      relayout();
+      break;
+    case OFD_FIT_PAGE:
+      fit_mode = FitMode::Page;
+      relayout();
+      break;
+    case OFD_FIT_ACTUAL:
+      fit_mode = FitMode::Manual;
+      zoom = 1.0f;
+      break;
+    default:
+      throw std::invalid_argument("unknown fit mode");
+  }
+  invalidate();
+}
+
+void ViewCore::relayout() {
+  page_tops_dip.clear();
+  if (package) {
+    page_tops_dip.reserve(package->pages().size());
+    float top = 0.0f;
+    for (const ofd::PageInfo& page : package->pages()) {
+      page_tops_dip.push_back(top);
+      top += ofd::mm_to_dip(page.height_mm) + options.page_gap_dip;
+    }
+  }
+  apply_fit();
+}
+
+void ViewCore::apply_fit() {
+  if (!package || page_count() == 0 || fit_mode == FitMode::Manual) {
+    return;
+  }
+  if (client_width <= 0 || client_height <= 0) {
+    return;
+  }
+
+  const int index = std::clamp(current_page, 0, page_count() - 1);
+  const float width_dip = page_width_dip(index);
+  if (!(width_dip > 0.0f)) {
+    return;
+  }
+  // The fit is measured against the client area in DIP, so the zoom it produces is the same at
+  // every DPI and the page still fills the window after a monitor change.
+  const float client_dip_width = static_cast<float>(client_width) / dpi_scale();
+  float value = client_dip_width / width_dip;
+  const float height_dip = page_height_dip(index);
+  if (fit_mode == FitMode::Page && height_dip > 0.0f) {
+    const float client_dip_height = static_cast<float>(client_height) / dpi_scale();
+    value = std::min(value, client_dip_height / height_dip);
+  }
+  zoom = clamp_zoom(value);
+}
+
+const ofd::DisplayList& ViewCore::page_list(int index) {
+  if (!package) {
+    throw std::logic_error("no document is open");
+  }
+  for (const CachedPage& cached : page_cache) {
+    if (cached.index == index) {
+      return cached.list;
+    }
+  }
+  if (index < 0 || index >= page_count()) {
+    throw std::out_of_range("page index out of range");
+  }
+
+  // The page's content and the resources it names, laid out once. layout_page degrades an item
+  // it cannot resolve instead of failing, so the only throw here is a page the package cannot
+  // read at all.
+  const std::vector<ofd::PageInfo>& pages = package->pages();
+  const auto page0 = static_cast<std::size_t>(index);
+  const ofd::PageContent content =
+      ofd::parse_content(package->page_content_xml(page0), resources);
+  ofd::Package* const document = &*package;
+  ofd::LayoutInput input;
+  input.content = &content;
+  input.page = &pages[page0];
+  input.res = &resources;
+  input.fetch_entry = [document](std::string_view entry) {
+    return document->read_entry(entry);
+  };
+
+  if (page_cache.size() >= kPageCacheLimit) {
+    page_cache.erase(page_cache.begin());
+  }
+  page_cache.push_back(CachedPage{index, ofd::layout_page(input)});
+  return page_cache.back().list;
+}
+
+void ViewCore::create_device_objects() {
+  release_device_objects();
+  auto created = std::make_unique<render::D2dDevice>(render::D2dDevice::create());
+  // The control scales DPI itself -- every paint hands the renderer `zoom * dpi / 96` -- so the
+  // context works in pixels and one DIP is one pixel on the targets made from it.
+  created->context()->SetDpi(static_cast<float>(kBaseDpi), static_cast<float>(kBaseDpi));
+  device = std::move(created);
+  create_render_objects();
+}
+
+void ViewCore::create_render_objects() {
+  // Reverse order of construction: the renderer borrows the two below it.
+  renderer.reset();
+  images.reset();
+  fonts.reset();
+  if (!device) {
+    return;
+  }
+  fonts = std::make_unique<render::FontProvider>(*device);
+  images = std::make_unique<render::ImageCache>(*device);
+  renderer = std::make_unique<render::D2dRenderer>(*device, fonts.get(), images.get());
+}
+
+void ViewCore::release_device_objects() noexcept {
+  renderer.reset();
+  images.reset();
+  fonts.reset();
+  device.reset();
+}
+
+void ViewCore::release_swap_chain() noexcept {
+  swap_chain.Reset();
+  buffer_width = 0;
+  buffer_height = 0;
+}
+
+void ViewCore::create_swap_chain(int width, int height) {
+  if (!device) {
+    throw std::runtime_error("the control has no device to paint with");
+  }
+  if (width <= 0 || height <= 0) {
+    throw std::runtime_error("the control's client area is empty");
+  }
+
+  // The factory behind the device's adapter: CreateSwapChainForHwnd is an IDXGIFactory2 call,
+  // and the swap chain has to be made from this DXGI device, or no target built from its back
+  // buffer would share the resource domain of the image cache.
+  ComPtr<IDXGIAdapter> adapter;
+  check(device->dxgi_device()->GetAdapter(adapter.GetAddressOf()), "IDXGIDevice::GetAdapter");
+  ComPtr<IDXGIFactory2> factory;
+  check(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())),
+        "IDXGIAdapter::GetParent(IDXGIFactory2)");
+
+  DXGI_SWAP_CHAIN_DESC1 description{};
+  description.Width = static_cast<UINT>(width);
+  description.Height = static_cast<UINT>(height);
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  description.Stereo = FALSE;
+  description.SampleDesc.Count = 1;
+  description.SampleDesc.Quality = 0;
+  description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  description.BufferCount = 2;
+  description.Scaling = DXGI_SCALING_STRETCH;
+  // A flip model, and no alpha with the desktop: the Direct2D target built from the back
+  // buffer is then a plain B8G8R8A8 surface, the same one the cached image bitmaps live in.
+  description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+  description.Flags = 0;
+
+  ComPtr<IDXGISwapChain1> created;
+  check(factory->CreateSwapChainForHwnd(device->d3d_device(), hwnd, &description, nullptr,
+                                       nullptr, created.GetAddressOf()),
+        "IDXGIFactory2::CreateSwapChainForHwnd");
+  swap_chain = std::move(created);
+  buffer_width = width;
+  buffer_height = height;
+}
+
+HRESULT ViewCore::resize_swap_chain(int width, int height) noexcept {
+  if (!swap_chain || width <= 0 || height <= 0) {
+    return S_OK;
+  }
+  if (width == buffer_width && height == buffer_height) {
+    return S_OK;
+  }
+  // A flip-model chain allows nothing to hold the back buffer across this call; the frame's
+  // target is released before Present(), so there is never one outstanding here.
+  const HRESULT hr = swap_chain->ResizeBuffers(0, static_cast<UINT>(width),
+                                               static_cast<UINT>(height),
+                                               DXGI_FORMAT_UNKNOWN, 0);
+  if (SUCCEEDED(hr)) {
+    buffer_width = width;
+    buffer_height = height;
+  }
+  return hr;
+}
+
+void ViewCore::apply_client_size(int width, int height) {
+  client_width = width > 0 ? width : 0;
+  client_height = height > 0 ? height : 0;
+
+  if (swap_chain != nullptr) {
+    const HRESULT hr = resize_swap_chain(client_width, client_height);
+    // A lost device is left to the next paint, which rebuilds it; anything else is worth
+    // reporting, because the window will show the old size until it is fixed.
+    if (FAILED(hr) && !is_device_lost(hr) && last_error.empty()) {
+      last_error = hresult_text("resizing the swap chain", hr);
+    }
+  }
+  relayout();
+  invalidate();
+}
+
+void ViewCore::on_size(int width, int height) { apply_client_size(width, height); }
+
+void ViewCore::on_dpi_changed(UINT new_dpi, int width, int height) {
+  dpi = new_dpi != 0 ? new_dpi : kBaseDpi;
+  // The buffers are client-sized pixels, so a DPI change only matters through the zoom and the
+  // page offsets; WM_SIZE has already resized them, and this re-lays out at the new scale.
+  apply_client_size(width, height);
+}
+
+void ViewCore::on_paint() {
+  HRESULT hr = paint_frame();
+  // A device reset ends the frame with D2DERR_RECREATE_TARGET, or takes the whole device with
+  // it. Everything device-bound -- the font provider and the image cache included, their
+  // bitmaps belong to the old device -- is rebuilt, and the frame is painted once more.
+  if (is_device_lost(hr) && recreate_device()) {
+    hr = paint_frame();
+  }
+  if (FAILED(hr) && last_error.empty()) {
+    last_error = hresult_text("painting the control", hr);
+  }
+}
+
+bool ViewCore::recreate_device() {
+  // The swap chain was made from the device that just left; it cannot outlive it.
+  release_swap_chain();
+  try {
+    create_device_objects();
+  } catch (const std::exception& error) {
+    last_error = std::string("the graphics device could not be recreated: ") + error.what();
+    return false;
+  } catch (...) {
+    last_error = "the graphics device could not be recreated";
+    return false;
+  }
+  return true;
+}
+
+HRESULT ViewCore::paint_frame() {
+  if (hwnd == nullptr || client_width <= 0 || client_height <= 0) {
+    return S_OK;
+  }
+  if (inject_device_loss) {
+    inject_device_loss = false;
+    return D2DERR_RECREATE_TARGET;
+  }
+  if (!device) {
+    try {
+      create_device_objects();
+    } catch (const std::exception& error) {
+      last_error = std::string("the graphics device could not be created: ") + error.what();
+      return E_FAIL;
+    }
+  }
+
+  if (!swap_chain) {
+    try {
+      create_swap_chain(client_width, client_height);
+    } catch (const std::exception& error) {
+      last_error = error.what();
+      return E_FAIL;
+    }
+  } else {
+    const HRESULT resized = resize_swap_chain(client_width, client_height);
+    if (FAILED(resized)) {
+      return resized;
+    }
+  }
+
+  ID2D1DeviceContext* const context = device->context();
+  // One frame: take the current back buffer, bind it as the target, draw, and let both go again
+  // before Present(). A flip-model chain must not be presenting while anything still holds the
+  // buffer, which is why the target is a local and not a member kept between frames.
+  ComPtr<IDXGISurface> surface;
+  HRESULT hr = swap_chain->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
+  if (FAILED(hr)) {
+    return hr;
+  }
+  ComPtr<ID2D1Bitmap1> target;
+  const D2D1_BITMAP_PROPERTIES1 properties =
+      pixel_properties(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                       D2D1_ALPHA_MODE_IGNORE);
+  hr = context->CreateBitmapFromDxgiSurface(surface.Get(), &properties, target.GetAddressOf());
+  if (FAILED(hr)) {
+    return hr;
+  }
+
+  context->SetTarget(target.Get());
+  hr = paint_pages();
+  context->SetTarget(nullptr);
+  target.Reset();
+  surface.Reset();
+  if (FAILED(hr)) {
+    return hr;
+  }
+  return swap_chain->Present(1, 0);
+}
+
+HRESULT ViewCore::paint_pages() {
+  ID2D1DeviceContext* const context = device->context();
+  context->BeginDraw();
+  context->Clear(color_from_argb(options.background_argb));
+
+  HRESULT result = S_OK;
+  try {
+    const float scale = zoom * dpi_scale();
+    // Only the pages the client area shows are laid out: a document with a thousand pages must
+    // not cost a thousand layouts to paint one.
+    const float view_top = scroll_y_dip;
+    const float view_bottom = view_top + static_cast<float>(client_height) / dpi_scale();
+    for (int index = 0; renderer != nullptr && index < page_count(); ++index) {
+      const float top = index < static_cast<int>(page_tops_dip.size())
+                            ? page_tops_dip[static_cast<std::size_t>(index)]
+                            : 0.0f;
+      if (top + page_height_dip(index) <= view_top || top >= view_bottom) {
+        continue;
+      }
+
+      const ofd::DisplayList* list = nullptr;
+      try {
+        list = &page_list(index);
+      } catch (const std::exception& error) {
+        // One page the package cannot read must not cost the pages around it.
+        last_error = "page " + std::to_string(index + 1) + ": " + error.what();
+        continue;
+      }
+      // The page's place in the document travels as the target's transform; the renderer
+      // composes it with its own DIP-to-pixel scale, so the page is drawn scaled at that offset.
+      context->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, top - view_top));
+      renderer->draw(*list, context, scale);
+    }
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
+  } catch (const std::exception& error) {
+    // The renderer leaves a target it failed on half drawn, so the frame ends here. EndDraw
+    // below reports the device behind it, which is what the caller checks for.
+    last_error = error.what();
+    result = E_FAIL;
+  }
+
+  const HRESULT ended = context->EndDraw();
+  return FAILED(ended) ? ended : result;
+}
+
+bool render_page_to_bitmap(ViewCore& view, int page, float zoom, int* w, int* h, int* stride,
+                           std::vector<std::uint8_t>* out) {
+  if (w == nullptr || h == nullptr || stride == nullptr || out == nullptr) {
+    return false;
+  }
+  *w = 0;
+  *h = 0;
+  *stride = 0;
+  out->clear();
+  if (view.device == nullptr || view.renderer == nullptr || !view.package) {
+    return false;
+  }
+  if (page < 0 || page >= view.page_count() || !(zoom > 0.0f) || !std::isfinite(zoom)) {
+    return false;
+  }
+
+  ID2D1DeviceContext* const context = view.device->context();
+  // Puts the context back the way it was found, so a helper the tests call between paints
+  // leaves nothing behind -- target, transform and draw session alike.
+  struct Restore {
+    explicit Restore(ID2D1DeviceContext* context) : target_context(context) {
+      target_context->GetTarget(previous_target.GetAddressOf());
+      target_context->GetTransform(&previous_transform);
+    }
+    ID2D1DeviceContext* target_context;
+    ComPtr<ID2D1Image> previous_target;
+    D2D1_MATRIX_3X2_F previous_transform{};
+    bool draw_open{false};
+    ~Restore() {
+      if (draw_open) {
+        static_cast<void>(target_context->EndDraw());
+      }
+      target_context->SetTransform(previous_transform);
+      target_context->SetTarget(previous_target.Get());
+    }
+  } restore(context);
+
+  try {
+    const ofd::DisplayList& list = view.page_list(page);
+    const float scale = zoom * view.dpi_scale();
+    const int width = canvas_pixels(list.width_dip, scale);
+    const int height = canvas_pixels(list.height_dip, scale);
+    const D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(width),
+                                        static_cast<UINT32>(height));
+
+    ComPtr<ID2D1Bitmap1> target;
+    check(context->CreateBitmap(size, nullptr, 0,
+                               pixel_properties(D2D1_BITMAP_OPTIONS_TARGET,
+                                                D2D1_ALPHA_MODE_PREMULTIPLIED),
+                               target.GetAddressOf()),
+          "ID2D1DeviceContext::CreateBitmap(target)");
+
+    context->SetTarget(target.Get());
+
+    context->BeginDraw();
+    restore.draw_open = true;
+    context->Clear(color_from_argb(view.options.background_argb));
+    view.renderer->draw(list, context, scale);
+    const HRESULT ended = context->EndDraw();
+    restore.draw_open = false;
+    check(ended, "ID2D1DeviceContext::EndDraw");
+
+    // Reading a target back needs a copy into a bitmap the CPU may map.
+    ComPtr<ID2D1Bitmap1> staging;
+    check(context->CreateBitmap(size, nullptr, 0,
+                               pixel_properties(D2D1_BITMAP_OPTIONS_CPU_READ |
+                                                    D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                                D2D1_ALPHA_MODE_PREMULTIPLIED),
+                               staging.GetAddressOf()),
+          "ID2D1DeviceContext::CreateBitmap(staging)");
+    check(staging->CopyFromBitmap(nullptr, target.Get(), nullptr),
+          "ID2D1Bitmap::CopyFromBitmap");
+
+    D2D1_MAPPED_RECT mapped{};
+    check(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped), "ID2D1Bitmap::Map");
+    const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
+    if (mapped.pitch < row_bytes) {
+      static_cast<void>(staging->Unmap());
+      throw std::runtime_error("the mapped bitmap has a stride smaller than its width");
+    }
+    out->resize(row_bytes * static_cast<std::size_t>(height));
+    for (int row = 0; row < height; ++row) {
+      std::memcpy(out->data() + static_cast<std::size_t>(row) * row_bytes,
+                  mapped.bits + static_cast<std::size_t>(row) * mapped.pitch, row_bytes);
+    }
+    check(staging->Unmap(), "ID2D1Bitmap::Unmap");
+
+    *w = width;
+    *h = height;
+    *stride = static_cast<int>(row_bytes);
+    return true;
+  } catch (const std::exception&) {
+    out->clear();
+    *w = 0;
+    *h = 0;
+    *stride = 0;
+    return false;
+  }
+}
+
+namespace {
+
+LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  if (message == WM_NCCREATE) {
+    const auto* const create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+    ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+  }
+  ViewCore* const core = core_of_window(hwnd);
+
+  switch (message) {
+    case WM_NCCREATE:
+      // A control window without a core is not a control: refuse it rather than create one
+      // whose messages have nowhere to go.
+      return core != nullptr ? TRUE : FALSE;
+    case WM_PAINT: {
+      PAINTSTRUCT paint{};
+      ::BeginPaint(hwnd, &paint);
+      if (core != nullptr) {
+        core->on_paint();
+      }
+      ::EndPaint(hwnd, &paint);
+      return 0;
+    }
+    case WM_ERASEBKGND:
+      // The paint handler clears the whole client; letting Windows erase first would only
+      // flicker.
+      return 1;
+    case WM_SIZE:
+      if (core != nullptr) {
+        core->on_size(LOWORD(lparam), HIWORD(lparam));
+      }
+      return 0;
+    case WM_DPICHANGED:
+      if (core != nullptr) {
+        const auto* const suggested = reinterpret_cast<const RECT*>(lparam);
+        if (suggested != nullptr) {
+          ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left,
+                         suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        RECT client{};
+        ::GetClientRect(hwnd, &client);
+        core->on_dpi_changed(HIWORD(wparam), client.right, client.bottom);
+      }
+      return 0;
+    case WM_DESTROY:
+      // The swap chain presents to this window and must not outlive it.
+      if (core != nullptr) {
+        core->release_swap_chain();
+      }
+      return 0;
+    case WM_NCDESTROY:
+      ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+      delete core;
+      return 0;
+    default:
+      break;
+  }
+  return ::DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+}  // namespace
+
+}  // namespace ofd::ui
