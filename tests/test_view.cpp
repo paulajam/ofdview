@@ -275,9 +275,12 @@ TEST(view_open_minimal_package_reports_pages) {
   CHECK_EQ(ofd_view_go_to_page(view.get(), -1), OFD_E_INVALID_ARG);
   CHECK_EQ(ofd_view_current_page(view.get()), 2);
 
+  ofd_view_set_zoom(view.get(), 2.0f);
   ofd_view_close(view.get());
   CHECK_EQ(ofd_view_page_count(view.get()), 0);
   CHECK_EQ(ofd_view_current_page(view.get()), 0);
+  // Closing leaves nothing of the old document behind, the zoom included.
+  CHECK_EQ(ofd_view_zoom(view.get()), 1.0f);
 }
 
 TEST(view_fit_width_uses_client_width) {

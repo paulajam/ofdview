@@ -10,8 +10,9 @@
 // WM_DPICHANGED), so a host that forwards nothing still gets a working control.
 //
 // A view outlives its window. If the host destroys the control's window some other way -- by
-// destroying its parent, which destroys the child with it -- the handle stays valid, reports
-// a null hwnd and an empty document, and still has to be freed with ofd_view_destroy.
+// destroying its parent, which destroys the child with it -- the handle stays valid and keeps
+// answering (a null hwnd, and the page count, page and zoom of the document that was open),
+// and still has to be freed with ofd_view_destroy.
 //
 // Threading: the control is single-threaded, like every Win32 window it is. Every function
 // here must be called on the thread that owns the control's window -- the thread that created
