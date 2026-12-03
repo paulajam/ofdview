@@ -41,6 +41,11 @@
 
 namespace ofd::ui {
 
+// The zoom the control works in. ofd_view_set_zoom() clamps to this pair, and the export keeps to
+// it too: one range, because a bitmap at a zoom the control cannot show is not a page it renders.
+constexpr float kMinZoom = 0.1f;
+constexpr float kMaxZoom = 8.0f;
+
 // The file behind a document could not be read at all -- absent, not a file, unreadable,
 // truncated on the way in. Kept apart from the OFD layer's own errors, which mean the bytes
 // were read and are not a package: the C API reports the two with different statuses.

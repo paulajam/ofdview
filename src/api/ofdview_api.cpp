@@ -29,12 +29,6 @@ using ofd::ui::ViewCore;
 // report -- and a page whose pixels depended on the control's chrome would not be.
 constexpr std::uint32_t kExportBackgroundArgb = 0xFFFFFFFFu;
 
-// The zoom range ofd_view_set_zoom() keeps the control to. The export keeps to it as well: a
-// host asking for a page at a zoom the control cannot show has made a mistake worth reporting,
-// and the bitmap of one it accepted is a size Direct2D can make.
-constexpr float kMinExportZoom = 0.1f;
-constexpr float kMaxExportZoom = 8.0f;
-
 // Reads the caller's options structure, honouring struct_size: a field past the end of what
 // the caller's header knows about is past the end of what it allocated, so it keeps the
 // default instead of being read.
@@ -251,10 +245,11 @@ ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd
   if (core == nullptr) {
     return OFD_E_INVALID_ARG;
   }
-  // A page the document does not have and a zoom the control has no such value for are the
-  // caller's mistake rather than a failure to draw, which is the status ofd_view_go_to_page()
-  // answers an index outside the document with as well.
-  if (!std::isfinite(zoom) || zoom < kMinExportZoom || zoom > kMaxExportZoom ||
+  // A page the document does not have and a zoom outside the control's own range -- ofd::ui's
+  // kMinZoom through kMaxZoom, what ofd_view_set_zoom() clamps to -- are the caller's mistake
+  // rather than a failure to draw, which is the status ofd_view_go_to_page() answers an index
+  // outside the document with as well.
+  if (!std::isfinite(zoom) || zoom < ofd::ui::kMinZoom || zoom > ofd::ui::kMaxZoom ||
       !core->package || index0 < 0 || index0 >= core->page_count()) {
     note_failure(core, "the page could not be rendered: no such page, or no such zoom");
     return OFD_E_INVALID_ARG;

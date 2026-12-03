@@ -21,8 +21,6 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr wchar_t kWindowClassName[] = L"OfdViewControl";
-constexpr float kMinZoom = 0.1f;
-constexpr float kMaxZoom = 8.0f;
 constexpr std::size_t kPageCacheLimit = 3;
 // What a window without a usable DPI is measured at, and the DPI the device context works in.
 constexpr UINT kBaseDpi = 96;
