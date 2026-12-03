@@ -819,9 +819,11 @@ HRESULT ViewCore::paint_pages() {
   try {
     const float scale = zoom * dpi_scale();
     // Only the pages the client area shows are laid out: a document with a thousand pages must
-    // not cost a thousand layouts to paint one.
+    // not cost a thousand layouts to paint one. The client shows in document DIP what it has in
+    // pixels divided by the scale the pages are painted at -- a zoomed-out page puts more of the
+    // document on screen than the client has rows, so the band cannot be measured in client DIP.
     const float view_top = scroll_y_dip;
-    const float view_bottom = view_top + static_cast<float>(client_height) / dpi_scale();
+    const float view_bottom = view_top + static_cast<float>(client_height) / scale;
     if (renderer != nullptr) {
       for (int index = 0; index < page_count(); ++index) {
         const float top = index < static_cast<int>(page_tops_dip.size())
