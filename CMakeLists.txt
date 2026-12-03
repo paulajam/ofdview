@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.28)
+project(ofdview LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(ofd_zlib STATIC
+  third_party/zlib/adler32.c third_party/zlib/compress.c third_party/zlib/crc32.c
+  third_party/zlib/deflate.c third_party/zlib/gzclose.c third_party/zlib/gzlib.c
+  third_party/zlib/gzread.c third_party/zlib/gzwrite.c third_party/zlib/infback.c
+  third_party/zlib/inffast.c third_party/zlib/inflate.c third_party/zlib/inftrees.c
+  third_party/zlib/trees.c third_party/zlib/uncompr.c third_party/zlib/zutil.c)
+target_include_directories(ofd_zlib SYSTEM PUBLIC third_party/zlib)
+
+add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
+target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
+
+add_library(ofdview STATIC src/ofd/placeholder.cpp)
+target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ofdview PRIVATE ofd_zlib ofd_pugixml)
+if(MSVC)
+  target_compile_options(ofdview PRIVATE /W4 /WX /permissive-)
+  target_compile_options(ofd_zlib PRIVATE /W0)
+  target_compile_options(ofd_pugixml PRIVATE /W0)
+endif()
+
+add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp)
+target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml)
+if(MSVC)
+  target_compile_options(ofdview_tests PRIVATE /W4 /WX /permissive-)
+endif()
+
+enable_testing()
+add_test(NAME ofdview_tests COMMAND ofdview_tests)
