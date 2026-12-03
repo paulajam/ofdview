@@ -73,15 +73,19 @@ struct PathItem {
   float transform[6]{1, 0, 0, 1, 0, 0};
 };
 
-// One image placed on the page: `image_index` indexes DisplayList::images, `dest_*` is
-// the destination rectangle in page DIP. The object's CTM is already applied to it, so a
-// rotated image occupies the destination rectangle that contains its placed corners.
+// One image placed on the page: `image_index` indexes DisplayList::images and `dest_*` is
+// the destination rectangle in page DIP. That rectangle is the object's Boundary as
+// written, converted to DIP and *not* folded through the CTM; `transform` is the CTM,
+// with its translation converted to DIP, and the renderer applies it to the destination
+// rectangle (and to the decoded image) -- so a rotated, skewed or mirrored image is drawn
+// turned, instead of being stretched into the box that contains its turned corners.
 struct ImageItem {
   int image_index{-1};
   float dest_x{0};
   float dest_y{0};
   float dest_w{0};
   float dest_h{0};
+  float transform[6]{1, 0, 0, 1, 0, 0};
 };
 
 // Pushes a clip region bounded by `segs`; the matching ClipPopItem, after the items it

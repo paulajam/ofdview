@@ -195,6 +195,13 @@ TEST(layout_image_object_uses_boundary_and_resource) {
   CHECK_EQ(first->dest_w, ofd::mm_to_dip(30.0f));
   CHECK_EQ(first->dest_h, ofd::mm_to_dip(40.0f));
   CHECK_EQ(first->image_index, 0);
+  // No CTM, so the renderer places the image under the identity.
+  CHECK_EQ(first->transform[0], 1.0f);
+  CHECK_EQ(first->transform[1], 0.0f);
+  CHECK_EQ(first->transform[2], 0.0f);
+  CHECK_EQ(first->transform[3], 1.0f);
+  CHECK_EQ(first->transform[4], 0.0f);
+  CHECK_EQ(first->transform[5], 0.0f);
   CHECK_EQ(second->image_index, 0);
   REQUIRE(list.images.size() == std::size_t{1});
   CHECK_EQ(list.images[0].resource_id, std::string("12"));
@@ -253,6 +260,28 @@ TEST(layout_clip_pairs_per_layer) {
   CHECK_EQ(second_clip->segs[0].x[1], ofd::mm_to_dip(20.0f));
 }
 
+TEST(layout_clip_normalises_inverted_boundary) {
+  // A Boundary with a negative extent describes the same rectangle written the other way
+  // round; it must clip to that rectangle instead of to an empty region.
+  const DisplayList list = layout_objects({path_object("M 0 0 L 1 0")},
+                                          BBox{105.0f, 206.0f, -100.0f, -200.0f});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[2].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[2].x[1], ofd::mm_to_dip(206.0f));
+  CHECK_EQ(clip->segs[3].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[3].x[1], ofd::mm_to_dip(206.0f));
+  CHECK_EQ(clip->segs[4].kind, PathSeg::Kind::Close);
+  CHECK(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+}
+
 TEST(layout_ctm_rotation_180_flips_origin) {
   // A page turned right round: the CTM maps (x, y) to (210 - x, 297 - y).
   Matrix flip;
@@ -265,9 +294,13 @@ TEST(layout_ctm_rotation_180_flips_origin) {
   text.ctm = flip;
   PathObject path = path_object("M 10 20 L 10 30");
   path.ctm = flip;
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
+  image.ctm = flip;
 
-  const DisplayList list = layout_objects({text, path});
-  REQUIRE(list.items.size() == std::size_t{2});
+  const DisplayList list = layout_objects({text, path, image});
+  REQUIRE(list.items.size() == std::size_t{3});
 
   // The run's origin has the turn folded in, and only the turn is left in the matrix.
   const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
@@ -298,6 +331,29 @@ TEST(layout_ctm_rotation_180_flips_origin) {
                          item->transform[3] * item->segs[0].x[1] + item->transform[5];
   CHECK(near(placed_x, run->origin_x));
   CHECK(near(placed_y, run->origin_y));
+
+  // An image is placed the same way: the destination stays the Boundary as written and
+  // the turn travels in its matrix, so the renderer draws the picture upside down instead
+  // of stretching it into the box that contains its turned corners.
+  const ImageItem* picture = std::get_if<ImageItem>(&list.items[2]);
+  REQUIRE(picture != nullptr);
+  CHECK_EQ(picture->dest_x, ofd::mm_to_dip(10.0f));
+  CHECK_EQ(picture->dest_y, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(picture->dest_w, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(picture->dest_h, ofd::mm_to_dip(40.0f));
+  CHECK_EQ(picture->transform[0], -1.0f);
+  CHECK_EQ(picture->transform[1], 0.0f);
+  CHECK_EQ(picture->transform[2], 0.0f);
+  CHECK_EQ(picture->transform[3], -1.0f);
+  CHECK_EQ(picture->transform[4], ofd::mm_to_dip(210.0f));
+  CHECK_EQ(picture->transform[5], ofd::mm_to_dip(297.0f));
+  // Transformed by its matrix, the image's top-left corner lands where the text does.
+  const float image_x = picture->transform[0] * picture->dest_x +
+                        picture->transform[2] * picture->dest_y + picture->transform[4];
+  const float image_y = picture->transform[1] * picture->dest_x +
+                        picture->transform[3] * picture->dest_y + picture->transform[5];
+  CHECK(near(image_x, run->origin_x));
+  CHECK(near(image_y, run->origin_y));
 }
 
 TEST(layout_ctm_negative_scale_recorded) {
@@ -317,8 +373,9 @@ TEST(layout_ctm_negative_scale_recorded) {
   CHECK_EQ(item->segs[0].x[0], ofd::mm_to_dip(10.0f));
   CHECK_EQ(item->segs[0].x[1], ofd::mm_to_dip(20.0f));
 
-  // ...and an image's destination rectangle is placed by it: mirrored about x = 100, the
-  // box [10, 40] lands on [160, 190] and is still 30 wide.
+  // ...and an image carries it too: the destination stays the Boundary as written, so a
+  // mirrored image is drawn mirrored rather than folded into the box around it. Placed by
+  // the matrix (mirrored about x = 200), the box [10, 40] lands on [160, 190].
   ImageObject image;
   image.resource_id = "12";
   image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
@@ -331,10 +388,21 @@ TEST(layout_ctm_negative_scale_recorded) {
   REQUIRE(mirrored.items.size() == std::size_t{1});
   const ImageItem* placed_item = std::get_if<ImageItem>(&mirrored.items[0]);
   REQUIRE(placed_item != nullptr);
-  CHECK_EQ(placed_item->dest_x, ofd::mm_to_dip(160.0f));
+  CHECK_EQ(placed_item->dest_x, ofd::mm_to_dip(10.0f));
   CHECK_EQ(placed_item->dest_y, ofd::mm_to_dip(20.0f));
   CHECK_EQ(placed_item->dest_w, ofd::mm_to_dip(30.0f));
   CHECK_EQ(placed_item->dest_h, ofd::mm_to_dip(40.0f));
+  CHECK_EQ(placed_item->transform[0], -1.0f);
+  CHECK_EQ(placed_item->transform[1], 0.0f);
+  CHECK_EQ(placed_item->transform[2], 0.0f);
+  CHECK_EQ(placed_item->transform[3], 1.0f);
+  CHECK_EQ(placed_item->transform[4], ofd::mm_to_dip(200.0f));
+  CHECK_EQ(placed_item->transform[5], 0.0f);
+  const float left = placed_item->transform[0] * placed_item->dest_x + placed_item->transform[4];
+  const float right = placed_item->transform[0] * (placed_item->dest_x + placed_item->dest_w) +
+                      placed_item->transform[4];
+  CHECK(near(left, ofd::mm_to_dip(190.0f)));
+  CHECK(near(right, ofd::mm_to_dip(160.0f)));
 }
 
 TEST(layout_text_ctm_residual_rotation_recorded) {

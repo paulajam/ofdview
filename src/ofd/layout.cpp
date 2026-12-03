@@ -266,28 +266,6 @@ void add_path(const PathObject& path, DisplayList& list) {
   list.items.push_back(std::move(item));
 }
 
-// The axis-aligned box that contains the four corners of `box` after `m` maps them, in
-// millimetres. An OFD image is placed by its Boundary and its CTM; the display list
-// carries that placement as a destination rectangle, so a turned image lands on the box
-// that contains its placed corners.
-BBox placed_box(const BBox& box, const Matrix& m) {
-  const float corner_x[4] = {box.x, box.x + box.w, box.x + box.w, box.x};
-  const float corner_y[4] = {box.y, box.y, box.y + box.h, box.y + box.h};
-  float min_x = transform_x(m, corner_x[0], corner_y[0]);
-  float max_x = min_x;
-  float min_y = transform_y(m, corner_x[0], corner_y[0]);
-  float max_y = min_y;
-  for (int corner = 1; corner < 4; ++corner) {
-    const float x = transform_x(m, corner_x[corner], corner_y[corner]);
-    const float y = transform_y(m, corner_x[corner], corner_y[corner]);
-    min_x = std::min(min_x, x);
-    max_x = std::max(max_x, x);
-    min_y = std::min(min_y, y);
-    max_y = std::max(max_y, y);
-  }
-  return BBox{min_x, min_y, max_x - min_x, max_y - min_y};
-}
-
 // One ImageRequest per distinct MultiMedia resource: several ImageObjects may place the
 // same image, and the renderer should decode it once.
 class ImageStore {
@@ -310,28 +288,33 @@ class ImageStore {
   std::map<std::string, int> index_by_id_;
 };
 
-// One image in its destination rectangle. An image object with no ResourceID names nothing
-// the renderer could decode, so it adds neither an item nor a request.
+// One image in its destination rectangle, which is the Boundary as written and not the box
+// around its placed corners: the object's CTM travels in the item's own matrix so the
+// renderer can turn the picture. An image object with no ResourceID names nothing the
+// renderer could decode, so it adds neither an item nor a request.
 void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) {
   if (image.resource_id.empty()) {
     return;
   }
-  const BBox box = placed_box(image.boundary, image.ctm.value_or(Matrix{}));
   ImageItem item;
   item.image_index = images.index_for(image.resource_id);
-  item.dest_x = mm_to_dip(box.x);
-  item.dest_y = mm_to_dip(box.y);
-  item.dest_w = mm_to_dip(box.w);
-  item.dest_h = mm_to_dip(box.h);
+  item.dest_x = mm_to_dip(image.boundary.x);
+  item.dest_y = mm_to_dip(image.boundary.y);
+  item.dest_w = mm_to_dip(image.boundary.w);
+  item.dest_h = mm_to_dip(image.boundary.h);
+  write_transform(image.ctm, item.transform);
   list.items.push_back(item);
 }
 
 // The rectangular region a PageBlock's Boundary clips its layers to, as segments in DIP.
+// The boundary is not normalised by content.cpp, so an inverted rectangle (negative width
+// or height) is folded the right way round here -- as the image placement does -- instead
+// of clipping everything away.
 ClipItem clip_item(const BBox& box) {
-  const float left = mm_to_dip(box.x);
-  const float top = mm_to_dip(box.y);
-  const float right = mm_to_dip(box.x + box.w);
-  const float bottom = mm_to_dip(box.y + box.h);
+  const float left = mm_to_dip(std::min(box.x, box.x + box.w));
+  const float top = mm_to_dip(std::min(box.y, box.y + box.h));
+  const float right = mm_to_dip(std::max(box.x, box.x + box.w));
+  const float bottom = mm_to_dip(std::max(box.y, box.y + box.h));
   ClipItem clip;
   clip.segs.push_back(PathSeg{PathSeg::Kind::MoveTo, {left, top}});
   clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {right, top}});

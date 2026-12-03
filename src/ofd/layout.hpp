@@ -16,6 +16,9 @@
 // translation and uniform scale into its origin and size and leaves only the residual
 // rotation or shear in GlyphRunItem::transform; a path's points stay in the object's own
 // space, so PathItem::transform carries the whole CTM, its translation converted to DIP.
+// An image's destination rectangle stays the Boundary as written and its CTM travels in
+// ImageItem::transform, so the picture turns with the page instead of being stretched
+// into the axis-aligned box around its placed corners.
 
 #include <cstddef>
 #include <functional>
