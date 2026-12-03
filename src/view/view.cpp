@@ -23,8 +23,6 @@ constexpr float kMaxZoom = 8.0f;
 constexpr std::size_t kPageCacheLimit = 3;
 // What a window without a usable DPI is measured at, and the DPI the device context works in.
 constexpr UINT kBaseDpi = 96;
-// The colour a page-less control clears to when the host asked for nothing specific.
-constexpr std::uint32_t kDefaultBackground = 0xFFFFFFFFu;
 
 [[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
   char code[16];
