@@ -209,11 +209,31 @@ void ViewCore::emit(ofd_event_type type, const char* message) noexcept {
   static_cast<void>(notify(OFD_EVENT_ERROR, last_error.c_str()));
 }
 
+const ofd::DisplayList* ViewCore::cached_page(int index) const noexcept {
+  for (const CachedPage& cached : page_cache) {
+    if (cached.index == index) {
+      return &cached.list;
+    }
+  }
+  return nullptr;
+}
+
 float ViewCore::page_width_dip(int index) const {
+  // The box the page's own content declares beats the one Document.xml does, because it is the box
+  // the paint fills: a fit or a page offset measured against the other one disagrees with what the
+  // client shows.
+  const ofd::DisplayList* const list = cached_page(index);
+  if (list != nullptr && list->width_dip > 0.0f) {
+    return list->width_dip;
+  }
   return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].width_mm);
 }
 
 float ViewCore::page_height_dip(int index) const {
+  const ofd::DisplayList* const list = cached_page(index);
+  if (list != nullptr && list->height_dip > 0.0f) {
+    return list->height_dip;
+  }
   return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].height_mm);
 }
 
@@ -446,11 +466,20 @@ void ViewCore::fit(ofd_fit_mode mode) {
 void ViewCore::relayout() {
   page_tops_dip.clear();
   if (package) {
-    page_tops_dip.reserve(package->pages().size());
-    float top = 0.0f;
-    for (const ofd::PageInfo& page : package->pages()) {
-      page_tops_dip.push_back(top);
-      top += ofd::mm_to_dip(page.height_mm) + options.page_gap_dip;
+    const int count = page_count();
+    if (count > 0) {
+      // The page on show is laid out first, so the fit below is measured against the box that page
+      // will paint at. A page the package cannot lay out costs the fallback size, not the layout.
+      try {
+        static_cast<void>(page_list(std::clamp(current_page, 0, count - 1)));
+      } catch (const std::exception&) {
+      }
+      page_tops_dip.reserve(package->pages().size());
+      float top = 0.0f;
+      for (int index = 0; index < count; ++index) {
+        page_tops_dip.push_back(top);
+        top += page_height_dip(index) + options.page_gap_dip;
+      }
     }
   }
   apply_fit();

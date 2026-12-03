@@ -606,3 +606,35 @@ TEST(view_zoom_clamps_to_range) {
   }
   CHECK_EQ(ofd_view_zoom(view.get()), 0.1f);
 }
+
+TEST(view_fit_uses_the_content_box) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  // Document.xml declares 210 x 297 mm for every page; the pages' own Content.xml declares
+  // 100 x 200. The paint fills the box the content declares, so the fit, the page offsets and the
+  // scroll limit have to be measured against that one.
+  const TemporaryPackage package(make_pages_ofd({"", ""}, 210.0f, 297.0f, 100.0f, 200.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(800, 600);
+  view.use_96_dpi(800, 600);
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_WIDTH) == OFD_OK);
+
+  PageBitmap painted;
+  REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &painted));
+  // Fitting the width makes the page as wide as the client, whichever box it was measured by.
+  CHECK(std::abs(painted.width - 800) <= 1);
+
+  // The second page starts one gap below the first page as it is painted, not below the height
+  // Document.xml claims for it.
+  const float first_height = view.core()->page_list(0).height_dip;
+  CHECK(std::abs(view.core()->page_tops_dip[1] - (first_height + 12.0f)) < 0.01f);
+
+  // Fitting the whole page fits the content's height, which is what the client shows.
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_PAGE) == OFD_OK);
+  REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &painted));
+  CHECK(painted.height <= 600);
+  CHECK(painted.height >= 599);
+  CHECK(painted.width < 800);
+}

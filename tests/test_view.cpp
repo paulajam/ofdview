@@ -409,13 +409,14 @@ TEST(view_device_lost_recreates_target) {
   view.core()->on_dpi_changed(96, 400, 400);
 
   // A frame that paints for real, driven the way the host drives it: WM_PAINT in, a swap chain
-  // and its target out.
+  // and its target out. The relayout a resize runs has laid the page on show out already, so the
+  // cache is emptied first: a cached page after the frame proves the frame went through the
+  // pages rather than merely opening a swap chain.
+  view.core()->page_cache.clear();
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   REQUIRE(view.core()->last_error.empty());
   REQUIRE(view.core()->swap_chain != nullptr);
   REQUIRE(view.core()->device != nullptr);
-  // Only the paint loop has laid anything out at this point, so a cached page proves the frame
-  // went through the pages rather than merely opening a swap chain.
   REQUIRE(view.core()->page_cache.size() == std::size_t{1});
   CHECK_EQ(view.core()->page_cache.front().index, 0);
 

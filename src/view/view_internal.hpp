@@ -208,6 +208,10 @@ struct ViewCore {
 
   void apply_client_size(int width, int height);
   void apply_fit();
+  // The laid-out page `index`, or null when it is not in the cache.
+  const ofd::DisplayList* cached_page(int index) const noexcept;
+  // The page's size in DIP: the box its laid-out content was measured with when it has been laid
+  // out, and the box Document.xml declares for it otherwise.
   float page_width_dip(int index) const;
   float page_height_dip(int index) const;
   void invalidate() const;
