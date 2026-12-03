@@ -58,6 +58,10 @@ ofd_status open_view(ViewCore* core, const wchar_t* utf16_path) {
   } catch (const std::bad_alloc&) {
     core->last_error = "out of memory while opening the document";
     return OFD_E_NO_MEMORY;
+  } catch (const ofd::render::RenderError& error) {
+    // The package was fine; the graphics objects the control needs to paint it were not.
+    core->last_error = error.what();
+    return OFD_E_RENDER_FAILED;
   } catch (const std::exception& error) {
     core->last_error = error.what();
     return OFD_E_OPEN_FAILED;
