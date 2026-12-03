@@ -116,7 +116,31 @@ pugi::xml_node Package::document() const noexcept {
 }
 
 pugi::xml_node Package::public_res_xml() const noexcept {
-  return xml::child(public_res_, xml::kOfdNs, "Res");
+  load_public_res();
+  if (!public_res_) {
+    return pugi::xml_node();
+  }
+  return xml::child(*public_res_, xml::kOfdNs, "Res");
+}
+
+void Package::load_public_res() const noexcept {
+  if (public_res_tried_) {
+    return;
+  }
+  // Set before parsing, so a failed attempt is not repeated on the next call.
+  public_res_tried_ = true;
+  if (public_res_entry_.empty()) {
+    return;
+  }
+  try {
+    pugi::xml_document doc;
+    load_xml(doc, public_res_entry_);
+    if (xml::child(doc, xml::kOfdNs, "Res")) {
+      public_res_.emplace(std::move(doc));
+    }
+  } catch (const PackageError&) {
+    // A resource this layer does not owe: public_res_xml() reports it as absent.
+  }
 }
 
 pugi::xml_node Package::page_content_xml(std::size_t page0) const {
@@ -210,18 +234,15 @@ void Package::load() {
     pages_.push_back(std::move(info));
   }
 
-  // PublicRes is reachable from the document alone, and public_res_xml() cannot throw,
-  // so it is parsed here rather than on first use.
+  // PublicRes is reachable from the document alone. Only its entry name is resolved
+  // here: parsing resources is the resource layer's job, and doing it now would make a
+  // broken resource fatal to opening the package.
   const pugi::xml_node public_res = xml::child(common_data, xml::kOfdNs, "PublicRes");
   if (public_res) {
     const std::string name = xml::text(public_res);
     if (!name.empty()) {
-      const std::string entry = package_path(
+      public_res_entry_ = package_path(
           package_path(doc_dir, xml::attr(public_res, "BaseLoc").value_or("")), name);
-      load_xml(public_res_, entry);
-      if (!xml::child(public_res_, xml::kOfdNs, "Res")) {
-        throw PackageError("OFD package: " + entry + " has no ofd:Res root");
-      }
     }
   }
 }

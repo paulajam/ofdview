@@ -3,9 +3,9 @@
 // The OFD package layer: the ZIP container, its entry list and the page list.
 //
 // open() reads OFD.xml, follows the first DocBody to its Document.xml and exposes the
-// pages with the size declared in the document's PageArea. Nothing deeper is parsed up
-// front: PublicRes is loaded at open time because its accessor cannot report a failure,
-// while page contents are parsed on first use.
+// pages with the size declared in the document's PageArea. Nothing deeper is read up
+// front: a declared PublicRes is only resolved to its entry name, and both the
+// resource document and the page contents are parsed on first use.
 //
 // Every parsed pugi::xml_document is owned by the Package, so a returned
 // pugi::xml_node stays valid for as long as the Package lives and is not moved.
@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,7 +39,8 @@ class Package {
   static Package open_file(const std::filesystem::path& path);
 
   // Takes ownership of the archive bytes; throws PackageError when they are not a ZIP
-  // container, when OFD.xml or Document.xml is missing or malformed, or when a page has
+  // container, when OFD.xml or Document.xml is missing or not well formed, when
+  // Document.xml declares a PhysicalBox that is not "x0 y0 x1 y1", or when a page has
   // no usable BaseLoc.
   static Package open_bytes(std::vector<std::byte> bytes);
 
@@ -57,7 +59,9 @@ class Package {
   pugi::xml_node document() const noexcept;
 
   // The `ofd:Res` root of the document's PublicRes when Document.xml declares one, an
-  // empty node otherwise: test it with .empty().
+  // empty node otherwise: test it with .empty(). Parsed on first use and never throws,
+  // so a declared PublicRes that is missing, corrupt or not well formed reads as absent
+  // -- reporting it is the resource layer's job.
   pugi::xml_node public_res_xml() const noexcept;
 
   // The `ofd:Page` root of one page's Content.xml, parsed on first use and cached.
@@ -74,6 +78,7 @@ class Package {
 
   void load();
   void load_xml(pugi::xml_document& out, std::string_view entry_name) const;
+  void load_public_res() const noexcept;
 
   // The ZIP reader holds a span into these bytes, so the buffer lives behind a pointer:
   // moving the Package moves the pointer and leaves the span valid.
@@ -81,7 +86,11 @@ class Package {
   ZipArchive archive_;
   std::vector<PageInfo> pages_;
   pugi::xml_document document_;
-  pugi::xml_document public_res_;
+  // The PublicRes entry named by Document.xml, already resolved against the document
+  // directory; empty when the document declares none.
+  std::string public_res_entry_;
+  mutable std::optional<pugi::xml_document> public_res_;
+  mutable bool public_res_tried_{false};
   mutable std::map<std::string, pugi::xml_document> page_docs_;
 };
 

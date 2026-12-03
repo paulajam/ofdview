@@ -1,9 +1,12 @@
 #include "ofd_fixture.hpp"
 
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -33,6 +36,42 @@ std::string document_xml(std::string_view pages) {
   return declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs + "\"><ofd:Pages>" +
          std::string(pages) + "</ofd:Pages></ofd:Document>";
 }
+
+// Document.xml with one 210 x 297 page whose CommonData declares
+// Res/PublicRes.xml as its PublicRes.
+std::string document_xml_with_public_res() {
+  return declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+         "\"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297"
+         "</ofd:PhysicalBox></ofd:PageArea>"
+         "<ofd:PublicRes BaseLoc=\"Res\">PublicRes.xml</ofd:PublicRes></ofd:CommonData>"
+         "<ofd:Pages><ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+         "</ofd:Pages></ofd:Document>";
+}
+
+// A page content document, the minimum the package layer accepts.
+std::string page_xml() {
+  return declaration() + "<ofd:Page xmlns:ofd=\"" + kOfdNs + "\"/>";
+}
+
+// Removes `path` when the test leaves scope, including through a REQUIRE abort or an
+// exception, so a failing case never leaves a file behind.
+class TempFileGuard {
+ public:
+  explicit TempFileGuard(std::filesystem::path path) : path_(std::move(path)) {}
+  ~TempFileGuard() {
+    std::error_code ignored;
+    std::filesystem::remove(path_, ignored);
+  }
+  TempFileGuard(const TempFileGuard&) = delete;
+  TempFileGuard& operator=(const TempFileGuard&) = delete;
+  TempFileGuard(TempFileGuard&&) = delete;
+  TempFileGuard& operator=(TempFileGuard&&) = delete;
+
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
 
 std::vector<std::byte> make_zip(
     std::initializer_list<std::pair<std::string, std::string>> entries) {
@@ -124,6 +163,60 @@ TEST(package_rejects_page_without_baseloc) {
        {"Doc_0/Document.xml", document_xml("<ofd:Page ID=\"1\"/>")}});
 
   CHECK(throws<ofd::PackageError>([&] { (void)ofd::Package::open_bytes(zip); }));
+}
+
+TEST(package_open_ignores_broken_public_res) {
+  // Resources are the resource layer's business: a package that declares a PublicRes but
+  // ships it absent or not well formed must still open, because the page list is all
+  // open_* owes. The accessor reports the failure as an empty node instead.
+  const std::vector<std::byte> absent_zip =
+      make_zip({{"OFD.xml", ofd_xml("Doc_0/Document.xml")},
+                {"Doc_0/Document.xml", document_xml_with_public_res()},
+                {"Doc_0/Pages/Page_0/Content.xml", page_xml()}});
+  const ofd::Package absent = ofd::Package::open_bytes(absent_zip);
+  REQUIRE(absent.pages().size() == std::size_t{1});
+  CHECK_EQ(absent.pages()[0].width_mm, 210.0f);
+  CHECK(absent.public_res_xml().empty());
+
+  const std::vector<std::byte> malformed_zip =
+      make_zip({{"OFD.xml", ofd_xml("Doc_0/Document.xml")},
+                {"Doc_0/Document.xml", document_xml_with_public_res()},
+                {"Doc_0/Res/PublicRes.xml",
+                 declaration() + "<ofd:Res xmlns:ofd=\"" + kOfdNs + "\"><ofd:Fonts>"},
+                {"Doc_0/Pages/Page_0/Content.xml", page_xml()}});
+  const ofd::Package malformed = ofd::Package::open_bytes(malformed_zip);
+  REQUIRE(malformed.pages().size() == std::size_t{1});
+  CHECK(malformed.public_res_xml().empty());
+  // The failed parse is remembered: asking again must neither retry nor throw.
+  CHECK(malformed.public_res_xml().empty());
+}
+
+TEST(package_open_file_reads_package) {
+  const TempFileGuard file(std::filesystem::temp_directory_path() /
+                           "ofdview_test_package_open_file.ofd");
+
+  const std::vector<std::byte> bytes = make_minimal_ofd(1, 210.0f, 297.0f);
+  {
+    std::ofstream out(file.path(), std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    REQUIRE(out.good());
+  }
+
+  const ofd::Package package = ofd::Package::open_file(file.path());
+  REQUIRE(package.pages().size() == std::size_t{1});
+  CHECK_EQ(package.pages()[0].width_mm, 210.0f);
+}
+
+TEST(package_open_file_rejects_missing_path) {
+  const TempFileGuard file(std::filesystem::temp_directory_path() /
+                           "ofdview_test_package_absent.ofd");
+  // Make the precondition explicit rather than trusting a clean temp directory.
+  std::error_code ignored;
+  std::filesystem::remove(file.path(), ignored);
+
+  CHECK(throws<ofd::PackageError>([&] { (void)ofd::Package::open_file(file.path()); }));
 }
 
 TEST(package_public_res_xml_resolves_against_document) {
