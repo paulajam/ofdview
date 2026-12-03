@@ -9,6 +9,10 @@
 // ofd_view_destroy. Everything it needs it reads from its own messages (WM_PAINT, WM_SIZE,
 // WM_DPICHANGED), so a host that forwards nothing still gets a working control.
 //
+// A view outlives its window. If the host destroys the control's window some other way -- by
+// destroying its parent, which destroys the child with it -- the handle stays valid, reports
+// a null hwnd and an empty document, and still has to be freed with ofd_view_destroy.
+//
 // No function here throws: a failure comes back as an ofd_status, and the readable text of
 // the most recent one is ofd_view_last_error. Paths are UTF-16.
 
@@ -61,10 +65,13 @@ typedef struct ofd_view_options {
 ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out);
 
 // Destroys the control and its window. Passing null does nothing. Any pointer previously
-// returned for this view, ofd_view_hwnd() included, is invalid afterwards.
+// returned for this view, ofd_view_hwnd() included, is invalid afterwards. A view whose
+// window is already gone (the host destroyed the parent) is still freed here, and its
+// window is not touched.
 void ofd_view_destroy(ofd_view* view);
 
-// The control's window, so the host can size, place and show it.
+// The control's window, so the host can size, place and show it. Null once the window is
+// gone, which is what a host that destroyed its own window sees.
 HWND ofd_view_hwnd(ofd_view* view);
 
 // Opens the OFD package at `utf16_path`, replacing whatever document was open. An unreadable

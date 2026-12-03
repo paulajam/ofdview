@@ -99,8 +99,9 @@ struct ViewCore {
   bool inject_device_loss{false};
 
   // Makes a control as a child of `parent`, with its device and the window around it. Throws
-  // std::runtime_error when Windows or Direct3D refuses; the window owns the core from then on
-  // -- WM_NCDESTROY deletes it -- so the caller must not delete it.
+  // std::runtime_error when Windows or Direct3D refuses. The returned core is the caller's to
+  // delete exactly once, after its window is gone; the window does not delete it, because a
+  // host may destroy the control's window by destroying its own.
   static ViewCore* create(HWND parent, const ViewOptions& options);
 
   ViewCore() = default;
@@ -136,6 +137,12 @@ struct ViewCore {
   // Releases the swap chain, which the window does before it dies: a flip-model chain must not
   // outlive the window it presents to.
   void release_swap_chain() noexcept;
+
+  // Called from WM_NCDESTROY, whichever way the window is going: `hwnd` becomes null and
+  // everything bound to the window is released. The core itself survives -- the API's handle
+  // points at it, and the host may still call the accessors -- and is deleted by
+  // ofd_view_destroy.
+  void on_window_destroyed() noexcept;
 
  private:
   void apply_client_size(int width, int height);

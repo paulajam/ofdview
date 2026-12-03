@@ -336,6 +336,15 @@ void ViewCore::release_swap_chain() noexcept {
   buffer_height = 0;
 }
 
+void ViewCore::on_window_destroyed() noexcept {
+  hwnd = nullptr;
+  // The swap chain presents to the window and the device objects were made for painting it;
+  // neither may outlive it. The core outlives both, so the first thing that has to stop
+  // happening is the paint path reaching for a window that is gone.
+  release_swap_chain();
+  release_device_objects();
+}
+
 void ViewCore::create_swap_chain(int width, int height) {
   if (!device) {
     throw std::runtime_error("the control has no device to paint with");
@@ -711,7 +720,12 @@ LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
       return 0;
     case WM_NCDESTROY:
       ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-      delete core;
+      // The core is not deleted here: the host may have destroyed this window by destroying
+      // its own, without ever calling ofd_view_destroy, and the handle it holds must still be
+      // readable afterwards. ofd_view_destroy owns the delete.
+      if (core != nullptr) {
+        core->on_window_destroyed();
+      }
       return 0;
     default:
       break;

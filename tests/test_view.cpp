@@ -62,16 +62,21 @@ class MessageWindow {
     }
   }
 
-  ~MessageWindow() {
-    if (hwnd_ != nullptr) {
-      ::DestroyWindow(hwnd_);
-    }
-  }
+  ~MessageWindow() { destroy(); }
 
   MessageWindow(const MessageWindow&) = delete;
   MessageWindow& operator=(const MessageWindow&) = delete;
 
   HWND get() const noexcept { return hwnd_; }
+
+  // Destroys the host window the way the host itself would, which takes the control's window
+  // with it.
+  void destroy() noexcept {
+    if (hwnd_ != nullptr) {
+      ::DestroyWindow(hwnd_);
+      hwnd_ = nullptr;
+    }
+  }
 
  private:
   HWND hwnd_{nullptr};
@@ -194,6 +199,33 @@ TEST(view_create_child_of_message_window) {
   CHECK_EQ(ofd_view_create(host.get(), nullptr, nullptr), OFD_E_INVALID_ARG);
   CHECK_EQ(ofd_view_create(nullptr, nullptr, &second), OFD_E_INVALID_ARG);
   CHECK(second == nullptr);
+}
+
+TEST(view_destroy_after_host_destroys_window) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  ofd_view* view = nullptr;
+  REQUIRE(ofd_view_create(host.get(), nullptr, &view) == OFD_OK);
+  REQUIRE(view != nullptr);
+  const HWND control = ofd_view_hwnd(view);
+  REQUIRE(control != nullptr);
+
+  // The ordinary way a control dies: the host destroys its frame, and Windows destroys the
+  // child window with it. Nothing calls ofd_view_destroy first.
+  host.destroy();
+  CHECK(IsWindow(control) == FALSE);
+
+  // The handle has to survive its window: the API is still the host's to call, and it answers
+  // from state that outlived the window instead of from freed memory.
+  CHECK(ofd_view_hwnd(view) == nullptr);
+  CHECK_EQ(ofd_view_page_count(view), 0);
+  CHECK_EQ(ofd_view_current_page(view), 0);
+  CHECK_EQ(ofd_view_zoom(view), 1.0f);
+  CHECK(ofd::ui::core_of(view)->device == nullptr);  // nothing device-bound outlives the window
+
+  // And destroying it now must free the core exactly once.
+  ofd_view_destroy(view);
 }
 
 TEST(view_open_minimal_package_reports_pages) {

@@ -99,11 +99,14 @@ void ofd_view_destroy(ofd_view* view) {
       return;
     }
     if (core->hwnd != nullptr) {
-      // The window owns the core: its WM_NCDESTROY deletes it. A DestroyWindow from another
-      // thread fails instead, which leaves both alone rather than freeing underneath a window
-      // that is still alive.
+      // The window goes first and runs WM_NCDESTROY synchronously, which clears hwnd and
+      // releases what belongs to it. DestroyWindow fails instead when it is called from a
+      // thread that does not own the window, which leaves both alone rather than freeing
+      // underneath a window that is still alive.
       ::DestroyWindow(core->hwnd);
-      return;
+      if (core->hwnd != nullptr) {
+        return;
+      }
     }
     delete core;
   } catch (...) {
