@@ -3,17 +3,19 @@
 // The layout pass: page content in millimetres plus the resource tables become the
 // platform-independent display list in DIPs that a renderer draws.
 //
-// Text is laid out here: each OFD TextCode becomes one glyph run at its transformed
-// origin, with its font resolved and its embedded file loaded into the display list.
-// Path, image and clip layout (path data, destination rectangles, clip regions) belongs
-// to the geometry pass that extends this one.
+// Everything a page draws is laid out here: each OFD TextCode becomes one glyph run at its
+// transformed origin with its font resolved and its embedded file loaded, each PathObject
+// becomes a path item with its `Data` parsed into segments, each ImageObject a placed
+// destination rectangle, and a layer that a PageBlock clips is bracketed by a
+// ClipItem/ClipPopItem pair. Colours are packed, dash and stroke lengths converted, and
+// every image resource the page references collected once into DisplayList::images.
 //
 // Matrices: only object CTMs exist in the model. An OFD 1.x PageBlock carries a Boundary
 // (the clip, modelled as Layer::clip) and a Layer carries no transform at all, so a
-// text object's own CTM is the only matrix composed here. DisplayList items therefore
-// carry no accumulated matrix: GlyphRunItem::transform is reserved for the residual
-// linear part of that one object CTM -- the rotation and skew that origin_x/origin_y and
-// size_dip cannot express once they hold the translation and scale.
+// text object's own CTM is the only matrix composed here. A text run folds that CTM's
+// translation and uniform scale into its origin and size and leaves only the residual
+// rotation or shear in GlyphRunItem::transform; a path's points stay in the object's own
+// space, so PathItem::transform carries the whole CTM, its translation converted to DIP.
 
 #include <cstddef>
 #include <functional>

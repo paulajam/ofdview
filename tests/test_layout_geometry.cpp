@@ -1,0 +1,399 @@
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "ofd/content.hpp"
+#include "ofd/display_list.hpp"
+#include "ofd/layout.hpp"
+#include "ofd/types.hpp"
+#include "ofd/units.hpp"
+#include "test_framework.hpp"
+
+using ofd::BBox;
+using ofd::ClipItem;
+using ofd::ClipPopItem;
+using ofd::Color;
+using ofd::ContentObject;
+using ofd::DisplayList;
+using ofd::GlyphRunItem;
+using ofd::ImageItem;
+using ofd::ImageObject;
+using ofd::Layer;
+using ofd::LayoutInput;
+using ofd::Matrix;
+using ofd::PageContent;
+using ofd::PathItem;
+using ofd::PathObject;
+using ofd::PathSeg;
+using ofd::TextCode;
+using ofd::TextObject;
+
+namespace {
+
+// One page of 210 x 297 mm holding `layers`, laid out with no resource tables.
+DisplayList layout_layers(std::vector<Layer> layers) {
+  PageContent page;
+  page.width_mm = 210.0f;
+  page.height_mm = 297.0f;
+  page.layers = std::move(layers);
+
+  LayoutInput in;
+  in.content = &page;
+  return ofd::layout_page(in);
+}
+
+// One page holding a single layer, with `clip` as its PageBlock boundary.
+DisplayList layout_objects(std::vector<ContentObject> objects,
+                           std::optional<BBox> clip = std::nullopt) {
+  return layout_layers({Layer{std::move(objects), clip}});
+}
+
+PathObject path_object(std::string data) {
+  PathObject path;
+  path.data = std::move(data);
+  path.line_width_mm = 1.0f;
+  return path;
+}
+
+TextObject text_object(std::string text, float x, float y) {
+  TextObject object;
+  object.size_mm = 4.0f;
+  object.codes.push_back(TextCode{std::move(text), x, y});
+  return object;
+}
+
+Color rgb(float red, float green, float blue) {
+  Color color;
+  color.kind = Color::Kind::Rgb;
+  color.c[0] = red;
+  color.c[1] = green;
+  color.c[2] = blue;
+  return color;
+}
+
+// Compares a composed DIP value (a matrix applied to a coordinate) with one computed a
+// different way: the two agree to within the rounding of the multiply and add.
+bool near(float actual, float expected) {
+  return std::fabs(static_cast<double>(actual) - static_cast<double>(expected)) <= 1e-3;
+}
+
+}  // namespace
+
+TEST(layout_path_object_uses_line_width_and_colors) {
+  PathObject path = path_object("M 0 0 L 10 0");
+  path.line_width_mm = 2.0f;
+  path.stroke = rgb(1.0f, 0.0f, 0.0f);
+  path.cap_round = true;
+  path.join_round = true;
+
+  const DisplayList list = layout_objects({path});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  CHECK_EQ(item->stroke_width_dip, ofd::mm_to_dip(2.0f));
+  REQUIRE(item->stroke.has_value());
+  CHECK_EQ(*item->stroke, 0xFFFF0000u);
+  CHECK(!item->fill.has_value());
+  REQUIRE(item->segs.size() == std::size_t{2});
+  CHECK_EQ(item->segs[0].kind, PathSeg::Kind::MoveTo);
+  CHECK_EQ(item->segs[1].x[0], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(item->segs[1].x[1], 0.0f);
+  CHECK(item->round_cap);
+  CHECK(item->round_join);
+  // A path with no CTM is drawn under the identity.
+  CHECK_EQ(item->transform[0], 1.0f);
+  CHECK_EQ(item->transform[1], 0.0f);
+  CHECK_EQ(item->transform[2], 0.0f);
+  CHECK_EQ(item->transform[3], 1.0f);
+  CHECK_EQ(item->transform[4], 0.0f);
+  CHECK_EQ(item->transform[5], 0.0f);
+
+  // A colour out of range still lands on a legal word (Review Focus 2).
+  PathObject wild = path_object("M 0 0 L 1 1");
+  Color cmyk;
+  cmyk.kind = Color::Kind::Cmyk;
+  cmyk.c[0] = -1e9f;
+  cmyk.c[1] = 5.0f;
+  cmyk.c[2] = 2.0f;
+  cmyk.c[3] = 0.0f;
+  wild.fill = cmyk;
+
+  const DisplayList clamped = layout_objects({wild});
+  REQUIRE(clamped.items.size() == std::size_t{1});
+  const PathItem* clamped_item = std::get_if<PathItem>(&clamped.items[0]);
+  REQUIRE(clamped_item != nullptr);
+  REQUIRE(clamped_item->fill.has_value());
+  // Clamped to c=0, m=1, y=1: red.
+  CHECK_EQ(*clamped_item->fill, 0xFFFF0000u);
+  CHECK(!clamped_item->stroke.has_value());
+}
+
+TEST(layout_path_fill_and_stroke_both) {
+  PathObject path = path_object("M 0 0 L 10 10");
+  path.fill = rgb(0.0f, 1.0f, 0.0f);
+  path.stroke = rgb(0.0f, 0.0f, 1.0f);
+
+  const DisplayList list = layout_objects({path});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  REQUIRE(item->fill.has_value());
+  REQUIRE(item->stroke.has_value());
+  CHECK_EQ(*item->fill, 0xFF00FF00u);
+  CHECK_EQ(*item->stroke, 0xFF0000FFu);
+  // An object that paints neither still draws nothing.
+  const DisplayList bare = layout_objects({path_object("M 0 0 L 1 0")});
+  REQUIRE(bare.items.size() == std::size_t{1});
+  const PathItem* bare_item = std::get_if<PathItem>(&bare.items[0]);
+  REQUIRE(bare_item != nullptr);
+  CHECK(!bare_item->fill.has_value());
+  CHECK(!bare_item->stroke.has_value());
+}
+
+TEST(layout_path_dash_pattern_converted) {
+  // DashPattern is a list of millimetre lengths; the display list holds DIP.
+  PathObject dashed = path_object("M 0 0 L 10 0");
+  dashed.dash_pattern = "1 2";
+  const DisplayList list = layout_objects({dashed});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  REQUIRE(item->dash.size() == std::size_t{2});
+  CHECK_EQ(item->dash[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(item->dash[1], ofd::mm_to_dip(2.0f));
+
+  // No pattern means a solid stroke.
+  const DisplayList solid = layout_objects({path_object("M 0 0 L 10 0")});
+  REQUIRE(solid.items.size() == std::size_t{1});
+  const PathItem* solid_item = std::get_if<PathItem>(&solid.items[0]);
+  REQUIRE(solid_item != nullptr);
+  CHECK(solid_item->dash.empty());
+}
+
+TEST(layout_image_object_uses_boundary_and_resource) {
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
+  // A second placement of the same MultiMedia resource shares one request.
+  ImageObject repeat;
+  repeat.resource_id = "12";
+  repeat.boundary = BBox{0.0f, 0.0f, 5.0f, 5.0f};
+
+  const DisplayList list = layout_objects({image, repeat});
+  REQUIRE(list.items.size() == std::size_t{2});
+  const ImageItem* first = std::get_if<ImageItem>(&list.items[0]);
+  const ImageItem* second = std::get_if<ImageItem>(&list.items[1]);
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  CHECK_EQ(first->dest_x, ofd::mm_to_dip(10.0f));
+  CHECK_EQ(first->dest_y, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(first->dest_w, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(first->dest_h, ofd::mm_to_dip(40.0f));
+  CHECK_EQ(first->image_index, 0);
+  CHECK_EQ(second->image_index, 0);
+  REQUIRE(list.images.size() == std::size_t{1});
+  CHECK_EQ(list.images[0].resource_id, std::string("12"));
+}
+
+TEST(layout_clip_from_pageblock_boundary) {
+  // A layer that carries a PageBlock boundary is bracketed by a clip pair.
+  const BBox clip_box{5.0f, 6.0f, 100.0f, 200.0f};
+  const DisplayList list = layout_objects({path_object("M 0 0 L 1 0")}, clip_box);
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(clip != nullptr);
+  CHECK(!clip->even_odd);
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  CHECK_EQ(clip->segs[0].kind, PathSeg::Kind::MoveTo);
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[2].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[2].x[1], ofd::mm_to_dip(206.0f));
+  CHECK_EQ(clip->segs[3].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[3].x[1], ofd::mm_to_dip(206.0f));
+  CHECK_EQ(clip->segs[4].kind, PathSeg::Kind::Close);
+  CHECK(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+
+  // A layer without a boundary emits neither half of the pair.
+  const DisplayList unclipped = layout_objects({path_object("M 0 0 L 1 0")});
+  REQUIRE(unclipped.items.size() == std::size_t{1});
+  CHECK(std::holds_alternative<PathItem>(unclipped.items[0]));
+}
+
+TEST(layout_clip_pairs_per_layer) {
+  // Layers are flattened from their page blocks, so each one that carries a boundary
+  // emits its own pair, in document order.
+  Layer first;
+  first.objects.push_back(path_object("M 0 0 L 1 0"));
+  first.clip = BBox{0.0f, 0.0f, 10.0f, 10.0f};
+  Layer second;
+  second.objects.push_back(path_object("M 0 0 L 1 0"));
+  second.clip = BBox{20.0f, 20.0f, 10.0f, 10.0f};
+
+  const DisplayList list = layout_layers({first, second});
+  REQUIRE(list.items.size() == std::size_t{6});
+  CHECK(std::holds_alternative<ClipItem>(list.items[0]));
+  CHECK(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+  CHECK(std::holds_alternative<ClipItem>(list.items[3]));
+  CHECK(std::holds_alternative<PathItem>(list.items[4]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[5]));
+  const ClipItem* second_clip = std::get_if<ClipItem>(&list.items[3]);
+  REQUIRE(second_clip != nullptr);
+  CHECK_EQ(second_clip->segs[0].x[0], ofd::mm_to_dip(20.0f));
+  CHECK_EQ(second_clip->segs[0].x[1], ofd::mm_to_dip(20.0f));
+}
+
+TEST(layout_ctm_rotation_180_flips_origin) {
+  // A page turned right round: the CTM maps (x, y) to (210 - x, 297 - y).
+  Matrix flip;
+  flip.a = -1.0f;
+  flip.d = -1.0f;
+  flip.e = 210.0f;
+  flip.f = 297.0f;
+
+  TextObject text = text_object("A", 10.0f, 20.0f);
+  text.ctm = flip;
+  PathObject path = path_object("M 10 20 L 10 30");
+  path.ctm = flip;
+
+  const DisplayList list = layout_objects({text, path});
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  // The run's origin has the turn folded in, and only the turn is left in the matrix.
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(200.0f));
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(277.0f));
+  CHECK_EQ(run->transform[0], -1.0f);
+  CHECK_EQ(run->transform[1], 0.0f);
+  CHECK_EQ(run->transform[2], 0.0f);
+  CHECK_EQ(run->transform[3], -1.0f);
+  CHECK_EQ(run->transform[4], 0.0f);
+  CHECK_EQ(run->transform[5], 0.0f);
+
+  // The path's own point stays in object space and the CTM travels in the transform.
+  const PathItem* item = std::get_if<PathItem>(&list.items[1]);
+  REQUIRE(item != nullptr);
+  REQUIRE(item->segs.size() == std::size_t{2});
+  CHECK_EQ(item->segs[0].x[0], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(item->segs[0].x[1], ofd::mm_to_dip(20.0f));
+  CHECK_EQ(item->transform[0], -1.0f);
+  CHECK_EQ(item->transform[3], -1.0f);
+  CHECK_EQ(item->transform[4], ofd::mm_to_dip(210.0f));
+  CHECK_EQ(item->transform[5], ofd::mm_to_dip(297.0f));
+  // Transformed by the matrix, that point lands where the text origin does.
+  const float placed_x = item->transform[0] * item->segs[0].x[0] +
+                         item->transform[2] * item->segs[0].x[1] + item->transform[4];
+  const float placed_y = item->transform[1] * item->segs[0].x[0] +
+                         item->transform[3] * item->segs[0].x[1] + item->transform[5];
+  CHECK(near(placed_x, run->origin_x));
+  CHECK(near(placed_y, run->origin_y));
+}
+
+TEST(layout_ctm_negative_scale_recorded) {
+  // A mirror in x: the transform keeps the negative scale for the renderer...
+  Matrix mirror;
+  mirror.a = -1.0f;
+  PathObject path = path_object("M 10 20 L 30 20");
+  path.ctm = mirror;
+
+  const DisplayList list = layout_objects({path});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  CHECK(item->transform[0] < 0.0f);
+  CHECK_EQ(item->transform[0], -1.0f);
+  CHECK_EQ(item->transform[3], 1.0f);
+  CHECK_EQ(item->segs[0].x[0], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(item->segs[0].x[1], ofd::mm_to_dip(20.0f));
+
+  // ...and an image's destination rectangle is placed by it: mirrored about x = 100, the
+  // box [10, 40] lands on [160, 190] and is still 30 wide.
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
+  Matrix placed;
+  placed.a = -1.0f;
+  placed.e = 200.0f;
+  image.ctm = placed;
+
+  const DisplayList mirrored = layout_objects({image});
+  REQUIRE(mirrored.items.size() == std::size_t{1});
+  const ImageItem* placed_item = std::get_if<ImageItem>(&mirrored.items[0]);
+  REQUIRE(placed_item != nullptr);
+  CHECK_EQ(placed_item->dest_x, ofd::mm_to_dip(160.0f));
+  CHECK_EQ(placed_item->dest_y, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(placed_item->dest_w, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(placed_item->dest_h, ofd::mm_to_dip(40.0f));
+}
+
+TEST(layout_text_ctm_residual_rotation_recorded) {
+  // A quarter turn: origin and size take the rotation, and the residual matrix carries
+  // the turn itself so the glyphs are not drawn upright.
+  Matrix rotate;
+  rotate.a = 0.0f;
+  rotate.b = 1.0f;
+  rotate.c = -1.0f;
+  rotate.d = 0.0f;
+
+  TextObject text = text_object("A", 10.0f, 20.0f);
+  text.ctm = rotate;
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(-20.0f));
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(10.0f));
+  CHECK_EQ(run->size_dip, ofd::mm_to_dip(4.0f));
+  CHECK_EQ(run->transform[0], 0.0f);
+  CHECK_EQ(run->transform[1], 1.0f);
+  CHECK_EQ(run->transform[2], -1.0f);
+  CHECK_EQ(run->transform[3], 0.0f);
+}
+
+TEST(layout_objects_keep_source_order) {
+  TextObject text = text_object("A", 1.0f, 2.0f);
+  PathObject first_path = path_object("M 0 0 L 5 5");
+  first_path.line_width_mm = 3.0f;
+  ImageObject image;
+  image.resource_id = "20";
+  image.boundary = BBox{1.0f, 2.0f, 3.0f, 4.0f};
+  PathObject second_path = path_object("M 5 5 L 9 9");
+  second_path.line_width_mm = 4.0f;
+
+  const DisplayList list = layout_objects({text, first_path, image, second_path});
+  REQUIRE(list.items.size() == std::size_t{4});
+  CHECK(std::holds_alternative<GlyphRunItem>(list.items[0]));
+  REQUIRE(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ImageItem>(list.items[2]));
+  REQUIRE(std::holds_alternative<PathItem>(list.items[3]));
+  CHECK_EQ(std::get<PathItem>(list.items[1]).stroke_width_dip, ofd::mm_to_dip(3.0f));
+  CHECK_EQ(std::get<PathItem>(list.items[3]).stroke_width_dip, ofd::mm_to_dip(4.0f));
+}
+
+TEST(layout_path_with_unparseable_data_emits_nothing) {
+  // Damaged path data costs that object, not the page.
+  const DisplayList list = layout_objects({path_object(""), path_object("nonsense")});
+  CHECK(list.items.empty());
+}
+
+TEST(layout_image_without_resource_is_skipped) {
+  // Nothing to decode and nothing to draw: no item and no image request.
+  ImageObject image;
+  image.boundary = BBox{1.0f, 2.0f, 3.0f, 4.0f};
+
+  const DisplayList list = layout_objects({image});
+  CHECK(list.items.empty());
+  CHECK(list.images.empty());
+}

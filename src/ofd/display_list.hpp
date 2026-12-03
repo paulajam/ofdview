@@ -45,16 +45,22 @@ struct GlyphRunItem {
   // 0xAARRGGBB, with the text object's Alpha already multiplied in.
   std::uint32_t color_bgra{0xFF000000};
 
-  // The accumulated CTM the run is drawn under (a b c d e f), identity when nothing
-  // transforms the text. The object's translation and scale are already folded into
-  // origin_x/origin_y and size_dip, so only rotation and skew are left to reach the
-  // renderer through this matrix.
+  // The residual linear part of the object's CTM (a b c d e f): the identity when the CTM
+  // only translates and scales, because origin_x/origin_y and size_dip already carry
+  // both. A rotation or a shear is left here for the renderer to apply about the run
+  // origin, so the run turns with the page instead of standing upright.
   float transform[6]{1, 0, 0, 1, 0, 0};
 };
 
 // One path, filled and/or stroked. `fill` and `stroke` are 0xAARRGGBB and unset when the
 // object paints nothing with them; `dash` holds dash and gap lengths in DIP and is empty
 // for a solid stroke.
+//
+// Unlike a text run, whose origin and size already carry the object's CTM, a path's
+// points stay in the object's own space: `segs` are converted to DIP but not transformed,
+// and the renderer applies `transform` -- that same CTM, with its translation converted to
+// DIP -- to the points, the stroke width and the dash lengths alike, so the whole path
+// scales and turns with the page.
 struct PathItem {
   std::vector<PathSeg> segs;
   bool even_odd{false};
@@ -64,10 +70,12 @@ struct PathItem {
   std::vector<float> dash;
   bool round_join{false};
   bool round_cap{false};
+  float transform[6]{1, 0, 0, 1, 0, 0};
 };
 
 // One image placed on the page: `image_index` indexes DisplayList::images, `dest_*` is
-// the destination rectangle in page DIP.
+// the destination rectangle in page DIP. The object's CTM is already applied to it, so a
+// rotated image occupies the destination rectangle that contains its placed corners.
 struct ImageItem {
   int image_index{-1};
   float dest_x{0};

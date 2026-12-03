@@ -1,18 +1,22 @@
 #include "ofd/layout.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "ofd/color.hpp"
 #include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
+#include "ofd/path_data.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
@@ -43,6 +47,38 @@ float transform_y(const Matrix& m, float x, float y) { return m.b * x + m.d * y 
 // halves for a 0.5 scale and stays 1 for a rotation. A degenerate matrix scales the run
 // to nothing, which is what such a matrix means.
 float ctm_scale(const Matrix& m) { return std::sqrt(std::abs(m.a * m.d - m.b * m.c)); }
+
+// The object's CTM as the renderer applies it to geometry that is already in DIP: the
+// linear part is unchanged, because the uniform millimetre-to-DIP scale cancels out of it,
+// and the translation is converted like every other coordinate. Identity when the object
+// carries no CTM.
+void write_transform(const std::optional<Matrix>& ctm, float out[6]) {
+  const Matrix m = ctm.value_or(Matrix{});
+  out[0] = m.a;
+  out[1] = m.b;
+  out[2] = m.c;
+  out[3] = m.d;
+  out[4] = mm_to_dip(m.e);
+  out[5] = mm_to_dip(m.f);
+}
+
+// The part of the object's CTM that a text run's origin and size do not already express:
+// dividing the linear part by the uniform scale the size was scaled by leaves the rotation
+// or shear, and the identity when the CTM only translates and scales.
+void write_residual_transform(const Matrix& m, float scale, float out[6]) {
+  out[0] = 1;
+  out[1] = 0;
+  out[2] = 0;
+  out[3] = 1;
+  out[4] = 0;
+  out[5] = 0;
+  if (scale > 0) {
+    out[0] = m.a / scale;
+    out[1] = m.b / scale;
+    out[2] = m.c / scale;
+    out[3] = m.d / scale;
+  }
+}
 
 // The object's colour with OFD's 0-255 Alpha attribute multiplied into the colour's own
 // opacity; to_bgra() clamps the product once it is known.
@@ -160,8 +196,149 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.origin_x = mm_to_dip(transform_x(ctm, code.x, code.y));
     run.origin_y = mm_to_dip(transform_y(ctm, code.x, code.y));
     run.color_bgra = color;
+    write_residual_transform(ctm, scale, run.transform);
     list.items.push_back(std::move(run));
   }
+}
+
+bool is_space(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+// `DashPattern` is a whitespace-separated list of dash and gap lengths in millimetres; the
+// display list holds DIP. A token that is not a number is skipped, so a damaged list still
+// dashes the stroke with the lengths that parsed, and an empty result means a solid
+// stroke.
+std::vector<float> dash_lengths(std::string_view pattern) {
+  std::vector<float> lengths;
+  std::size_t index = 0;
+  while (index < pattern.size()) {
+    if (is_space(pattern[index]) || pattern[index] == ',') {
+      ++index;
+      continue;
+    }
+    std::size_t end = index;
+    while (end < pattern.size() && !is_space(pattern[end]) && pattern[end] != ',') {
+      ++end;
+    }
+    const char* const first = pattern.data() + index;
+    const char* const last = pattern.data() + end;
+    float value = 0.0f;
+    const std::from_chars_result result = std::from_chars(first, last, value);
+    if (result.ec == std::errc{} && result.ptr == last && std::isfinite(value)) {
+      lengths.push_back(mm_to_dip(value));
+    }
+    index = end;
+  }
+  return lengths;
+}
+
+// One path: its segments parsed from the OFD `Data` string and converted to DIP, its paint
+// and stroke parameters, and the object CTM for the renderer to apply on top. A path whose
+// data yields no segment draws nothing and adds no item.
+void add_path(const PathObject& path, DisplayList& list) {
+  std::vector<PathSeg> segs = parse_path_data(path.data);
+  if (segs.empty()) {
+    return;
+  }
+  for (PathSeg& seg : segs) {
+    // Close carries no coordinate; a MoveTo and a LineTo use two, a cubic all six.
+    const int coordinates =
+        seg.kind == PathSeg::Kind::Close ? 0 : (seg.kind == PathSeg::Kind::CubicTo ? 6 : 2);
+    for (int index = 0; index < coordinates; ++index) {
+      seg.x[index] = mm_to_dip(seg.x[index]);
+    }
+  }
+
+  PathItem item;
+  item.segs = std::move(segs);
+  if (path.fill) {
+    item.fill = to_bgra(*path.fill);
+  }
+  if (path.stroke) {
+    item.stroke = to_bgra(*path.stroke);
+  }
+  item.stroke_width_dip = mm_to_dip(path.line_width_mm);
+  item.dash = dash_lengths(path.dash_pattern);
+  item.round_join = path.join_round;
+  item.round_cap = path.cap_round;
+  write_transform(path.ctm, item.transform);
+  list.items.push_back(std::move(item));
+}
+
+// The axis-aligned box that contains the four corners of `box` after `m` maps them, in
+// millimetres. An OFD image is placed by its Boundary and its CTM; the display list
+// carries that placement as a destination rectangle, so a turned image lands on the box
+// that contains its placed corners.
+BBox placed_box(const BBox& box, const Matrix& m) {
+  const float corner_x[4] = {box.x, box.x + box.w, box.x + box.w, box.x};
+  const float corner_y[4] = {box.y, box.y, box.y + box.h, box.y + box.h};
+  float min_x = transform_x(m, corner_x[0], corner_y[0]);
+  float max_x = min_x;
+  float min_y = transform_y(m, corner_x[0], corner_y[0]);
+  float max_y = min_y;
+  for (int corner = 1; corner < 4; ++corner) {
+    const float x = transform_x(m, corner_x[corner], corner_y[corner]);
+    const float y = transform_y(m, corner_x[corner], corner_y[corner]);
+    min_x = std::min(min_x, x);
+    max_x = std::max(max_x, x);
+    min_y = std::min(min_y, y);
+    max_y = std::max(max_y, y);
+  }
+  return BBox{min_x, min_y, max_x - min_x, max_y - min_y};
+}
+
+// One ImageRequest per distinct MultiMedia resource: several ImageObjects may place the
+// same image, and the renderer should decode it once.
+class ImageStore {
+ public:
+  explicit ImageStore(DisplayList& list) : list_(list) {}
+
+  int index_for(const std::string& resource_id) {
+    const auto cached = index_by_id_.find(resource_id);
+    if (cached != index_by_id_.end()) {
+      return cached->second;
+    }
+    const int index = static_cast<int>(list_.images.size());
+    list_.images.push_back(ImageRequest{resource_id});
+    index_by_id_.emplace(resource_id, index);
+    return index;
+  }
+
+ private:
+  DisplayList& list_;
+  std::map<std::string, int> index_by_id_;
+};
+
+// One image in its destination rectangle. An image object with no ResourceID names nothing
+// the renderer could decode, so it adds neither an item nor a request.
+void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) {
+  if (image.resource_id.empty()) {
+    return;
+  }
+  const BBox box = placed_box(image.boundary, image.ctm.value_or(Matrix{}));
+  ImageItem item;
+  item.image_index = images.index_for(image.resource_id);
+  item.dest_x = mm_to_dip(box.x);
+  item.dest_y = mm_to_dip(box.y);
+  item.dest_w = mm_to_dip(box.w);
+  item.dest_h = mm_to_dip(box.h);
+  list.items.push_back(item);
+}
+
+// The rectangular region a PageBlock's Boundary clips its layers to, as segments in DIP.
+ClipItem clip_item(const BBox& box) {
+  const float left = mm_to_dip(box.x);
+  const float top = mm_to_dip(box.y);
+  const float right = mm_to_dip(box.x + box.w);
+  const float bottom = mm_to_dip(box.y + box.h);
+  ClipItem clip;
+  clip.segs.push_back(PathSeg{PathSeg::Kind::MoveTo, {left, top}});
+  clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {right, top}});
+  clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {right, bottom}});
+  clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {left, bottom}});
+  clip.segs.push_back(PathSeg{PathSeg::Kind::Close, {}});
+  return clip;
 }
 
 }  // namespace
@@ -183,15 +360,25 @@ DisplayList layout_page(const LayoutInput& in) {
   list.height_dip = mm_to_dip(height_mm);
 
   FontStore fonts(in, list);
+  ImageStore images(list);
   for (const Layer& layer : content.layers) {
+    // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
+    // of several blocks nests them in paint order: the pop always follows the items the
+    // push covers.
+    if (layer.clip) {
+      list.items.push_back(clip_item(*layer.clip));
+    }
     for (const ContentObject& object : layer.objects) {
-      // Text is the whole of this pass: a PathObject still needs its Data parsed into
-      // segments, an ImageObject its destination rectangle, and a layer's clip a
-      // ClipItem/ClipPopItem pair around the items it covers.
-      const TextObject* text = std::get_if<TextObject>(&object);
-      if (text != nullptr) {
+      if (const TextObject* text = std::get_if<TextObject>(&object)) {
         add_text(*text, fonts, list);
+      } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
+        add_path(*path, list);
+      } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+        add_image(*image, images, list);
       }
+    }
+    if (layer.clip) {
+      list.items.push_back(ClipPopItem{});
     }
   }
   return list;
