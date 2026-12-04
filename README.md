@@ -144,9 +144,16 @@ These are deliberate for this version, not gaps to be discovered later:
   multimedia or 3D.
 - No editing and no saving of documents, and no print dialog: printing is the host's, from
   the bitmap `ofd_view_render_to_bitmap` exports and the DPI it reports.
-- No vertical text layout, no complex OpenType features (ligatures, kerning) and no colour
-  fonts; an embedded font subset that cannot be used falls back to a system font and is
-  reported as an `OFD_EVENT_ERROR`.
+- No general vertical writing mode: a page of CJK set vertically is not supported. OFD's
+  column labels -- a `TextCode` with `DeltaY` and no `DeltaX`, where every character sits on
+  its own row -- are supported, as are the run-length `g <count> <value>` forms of `DeltaX`
+  and `DeltaY` that real invoices use.
+- No complex OpenType features (ligatures, kerning) and no colour fonts; an embedded font
+  subset that cannot be used falls back to a system font and is reported as an
+  `OFD_EVENT_ERROR`.
+- A page's `ofd:Template` references are painted underneath the page's own content, which is
+  what `ZOrder="Background"` (and an absent `ZOrder`) means. A `ZOrder="Foreground"`
+  template is not painted: no document has needed one yet.
 - Windows only, x64, and the control is single-threaded: every call belongs to the thread
   that owns its window.
 - The control has no UI of its own beyond the pages: no toolbar, menu or scrollbars; the
@@ -154,7 +161,8 @@ These are deliberate for this version, not gaps to be discovered later:
 - `ColorSpace` tables are parsed but not consulted in v1: a colour is decoded from how many
   components it is written with -- one is gray, three RGB, four CMYK -- so a document whose
   colour space names something else paints the components as if they were one of those three,
-  and no ICC profile is applied.
+  and no ICC profile is applied. Components written on an 8-bit scale (any value above 1) are
+  divided by 255, which is how invoice writers emit them.
 
 ## Layout
 

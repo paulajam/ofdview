@@ -103,7 +103,18 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   `ColorSpaces/ColorSpace`、`DrawParams/DrawParam`、`MultiMedias/MultiMedia`。
 - `Content.xml`：`Layer` → `TextObject`/`PathObject`/`ImageObject`，外层可有 `PageBlock`；
   支持 `Boundary`、`CTM`、`LineWidth`、`StrokeColor`/`FillColor`、`Color`、`Font`、`Size`、
-  `TextCode@X/Y/DeltaX`、`ImageObject@ResourceID/@Boundary`、`ClipArea`、`PathObject@Data`。
+  `TextCode@X/Y/DeltaX/DeltaY`、`ImageObject@ResourceID/@Boundary`、`ClipArea`、`PathObject@Data`。
+- **真实文件验证后补上的写法**（发票类文件实测，见 2026-12-04 的兼容性修正）：
+  - 对象定位以 `Boundary` 的原点为基准：文字的 `TextCode@X/Y`、路径的路径数据坐标都是对象局部坐标，
+    必须加上 `Boundary.x/y` 才落到页面上。
+  - 路径数据可以写在 `<ofd:AbbreviatedData>` 子元素里，不只 `Data` 属性。
+  - 颜色可以是子元素：`<ofd:FillColor Value="156 82 35" ColorSpace="5"/>`；分量按 8 位写出时（任一值 > 1）
+    除 255 归一。
+  - `DeltaX`/`DeltaY` 支持行程写法 `g <count> <value>`（value 重复 count 次）；`DeltaY` 逐字下移，
+    用于密码区多行和竖排列标签（只有 `DeltaY` 没有 `DeltaX` 时，横向 advance 显式为 0）。
+  - `Document.xml` 的 `TemplatePage` + 页面上的 `<ofd:Template TemplateID ZOrder>`：`Background`（含缺省）
+    模板先于页面内容绘制；`Foreground` 不绘制。
+  - `<ofd:Res BaseLoc="Res">` 参与解析 `MediaFile`/`Font@BaseLoc` 的相对目录。
 - 资源引用统一走 `ResId → 实体` 查表，缺失资源不是致命错误：文字退化为系统字体，图片跳过并计数告警。
 
 ### 6.3 排版与渲染
