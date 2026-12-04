@@ -85,7 +85,10 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte>
   // the stream at reference count one and that reference is the caller's, so it is attached rather
   // than handed to the ComPtr constructor, which would take one of its own and leave the stream --
   // and the copy of the encoded file it holds -- alive past this function. Owning the reference
-  // here is what releases the stream at the end of the decode, after the read.
+  // here is what releases the stream at the end of the decode, after the read. Nothing asserts that
+  // release: a stream outliving the decode is invisible to a pixel test, so the ownership verifies by
+  // inspection. What the cache's own tests do cover is an entry's place in the eviction order --
+  // gdiplus_image_cache_evicts_the_least_recently_used.
   ComPtr<IStream> stream;
   stream.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE*>(encoded.data()),
                                     static_cast<UINT>(encoded.size())));
