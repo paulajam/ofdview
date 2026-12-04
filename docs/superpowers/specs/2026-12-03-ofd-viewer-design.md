@@ -115,6 +115,11 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   - `Document.xml` 的 `TemplatePage` + 页面上的 `<ofd:Template TemplateID ZOrder>`：`Background`（含缺省）
     模板先于页面内容绘制；`Foreground` 不绘制。
   - `<ofd:Res BaseLoc="Res">` 参与解析 `MediaFile`/`Font@BaseLoc` 的相对目录。
+  - **对象定位的顺序是 `page = Boundary + CTM(local)`**：`CTM` 只作用于对象自身的局部坐标，
+    `Boundary` 的原点在变换之后再叠加。把 Boundary 也塞进 CTM 会让印章的环形文字离开圆弧。
+  - **电子签章**：签名文件（`OFD.xml/ofd:Signatures`）里的 `StampAnnot` 给出页码与 `Boundary`，
+    印章图形则作为一整个小型 OFD 包（ZIP）嵌在 `SignedValue` 的 DER 里。取出来、当作独立页排版，
+    再按 `Boundary` 缩放叠加到该页最上层；只画章、不验签（验签仍是非目标）。
 - 资源引用统一走 `ResId → 实体` 查表，缺失资源不是致命错误：文字退化为系统字体，图片跳过并计数告警。
 
 ### 6.3 排版与渲染
