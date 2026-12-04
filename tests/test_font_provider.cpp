@@ -209,3 +209,22 @@ TEST(font_provider_missing_font_file_keeps_going) {
   CHECK(!garbage.used_embedded);
   CHECK(draws_something(provider, garbage));
 }
+
+TEST(font_provider_offsets_y_move_glyphs) {
+  // The item's per-character downward offsets become DWRITE_GLYPH_OFFSET ascender offsets,
+  // which run the other way: a glyph moved 10 DIP down carries -10.
+  FontProvider provider(shared_device());
+  GlyphRunItem run;
+  run.font_family = "Segoe UI";
+  run.size_dip = 20.0f;
+  run.utf8 = "ABC";
+  run.offsets_y_dip = {0.0f, 10.0f, 25.0f};
+
+  const ofd::render::ShapedRun shaped = provider.shape(run);
+  REQUIRE(shaped.face != nullptr);
+  REQUIRE(shaped.glyph_offsets.size() == shaped.glyph_indices.size());
+  REQUIRE(shaped.glyph_indices.size() == std::size_t{3});
+  CHECK_EQ(shaped.glyph_offsets[0].ascenderOffset, 0.0f);
+  CHECK_EQ(shaped.glyph_offsets[1].ascenderOffset, -10.0f);
+  CHECK_EQ(shaped.glyph_offsets[2].ascenderOffset, -25.0f);
+}

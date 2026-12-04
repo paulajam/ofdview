@@ -759,10 +759,11 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
     return shaped;
   }
 
-  // The run's own advances are per character, and a zero there means "whatever the font
-  // measures". A cluster can span several glyphs; its characters' advance goes on the first
-  // of them and the rest follow with none, so the run stays as wide as the document said.
-  if (!run.advances_dip.empty()) {
+  // The run's own advances and vertical offsets are per character, and a zero advance
+  // means "whatever the font measures". A cluster can span several glyphs; its
+  // characters' values go on the first of them and the rest follow with none, so the run
+  // stays as wide as the document said and a cluster stays on one row.
+  if (!run.advances_dip.empty() || !run.offsets_y_dip.empty()) {
     const GlyphClusters clusters = glyph_clusters(glyphs);
     for (UINT32 glyph = 0; glyph < glyphs.count; ++glyph) {
       if (!clusters.first[glyph]) {
@@ -770,12 +771,17 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
       }
       const std::size_t code_point =
           code_point_index(decoded.code_point_offsets, clusters.start[glyph]);
-      if (code_point >= run.advances_dip.size() || !(run.advances_dip[code_point] > 0.0f)) {
-        continue;
+      if (code_point < run.advances_dip.size() && run.advances_dip[code_point] > 0.0f) {
+        advances[glyph] = run.advances_dip[code_point];
+        for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow];
+             ++follow) {
+          advances[follow] = 0.0f;
+        }
       }
-      advances[glyph] = run.advances_dip[code_point];
-      for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow]; ++follow) {
-        advances[follow] = 0.0f;
+      // A positive DeltaY moves the glyph down the page, and a glyph offset's
+      // ascenderOffset runs the other way, so the item's downward value is subtracted.
+      if (code_point < run.offsets_y_dip.size()) {
+        offsets[glyph].ascenderOffset -= run.offsets_y_dip[code_point];
       }
     }
   }

@@ -79,6 +79,19 @@ int count_ink(const Bitmap& bitmap) {
   return count;
 }
 
+// Ink pixels in one canvas row, for the tests that assert a band of the page is untouched.
+int row_ink_count(const Bitmap& bitmap, int y) {
+  int count = 0;
+  for (int x = 0; x < bitmap.w; ++x) {
+    const std::uint8_t* pixel = bitmap.at(x, y);
+    if (pixel != nullptr && pixel[2] < kInkThreshold && pixel[1] < kInkThreshold &&
+        pixel[0] < kInkThreshold) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 // Bounding box of the ink on the canvas; `empty` when nothing was drawn.
 struct Bounds {
   int left{0};
@@ -288,4 +301,26 @@ TEST(render_text_embedded_font_draws) {
   CHECK_EQ(repaint_box.top, box.top);
   CHECK_EQ(repaint_box.right, box.right);
   CHECK_EQ(repaint_box.bottom, box.bottom);
+}
+
+TEST(render_text_deltay_stacks_glyphs) {
+  // DeltaY moves each glyph down the page within one run; the run's origin stays put, so the
+  // three capitals must land in three separate bands instead of on one line.
+  DisplayList list = canvas(200.0f, 170.0f);
+  GlyphRunItem run = text_run("WWW", 20.0f, 10.0f, 20.0f);
+  run.offsets_y_dip = {0.0f, 50.0f, 100.0f};
+  list.items.push_back(run);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f, &fonts());
+
+  const Bounds box = ink_bounds(bitmap);
+  REQUIRE(!box.empty());
+  CHECK(box.height() > 90);
+  // Three rows of ink at the three origins, with white canvas in between: a renderer that
+  // ignored the offset would leave everything above y = 30.
+  CHECK(box.top < 15);
+  CHECK(box.bottom > 105);
+  CHECK(count_ink(bitmap) > 100);
+  CHECK_EQ(row_ink_count(bitmap, 35), 0);
+  CHECK_EQ(row_ink_count(bitmap, 85), 0);
 }
