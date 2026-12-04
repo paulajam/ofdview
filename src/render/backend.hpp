@@ -42,10 +42,9 @@ struct PagePlacement {
   // The laid-out page. A null list paints nothing, so a caller may keep a slot for a page it
   // failed to lay out and still paint the pages around it.
   const ofd::DisplayList* list{nullptr};
-  // Where the page's top-left goes, in the target's DIP and nothing else: it is not multiplied by
-  // the surface's dpi / 96. The control places pages in document DIP and has a page land on the
-  // same pixels at every DPI, so an offset means what it means today; a backend that scaled it
-  // would move the second page at 150% and nothing would show it until someone looked.
+  // Where the page's top-left goes, in the document's DIP: the units `scale` is a ratio of, so it
+  // is drawn at `x_dip * scale * dpi / 96` pixels -- the same transform the page's own coordinates
+  // get -- and pages keep their relative placement at every DPI.
   float x_dip{0.0f};
   float y_dip{0.0f};
   // The page's zoom in DIP-to-DIP terms. The backend multiplies it by the surface's DPI scale,
