@@ -41,6 +41,14 @@ void check(HRESULT hr, const char* what) {
 // code, so it is widened and narrowed here rather than spelled out at every return.
 std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(hr); }
 
+// The status paint() hands the caller: 0 for a frame that painted, and the failing HRESULT itself
+// otherwise, which is what lost() reads. Present() and EndDraw() both have positive success codes
+// -- DXGI_STATUS_OCCLUDED, a draw that ended with a status to report -- and those are frames that
+// painted, not failures the caller should report and retry.
+std::int32_t frame_status(HRESULT hr) noexcept {
+  return SUCCEEDED(hr) ? 0 : static_cast<std::int32_t>(hr);
+}
+
 // The frame carries 0xAARRGGBB -- alpha in the top byte, then red, green and blue -- and
 // Direct2D wants the four components separately.
 D2D1_COLOR_F color_from_word(std::uint32_t word) noexcept {
@@ -237,6 +245,13 @@ bool D2dBackend::resize(int width_px, int height_px, unsigned dpi) {
   const HRESULT hr = swap_chain_->ResizeBuffers(0, static_cast<UINT>(width_),
                                                static_cast<UINT>(height_), DXGI_FORMAT_UNKNOWN, 0);
   if (FAILED(hr)) {
+    // A device that has left takes its buffers with it, and a lost device is not a resize failure:
+    // the next paint reports the loss and the caller recovers, which is the one place it is
+    // handled. Any other failure leaves the buffers at the old size, and it is the next resize --
+    // a size or a DPI change, not the next paint -- that tries again.
+    if (lost(status_of(hr))) {
+      return true;
+    }
     return false;
   }
   buffer_width_ = width_;
@@ -248,7 +263,7 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
   if (hwnd_ == nullptr || width_ <= 0 || height_ <= 0) {
     // Nothing to paint to: a control whose window is gone, or whose client area is empty, has no
     // frame to present and says so the way a frame with nothing on it does.
-    return status_of(S_OK);
+    return 0;
   }
   if (!device_ || renderer_ == nullptr) {
     // No device, or a device with nothing built on it: either way there is nothing to draw the
@@ -257,13 +272,13 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
     try {
       create_device_objects();
     } catch (const std::exception&) {
-      return status_of(E_FAIL);
+      return frame_status(E_FAIL);
     }
   }
   if (!swap_chain_) {
     const HRESULT hr = make_swap_chain(width_, height_);
     if (FAILED(hr)) {
-      return status_of(hr);
+      return frame_status(hr);
     }
   }
 
@@ -274,7 +289,7 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
   ComPtr<IDXGISurface> surface;
   HRESULT hr = swap_chain_->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
   if (FAILED(hr)) {
-    return status_of(hr);
+    return frame_status(hr);
   }
   ComPtr<ID2D1Bitmap1> target;
   const D2D1_BITMAP_PROPERTIES1 properties =
@@ -282,7 +297,7 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
                        D2D1_ALPHA_MODE_IGNORE);
   hr = context->CreateBitmapFromDxgiSurface(surface.Get(), &properties, target.GetAddressOf());
   if (FAILED(hr)) {
-    return status_of(hr);
+    return frame_status(hr);
   }
 
   context->SetTarget(target.Get());
@@ -316,12 +331,12 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
   target.Reset();
   surface.Reset();
   if (FAILED(ended)) {
-    return status_of(ended);
+    return frame_status(ended);
   }
   if (FAILED(drawn)) {
-    return status_of(drawn);
+    return frame_status(drawn);
   }
-  return status_of(swap_chain_->Present(1, 0));
+  return frame_status(swap_chain_->Present(1, 0));
 }
 
 bool D2dBackend::lost(std::int32_t status) const noexcept {

@@ -765,8 +765,10 @@ void ViewCore::apply_client_size(int width, int height) {
   client_height = height > 0 ? height : 0;
 
   if (backend != nullptr) {
-    // A lost device is left to the next paint, which recovers it; anything else is worth
-    // reporting, because the window will show the old size until it is fixed.
+    // The backend answers false only for a surface it could not resize: a lost device is not one,
+    // it is what lost() and recover() are for, and the next paint handles it. Anything the backend
+    // does report is worth reporting here, because the window shows the old size until it is
+    // fixed.
     if (!backend->resize(client_width, client_height, dpi) && last_error.empty()) {
       last_error = "the client area could not be resized";
     }
@@ -795,9 +797,10 @@ void ViewCore::on_paint() {
     backend->recover();
     status = paint_frame();
   }
-  // The interface promises the backend's own status: S_OK, or a failure code. A backend whose
-  // rasteriser has no HRESULT reports its own success as 0 and everything else as a failure, so 0
-  // is what a frame that painted came back with.
+  // The interface promises 0 for a frame that painted -- every success code a backend's presenter
+  // has, a positive one included -- and a failure code otherwise. A backend whose rasteriser has
+  // no HRESULT maps its own success to 0 as well, so 0 is what a frame that painted came back
+  // with.
   if (status == 0) {
     paint_retry_pending = false;
     return;
@@ -844,8 +847,15 @@ std::int32_t ViewCore::paint_frame() {
   const float view_top = scroll_y_dip;
   const float view_bottom = view_top + static_cast<float>(client_height) / scale;
   std::vector<render::PagePlacement> pages;
+  // The frame's pages are owned here rather than borrowed from the page cache: laying out one page
+  // reallocates the cache, and a cache at its limit drops the oldest page and moves the rest down,
+  // so a reference taken for an earlier page is freed -- or points at another page's list -- by the
+  // time the frame is handed to the backend. reserve() keeps the addresses of the pages already
+  // collected stable, which is what the placements below point at.
+  std::vector<ofd::DisplayList> frame_pages;
   bool page_failed = false;
   try {
+    frame_pages.reserve(static_cast<std::size_t>(page_count()));
     pages.reserve(static_cast<std::size_t>(page_count()));
     for (int index = 0; index < page_count(); ++index) {
       const float top = index < static_cast<int>(page_tops_dip.size())
@@ -855,9 +865,10 @@ std::int32_t ViewCore::paint_frame() {
         continue;
       }
 
-      const ofd::DisplayList* list = nullptr;
       try {
-        list = &page_list(index);
+        // A copy, because of the reallocation above; the page's layout is the expensive part and
+        // it stays cached, so the frame's copy is the cost of the visible pages and nothing more.
+        frame_pages.push_back(page_list(index));
       } catch (const std::exception& error) {
         // One page the package cannot read must not cost the pages around it.
         last_error = "page " + std::to_string(index + 1) + ": " + error.what();
@@ -867,7 +878,7 @@ std::int32_t ViewCore::paint_frame() {
       // The scale is the zoom itself, in DIP: the backend multiplies it by its surface's
       // dpi / 96, so handing it `zoom * dpi_scale()` here would scale a 150% display's pages
       // twice. The offset is the target DIP the page's top goes to, and it is not scaled either.
-      pages.push_back(render::PagePlacement{list, 0.0f, top - view_top, zoom});
+      pages.push_back(render::PagePlacement{&frame_pages.back(), 0.0f, top - view_top, zoom});
     }
   } catch (const std::exception& error) {
     // Collecting the pages failed -- a layout that could not lay the document out at all, or the
@@ -900,18 +911,26 @@ bool ViewCore::render_page_bitmap(int page0, float zoom_factor, render::Bitmap* 
       !std::isfinite(zoom_factor)) {
     return false;
   }
+  // The backend says why it could not make the bitmap -- there is no device, or the rasteriser
+  // refused the page -- and that reason is the one the host is told, the way a page that could not
+  // be laid out says which page and what was wrong with it.
+  std::string reason;
   try {
     const ofd::DisplayList& list = page_list(page0);
     // The control's DPI is folded into the scale here, because the backend rasterises at the scale
     // it is given: `dpi` only says what that scale was measured at, so a backend working in DIP
     // knows what to report and none of them scales a second time.
-    return backend->render_page(list, zoom_factor * dpi_scale(), dpi, out, nullptr);
-  } catch (const std::exception&) {
-    // A page the document cannot lay out is not a page there is a bitmap of. The backend zeroes
-    // `out` itself when it fails, and so does this.
-    *out = render::Bitmap{};
-    return false;
+    if (backend->render_page(list, zoom_factor * dpi_scale(), dpi, out, &reason)) {
+      return true;
+    }
+  } catch (const std::exception& error) {
+    // A page the document cannot lay out is not a page there is a bitmap of.
+    reason = error.what();
   }
+  *out = render::Bitmap{};
+  last_error = "page " + std::to_string(page0 + 1) + ": " +
+               (reason.empty() ? "the page could not be rendered" : reason);
+  return false;
 }
 
 namespace {

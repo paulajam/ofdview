@@ -145,6 +145,66 @@ std::vector<std::byte> make_malformed_ofd() {
   return writer.finish();
 }
 
+// Page `index`'s content: the red and the blue rectangle of kRectPageContent, then `index + 1`
+// black bars. Every page of a document built from it carries a different number of items -- 3, 4,
+// 5, ... -- so a frame that collected the wrong page, or a page another one has replaced, is a
+// frame with a count that does not belong to the page it was placed for.
+std::string indexed_page_content(int index) {
+  std::string content =
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
+      "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
+      "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#0000FF\" "
+      "Data=\"M 60 10 L 100 10 L 100 50 L 60 50 Z\"/>";
+  for (int bar = 0; bar <= index; ++bar) {
+    const std::string top = std::to_string(80 + bar * 2);
+    const std::string bottom = std::to_string(81 + bar * 2);
+    content += "<ofd:PathObject ID=\"" + std::to_string(3 + bar) + "\" Boundary=\"10 " + top +
+               " 90 1\" FillColor=\"#000000\" Data=\"M 10 " + top + " L 100 " + top +
+               " L 100 " + bottom + " L 10 " + bottom + " Z\"/>";
+  }
+  content += "</ofd:Layer>";
+  return content;
+}
+
+// A document of `page_count` 210 x 100 mm pages, page `index` carrying
+// indexed_page_content(index): a frame can show four of them at 50% in an 800-pixel-tall client,
+// and each page's item count is its own. What a one-page fixture cannot give a frame that
+// collects more than one page. `missing_page`, when it is not -1, is left out of the archive
+// while Document.xml still declares it: a page the document has and the package does not.
+std::vector<std::byte> make_indexed_pages_ofd(int page_count, int missing_page = -1) {
+  constexpr char kBox[] = "0 0 210 100";
+  constexpr char kDeclaration[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+  constexpr char kNamespace[] = "xmlns:ofd=\"http://www.ofdspec.org/2016\"";
+
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml", std::string(kDeclaration) + "<ofd:OFD " + kNamespace +
+                            " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody>"
+                            "<ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>");
+
+  std::string document = std::string(kDeclaration) + "<ofd:Document " + kNamespace +
+                         "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" + kBox +
+                         "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>";
+  for (int page = 0; page < page_count; ++page) {
+    document += "<ofd:Page ID=\"" + std::to_string(page + 1) + "\" BaseLoc=\"Pages/Page_" +
+                std::to_string(page) + "/Content.xml\"/>";
+  }
+  document += "</ofd:Pages></ofd:Document>";
+  writer.add("Doc_0/Document.xml", document);
+
+  for (int page = 0; page < page_count; ++page) {
+    if (page == missing_page) {
+      continue;
+    }
+    writer.add("Doc_0/Pages/Page_" + std::to_string(page) + "/Content.xml",
+               std::string(kDeclaration) + "<ofd:Page " + kNamespace +
+                   "><ofd:Area><ofd:PhysicalBox>" + kBox +
+                   "</ofd:PhysicalBox></ofd:Area><ofd:Content>" + indexed_page_content(page) +
+                   "</ofd:Content></ofd:Page>");
+  }
+  return writer.finish();
+}
+
 // The control, destroyed with the test that made it.
 class View {
  public:
@@ -198,6 +258,73 @@ bool render_page(const View& view, int page, float zoom, PageBitmap* out) {
   out->pixels = std::move(bitmap.pixels);
   return true;
 }
+
+// How many pixels of `bitmap` are within `tolerance` of red, green, blue: the same question
+// count_pixels_near answers for the offscreen harness's canvas, asked of a page the control
+// rendered. The bytes are premultiplied B,G,R,A, so the channel order is reversed.
+int count_page_pixels_near(const PageBitmap& bitmap, std::uint8_t r, std::uint8_t g,
+                           std::uint8_t b, int tolerance) {
+  int count = 0;
+  for (int y = 0; y < bitmap.height; ++y) {
+    for (int x = 0; x < bitmap.width; ++x) {
+      const std::uint8_t* const pixel = bitmap.at(x, y);
+      if (pixel != nullptr && std::abs(static_cast<int>(pixel[2]) - static_cast<int>(r)) <=
+                                   tolerance &&
+          std::abs(static_cast<int>(pixel[1]) - static_cast<int>(g)) <= tolerance &&
+          std::abs(static_cast<int>(pixel[0]) - static_cast<int>(b)) <= tolerance) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+// A backend that paints nothing and remembers the frame it was handed, so a test can see what the
+// control actually collected: the pages, how many items each one carries, and where each goes.
+// Putting this in the control's backend slot is the only way to ask -- a swap chain cannot be read
+// back -- and the pixels of the same pages are checked through the real backend and
+// render_page_bitmap in the test that installs it. kind() answers Direct2D because nothing in the
+// control asks; this is not a rasteriser of any kind.
+class RecordingBackend final : public ofd::render::Backend {
+ public:
+  struct PaintedPage {
+    const ofd::DisplayList* list{nullptr};
+    std::size_t item_count{0};
+    float x_dip{0.0f};
+    float y_dip{0.0f};
+    float scale{0.0f};
+  };
+
+  ofd::render::BackendKind kind() const noexcept override {
+    return ofd::render::BackendKind::Direct2D;
+  }
+  bool attach(HWND, int, int, unsigned) override { return true; }
+  void detach() noexcept override {}
+  bool resize(int, int, unsigned) override { return true; }
+  std::int32_t paint(const ofd::render::Frame& frame) override {
+    painted.clear();
+    for (const ofd::render::PagePlacement& page : frame.pages) {
+      painted.push_back(PaintedPage{page.list,
+                                    page.list != nullptr ? page.list->items.size() : 0,
+                                    page.x_dip, page.y_dip, page.scale});
+    }
+    return 0;
+  }
+  bool lost(std::int32_t) const noexcept override { return false; }
+  void recover() override {}
+  void reset_document() override {}
+  bool render_page(const ofd::DisplayList&, float, unsigned, ofd::render::Bitmap* out,
+                   std::string* error) override {
+    *out = ofd::render::Bitmap{};
+    if (error != nullptr) {
+      *error = "the recording backend renders nothing";
+    }
+    return false;
+  }
+
+  // The pages of the last frame the control asked for, in paint order.
+  std::vector<PaintedPage> painted;
+};
 
 // The control's backend, as the Direct2D one it is: the control creates that kind today, and an
 // assertion about the surface or the device behind it has to say so.
@@ -738,4 +865,90 @@ TEST(view_export_uses_the_same_backend) {
   CHECK_EQ(static_cast<int>(exported.width),
            static_cast<int>(std::lround(view.core()->page_list(0).width_dip * 1.5f)));
   ofd_view_free_bitmap(&exported);
+}
+
+TEST(view_frame_hands_every_page_to_the_backend) {
+  // A frame with more than one page on it. Laying out a second page reallocates the page cache,
+  // and laying out a fourth makes the cache drop its oldest page and move the rest down, so a
+  // frame that keeps references into the cache hands its backend a page it has already given up:
+  // the page arrives empty, or with another page's content. Every page of the frame has to arrive
+  // whole, with the items of that page and at the place the client shows it.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(make_indexed_pages_ofd(4));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  // Four 100 mm pages and their gaps come to about 1550 DIP, so an 800-pixel client at 50% shows
+  // all four and the frame has four pages to collect.
+  view.resize(800, 800);
+  view.core()->on_dpi_changed(96, 800, 800);
+  ofd_view_set_zoom(view.get(), 0.5f);
+  REQUIRE(ofd_view_zoom(view.get()) == 0.5f);
+  REQUIRE(view.core()->scroll_y_dip == 0.0f);
+  REQUIRE(view.core()->page_count() == 4);
+
+  // Each page on its own, through the real backend: every one of them carries a red and a blue
+  // rectangle, so a page the frame shows is a page with ink on it. A frame cannot be read back --
+  // nothing in the tree reads a swap chain -- so the frame's own evidence is what the backend was
+  // handed, below.
+  for (int page = 0; page < 4; ++page) {
+    PageBitmap painted;
+    REQUIRE(render_page(view, page, 0.5f, &painted));
+    CHECK(count_page_pixels_near(painted, 255, 0, 0, 2) > 0);
+    CHECK(count_page_pixels_near(painted, 0, 0, 255, 2) > 0);
+  }
+
+  // The frame is what lays the pages out: an empty cache is what makes it collect four of them,
+  // and what makes collecting one move the pages already collected.
+  view.core()->page_cache.clear();
+  view.core()->backend = std::make_unique<RecordingBackend>();
+  auto* const recorder = static_cast<RecordingBackend*>(view.core()->backend.get());
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+
+  // Four pages, in document order, each with its own item count -- page `i` has `i + 3` items --
+  // and each placed below the one before it. A frame holding a reference into the page cache
+  // brings back another page's count, or the same page twice.
+  REQUIRE(recorder->painted.size() == std::size_t{4});
+  for (int page = 0; page < 4; ++page) {
+    const RecordingBackend::PaintedPage& painted = recorder->painted[static_cast<std::size_t>(page)];
+    CHECK(painted.list != nullptr);
+    CHECK_EQ(painted.item_count, static_cast<std::size_t>(page) + 3);
+    CHECK_EQ(painted.x_dip, 0.0f);
+    CHECK_EQ(painted.scale, 0.5f);
+    if (page > 0) {
+      CHECK(painted.y_dip > recorder->painted[static_cast<std::size_t>(page) - 1].y_dip);
+      CHECK(painted.list != recorder->painted[static_cast<std::size_t>(page) - 1].list);
+    }
+  }
+}
+
+TEST(view_export_failure_names_the_page_and_the_reason) {
+  // A failed export says why it failed. The page whose content the package does not carry is the
+  // case a host can act on, and the reason comes from the layout that could not read the page --
+  // not from the fixed sentence that says a page could not be rendered.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(make_indexed_pages_ofd(2, /*missing_page=*/1));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  REQUIRE(ofd_view_page_count(view.get()) == 2);
+  view.resize(400, 400);
+
+  ofd_bitmap exported{};
+  CHECK(ofd_view_render_to_bitmap(view.get(), 1, 1.0f, &exported) == OFD_E_RENDER_FAILED);
+  CHECK(exported.pixels == nullptr);
+  const char* const reason = ofd_view_last_error(view.get());
+  REQUIRE(reason != nullptr);
+  const std::string message(reason);
+  // Which page, and what was wrong with it: the layout's own words about the missing entry.
+  CHECK(message.find("page 2") != std::string::npos);
+  CHECK(message.find("Page_1/Content.xml") != std::string::npos);
+
+  // The page beside it still exports, so the failure is the page's and not the document's.
+  ofd_bitmap first{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &first) == OFD_OK);
+  ofd_view_free_bitmap(&first);
 }

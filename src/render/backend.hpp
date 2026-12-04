@@ -99,8 +99,10 @@ class Backend {
   // lost() and recover() are for.
   virtual bool resize(int width_px, int height_px, unsigned dpi) = 0;
 
-  // Paints one frame into the window surface and presents it. Returns the backend's own status:
-  // S_OK, or a failure code -- an HRESULT, for both backends that have one. Never throws.
+  // Paints one frame into the window surface and presents it. Returns 0 when the frame was
+  // painted -- a backend with HRESULTs maps every success to zero, a positive status like
+  // DXGI_STATUS_OCCLUDED included, because a frame that presented is not a failure -- and a
+  // non-zero code of its own otherwise, which is what lost() reads. Never throws.
   virtual std::int32_t paint(const Frame& frame) = 0;
   // Whether `status` means the device behind the surface is gone: the caller recovers and
   // paints again. Anything else the caller reports rather than retries.

@@ -211,7 +211,8 @@ struct ViewCore {
   // own DPI: `zoom_factor` is the caller's, not the view's, so the bitmap is what the control would
   // show at that zoom. This is what the export API wraps and what the control's tests read pixels
   // back through. Returns false, with `out` zeroed and empty, when there is no document or no
-  // backend, the page is out of range, or the backend fails.
+  // backend, the page is out of range, or the backend fails; a page that reached the backend and
+  // came back without a bitmap says why in last_error.
   bool render_page_bitmap(int page0, float zoom_factor, render::Bitmap* out);
 
   // Called from WM_NCDESTROY, whichever way the window is going: `hwnd` becomes null and the

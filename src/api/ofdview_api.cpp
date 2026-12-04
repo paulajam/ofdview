@@ -260,7 +260,11 @@ ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd
     // on white, in premultiplied B,G,R,A order.
     ofd::render::Bitmap rendered;
     if (!core->render_page_bitmap(index0, zoom, &rendered)) {
-      note_failure(core, "the page could not be rendered");
+      // render_page_bitmap records why the backend could not make the bitmap, which says more than
+      // a fixed sentence; the sentence is for a failure that arrived with no reason of its own.
+      if (core->last_error.empty()) {
+        note_failure(core, "the page could not be rendered");
+      }
       return OFD_E_RENDER_FAILED;
     }
     // The COM task allocator: the buffer is freed with CoTaskMemFree, which is what
