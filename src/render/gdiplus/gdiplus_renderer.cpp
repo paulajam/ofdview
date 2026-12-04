@@ -3,9 +3,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <variant>
 #include <vector>
 
+#include "render/gdiplus/gdiplus_fonts.hpp"
 #include "render/gdiplus/gdiplus_images.hpp"
 
 namespace ofd::render {
@@ -293,13 +295,153 @@ void push_clip(Gdiplus::Graphics& graphics, const ClipItem& item,
   clips.push_back(state);
 }
 
+// One character's advance as the font measures it. The typographic format measures a character's own
+// advance without the padding the layout formats add around it, but it trims a trailing space -- which
+// a column of text is full of -- so a character that measures nothing is measured again with a letter
+// after it, and the difference between the two is that character's advance.
+float measured_advance(Gdiplus::Graphics& graphics, Gdiplus::Font* font,
+                       const Gdiplus::StringFormat* format, const wchar_t* glyph, INT length) {
+  Gdiplus::RectF box;
+  if (graphics.MeasureString(glyph, length, font, Gdiplus::PointF(0.0f, 0.0f), format, &box) !=
+      Gdiplus::Ok) {
+    return 0.0f;
+  }
+  if (box.Width > 0.0f) {
+    return box.Width;
+  }
+  Gdiplus::RectF letter;
+  if (graphics.MeasureString(L"H", 1, font, Gdiplus::PointF(0.0f, 0.0f), format, &letter) !=
+      Gdiplus::Ok) {
+    return 0.0f;
+  }
+  std::wstring pair(glyph, glyph + length);
+  pair.push_back(L'H');
+  Gdiplus::RectF pair_box;
+  if (graphics.MeasureString(pair.c_str(), static_cast<INT>(pair.size()), font,
+                             Gdiplus::PointF(0.0f, 0.0f), format, &pair_box) != Gdiplus::Ok) {
+    return 0.0f;
+  }
+  const float width = pair_box.Width - letter.Width;
+  return width > 0.0f ? width : 0.0f;
+}
+
+// One text run, drawn a character at a time from the display list's own advances and vertical offsets.
+//
+// origin_x/origin_y and size_dip already carry the object CTM's translation and scale, so only the
+// residual linear part -- a rotation or a shear, the identity in the common case -- is applied here,
+// about the run origin, before the page transform: A = T(-origin) . L . T(origin), the matrix the
+// Direct2D renderer composes for the same input.
+//
+// GDI+ draws a string from the top of the box it lays it out in, not from its baseline, and that box
+// is inset by a sixth of the em on each side -- the padding MeasureString reports and DrawString
+// honours. Both come off the face rather than being assumed, so a run sits on the display list's
+// baseline and starts at its origin whatever font answered for it, and neither error accumulates along
+// the run.
+void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const GlyphRunItem& item) {
+  if (item.utf8.empty() || !std::isfinite(item.origin_x) || !std::isfinite(item.origin_y) ||
+      !std::isfinite(item.size_dip) || !(item.size_dip > 0.0f) || !all_finite(item.transform)) {
+    return;
+  }
+
+  // Resolving the face decides which font can draw the characters, so a run whose requested font is
+  // missing or incomplete still paints instead of vanishing.
+  bool fell_back = false;
+  Gdiplus::Font* const font = fonts.face_for(item, item.utf8, &fell_back);
+  if (font == nullptr) {
+    return;
+  }
+  const RunText text = decode_run_text(item.utf8);
+  if (text.starts.size() < 2) {
+    return;
+  }
+
+  // The baseline and the inset come off the face rather than being assumed, so a run sits on the
+  // display list's baseline whatever font answered for it. A face the store cannot place is one it did
+  // not make, which no run can be drawn with.
+  const float ascent = fonts.ascent_dip(font);
+  const float em = font->GetSize();
+  if (!(ascent > 0.0f)) {
+    return;
+  }
+  const float inset = em / 6.0f;
+
+  Gdiplus::SolidBrush brush(color_from_word(item.color_bgra));
+  if (brush.GetLastStatus() != Gdiplus::Ok) {
+    return;
+  }
+  // NoClip: the run is placed by its own characters, not clipped to a layout rectangle nobody asked
+  // for. MeasureTrailingSpaces: a space is part of the text's width, and a run of them must not
+  // collapse.
+  Gdiplus::StringFormat format(Gdiplus::StringFormatFlagsNoClip |
+                               Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+  const Gdiplus::StringFormat* const typographic = Gdiplus::StringFormat::GenericTypographic();
+
+  // The run's own matrix goes inside the page placement rather than replacing it, as it does for a
+  // path: the characters stay in the display list's DIP space and the caller's transform maps that to
+  // pixels.
+  Gdiplus::Matrix previous;
+  if (graphics.GetTransform(&previous) != Gdiplus::Ok) {
+    return;
+  }
+  const float a = item.transform[0];
+  const float b = item.transform[1];
+  const float c = item.transform[2];
+  const float d = item.transform[3];
+  const Gdiplus::Matrix about(a, b, c, d,
+                              item.origin_x - (a * item.origin_x + c * item.origin_y),
+                              item.origin_y - (b * item.origin_x + d * item.origin_y));
+  if (graphics.MultiplyTransform(&about, Gdiplus::MatrixOrderPrepend) != Gdiplus::Ok) {
+    static_cast<void>(graphics.SetTransform(&previous));
+    return;
+  }
+
+  // Where the next character starts, in DIP from the run origin.
+  float pen_x = 0.0f;
+  for (std::size_t index = 0; index + 1 < text.starts.size(); ++index) {
+    const wchar_t* const glyph = text.text.c_str() + text.starts[index];
+    const INT glyph_length = static_cast<INT>(text.starts[index + 1] - text.starts[index]);
+    const float offset_y = index < item.offsets_y_dip.size() &&
+                                   std::isfinite(item.offsets_y_dip[index])
+                               ? item.offsets_y_dip[index]
+                               : 0.0f;
+    // A GDI+ call that refuses a character costs that character, not the run: the characters after it
+    // are placed from the same pen position they would have had.
+    static_cast<void>(graphics.DrawString(
+        glyph, glyph_length, font,
+        Gdiplus::PointF(item.origin_x + pen_x - inset, item.origin_y + offset_y - ascent),
+        &format, &brush));
+
+    // A written advance places the next character; a zero one asks the font, unless the run is a
+    // vertical column, where a zero is the advance the document asked for and its characters stay on
+    // their own rows instead of marching to the right with the font's metric. A damaged document can
+    // write a value no rasteriser should see, which is read as "ask the font" like a zero.
+    const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
+    const bool use_written = index < item.advances_dip.size() && std::isfinite(written) &&
+                             (item.advances_are_absolute || written != 0.0f);
+    pen_x += use_written ? written
+                         : measured_advance(graphics, font, typographic, glyph, glyph_length);
+  }
+
+  // The run's matrix belongs to this run alone: the next item composes its own onto the page.
+  static_cast<void>(graphics.SetTransform(&previous));
+}
+
 }  // namespace
 
 void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale,
-               GdiPlusImages& images) {
+               GdiPlusImages& images, GdiPlusFonts& fonts) {
   // Paths, clips and pictures are laid out in DIP and the caller's transform already maps that to
   // pixels, so this half of the renderer has nothing of its own to scale.
   static_cast<void>(scale);
+
+  // The page's own fonts go in before any of its text: a run that names an embedded font has to find
+  // it ahead of whatever the system happens to have. GlyphRunItem::embedded_font indexes these
+  // entries, and a run shares the family name its entry carries, so the name is all a lookup needs.
+  // add_embedded() recognises a font it already holds by family name and file size, so repainting the
+  // same page pays a comparison rather than a re-parse.
+  for (const EmbeddedFont& font : list.embedded_fonts) {
+    fonts.add_embedded(font.family_name, font.bytes);
+  }
 
   // The open clips, innermost last. Popping is driven by this stack rather than by the item stream
   // alone, so a ClipPopItem with nothing to pop is ignored and a clip left open at the end of the
@@ -308,6 +450,8 @@ void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float 
   for (const auto& item : list.items) {
     if (const auto* path = std::get_if<PathItem>(&item)) {
       draw_path(graphics, *path);
+    } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
+      draw_text(graphics, fonts, *run);
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       draw_image(graphics, images, list, *image);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {

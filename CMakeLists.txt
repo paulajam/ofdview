@@ -26,6 +26,7 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/render/image_cache.cpp src/render/d2d_backend.cpp
                              src/render/gdiplus/gdiplus_backend.cpp
                              src/render/gdiplus/gdiplus_images.cpp
+                             src/render/gdiplus/gdiplus_fonts.cpp
                              src/render/gdiplus/gdiplus_renderer.cpp
                              src/view/view.cpp src/api/ofdview_api.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -66,7 +67,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_render_image.cpp tests/test_view.cpp
                            tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
-                           tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp)
+                           tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
+                           tests/test_gdiplus_text.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
 # One of the test cases runs the demo executable, so building the tests has to build it too.

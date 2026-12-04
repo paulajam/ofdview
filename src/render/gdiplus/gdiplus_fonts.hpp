@@ -1,0 +1,141 @@
+#pragma once
+
+// The GDI+ font store: the faces a page's text is drawn with. A run names a family, and this answers
+// with a face that can actually draw its characters -- the embedded file the document shipped, then
+// an installed family of the name it wrote, then a chain of CJK-capable families -- because GDI+ has
+// no font linking of its own: a face without the glyphs draws boxes, and the only way to know which
+// face has them is to ask it.
+//
+// An embedded file is copied in and kept. PrivateFontCollection reads a font out of the memory it is
+// handed for as long as the collection lives, and the display list that offered the bytes is gone by
+// the next frame; reset() drops the collection and with it those copies, so a document that has been
+// closed leaves no font behind.
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+// gdiplus.h wants the OLE interfaces -- IStream, PROPID -- that WIN32_LEAN_AND_MEAN leaves out of
+// windows.h.
+#include <objidl.h>
+#include <propidl.h>
+
+#include <gdiplus.h>
+
+#include "ofd/display_list.hpp"
+
+namespace ofd::render {
+
+// The run's text in UTF-16, and where each of its code points starts in it: a GDI+ call takes UTF-16
+// while the display list's advances and vertical offsets are per code point, and a code point outside
+// the BMP is two UTF-16 units. `starts` holds one entry per code point and a final entry with
+// text.size(), so code point i is [starts[i], starts[i + 1]) -- and a malformed byte, which becomes
+// U+FFFD, is one code point like any other.
+struct RunText {
+  std::wstring text;
+  std::vector<std::uint32_t> starts;
+};
+
+RunText decode_run_text(std::string_view utf8);
+
+class GdiPlusFonts {
+ public:
+  // Neither the collection nor the device context the coverage check runs on is made here: a store is
+  // a member of the backend, whose constructor is what starts GDI+ for the process.
+  GdiPlusFonts();
+  ~GdiPlusFonts();
+
+  GdiPlusFonts(const GdiPlusFonts&) = delete;
+  GdiPlusFonts& operator=(const GdiPlusFonts&) = delete;
+
+  // Registers one embedded font file under `family`. A copy of the bytes is kept for as long as the
+  // collection that reads them exists, and registering the same family and file size again is free --
+  // a renderer offers a page's fonts on every draw. A file GDI+ will not load, or one that adds no
+  // family to the collection, is not registered: the resolution chain answers for it instead.
+  void add_embedded(std::string_view family, std::span<const std::byte> bytes);
+
+  // The face `run` is drawn with, resolving its family through the chain, and nullptr only when the
+  // run asks for nothing drawable -- no text, or a size no font has. The face belongs to this store
+  // and stays valid until the next reset(). `fell_back` is set when the answer is not the face the
+  // run's own family names, which is also what the degradation count reports: one per run that was
+  // drawn with another family's face, whether that family is missing or cannot map the characters.
+  Gdiplus::Font* face_for(const GlyphRunItem& run, std::string_view text, bool* fell_back);
+
+  // How far above the top of a face's layout box its baseline lies, in DIP: GDI+ draws a string from
+  // the top of the cell it lays the string out in rather than from its baseline, so this is what puts
+  // a run on the display list's baseline. 0 for a face this store does not hold, which no drawable
+  // face is.
+  float ascent_dip(const Gdiplus::Font* face) const;
+
+  // Drops every registration, every cached face and the collection they were read from: what a new
+  // document is drawn from. A pointer face_for() handed out is dangling afterwards, and the count
+  // starts again at zero because it describes the document that went.
+  void reset();
+
+  // Runs that had to be drawn with another family's face since the last reset(): the document's own
+  // fonts are missing, incomplete, or unable to draw what it puts them to.
+  std::size_t degraded_count() const noexcept { return degraded_count_; }
+
+ private:
+  struct EmbeddedFont {
+    std::string family;     // the name the document gave the file
+    std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
+    std::vector<std::byte> bytes;  // pinned: the collection reads the font out of this
+    // The family's own metrics, in its design units: what a face of any size measures its baseline
+    // with. Read here, from the collection's own family, because a family asked of a face the
+    // collection made cannot be released again -- GDI+ hands out the collection's family rather than a
+    // copy of it, and freeing that one leaves the collection holding a dangling family.
+    UINT16 em_height{0};
+    UINT16 cell_ascent{0};
+  };
+
+  // One face: a family, an em size and a weight/slant. A display list names a family and a size per
+  // run, so this is what makes a page's text cost a lookup rather than a font per character.
+  struct FaceKey {
+    std::wstring family;
+    float size{0.0f};
+    int style{0};
+    bool operator<(const FaceKey& other) const;
+  };
+
+  // A face and the metric that places it: the cell ascent over the em height, which is the face's own
+  // proportion and does not change with the size the run asks for.
+  struct Face {
+    std::unique_ptr<Gdiplus::Font> font;
+    float ascent_ratio{0.0f};
+  };
+
+  const EmbeddedFont* embedded_for(std::string_view family) const noexcept;
+  const EmbeddedFont* registered(std::wstring_view family) const noexcept;
+  Gdiplus::Font* font_for(std::wstring_view family, float size, int style);
+  bool covers(std::wstring_view family, std::string_view text, bool from_embedded);
+  bool check_coverage(std::wstring_view family, std::string_view text, bool from_embedded);
+
+  // A collection GDI+ has no way to take a font back out of, so a new document gets a new one -- and
+  // it is made on first use rather than in the constructor, which may run before GDI+ is started.
+  std::unique_ptr<Gdiplus::PrivateFontCollection> embedded_;
+  std::vector<std::unique_ptr<EmbeddedFont>> embedded_fonts_;
+  std::map<FaceKey, Face> faces_;
+  // What each face answered when asked whether it maps a run's characters: a repaint of the same page
+  // asks the same questions, and a GetGlyphIndicesW per run per frame is not worth paying twice.
+  std::map<std::pair<std::wstring, std::string>, bool> coverage_;
+  // The memory device context the coverage check selects a candidate face into, made on first use.
+  HDC check_dc_{nullptr};
+  std::size_t degraded_count_{0};
+};
+
+}  // namespace ofd::render

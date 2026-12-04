@@ -57,6 +57,10 @@ void configure_canvas(Gdiplus::Graphics& canvas) noexcept {
   canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   canvas.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
   canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+  // Grayscale antialiasing, as the Direct2D renderer asks of its target: a glyph's coverage must not
+  // depend on the subpixel grid of whatever monitor the page happens to be on, so the same page reads
+  // back the same values -- which is what the pixel tests, and a page exported to a bitmap, need.
+  canvas.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
 }
 
 // Copies the pixels of `bitmap` out, one row at a time: a GDI+ surface's stride need not be the
@@ -237,7 +241,7 @@ std::int32_t GdiPlusBackend::paint(const Frame& frame) {
       if (surface_->canvas->SetTransform(&place) != Gdiplus::Ok) {
         continue;
       }
-      draw_list(*surface_->canvas, *page.list, pixel_scale, images_);
+      draw_list(*surface_->canvas, *page.list, pixel_scale, images_, fonts_);
       // The placement is the page's alone. The canvas keeps its transform between pages, so it goes
       // back to none once the page is done with it.
       static_cast<void>(surface_->canvas->SetTransform(&identity));
@@ -282,10 +286,12 @@ void GdiPlusBackend::recover() {
 }
 
 void GdiPlusBackend::reset_document() {
-  // The pictures decoded out of the document that was open go with it; the new document decodes its
-  // own bytes the first time a page shows one. Nothing else on this backend belongs to a document:
-  // there is no registered embedded font and no device resource, and the surface outlives documents
-  // because what it holds -- a blank buffer -- belongs to the window.
+  // The pictures decoded and the fonts registered out of the document that was open go with it; the new
+  // document decodes its own bytes and registers its own files the first time a page shows one. The
+  // fonts are dropped rather than left registered, because a PrivateFontCollection holds the memory it
+  // read them from for as long as it lives: keeping it would keep a closed document's files alive. The
+  // surface outlives documents, because what it holds -- a blank buffer -- belongs to the window.
+  fonts_.reset();
   images_.clear();
 }
 
@@ -340,7 +346,7 @@ bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsi
       drawn = canvas.SetTransform(&place);
     }
     if (drawn == Gdiplus::Ok) {
-      draw_list(canvas, list, scale, images_);
+      draw_list(canvas, list, scale, images_, fonts_);
     }
   }
   if (drawn != Gdiplus::Ok) {

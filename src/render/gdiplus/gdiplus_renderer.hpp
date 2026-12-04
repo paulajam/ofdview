@@ -29,18 +29,20 @@
 namespace ofd::render {
 
 class GdiPlusImages;
+class GdiPlusFonts;
 
-// Draws the list's paths, clips and images into `graphics`, whose transform already maps
-// display-list DIP to pixels. `images` is the cache the image items are decoded through. `scale`
-// is the DIP-to-pixel factor that transform carries: paths, clips and images are laid out in DIP
-// and are scaled by the transform, so they need nothing from it -- it is what the items whose
-// geometry arrives in pixels will be measured with.
+// Draws the list's paths, clips, pictures and text into `graphics`, whose transform already maps
+// display-list DIP to pixels. `images` is the cache the image items are decoded through, and `fonts`
+// the store the text runs resolve their faces in -- which is also where the list's embedded fonts are
+// registered. `scale` is the DIP-to-pixel factor that transform carries: paths, clips, pictures and
+// text are laid out in DIP and are scaled by the transform, so they need nothing from it -- it is what
+// the items whose geometry arrives in pixels will be measured with.
 //
 // An item that cannot be drawn -- a coordinate no rasteriser should see, a picture that cannot be
-// decoded, or a GDI+ call that refuses it -- is dropped, and the items after it still draw: a
-// damaged item must never cost the page around it. A clip left open at the end of the list is
-// closed here, so an unbalanced list never leaks a clip into whatever the caller draws next.
+// decoded, a run no face can draw, or a GDI+ call that refuses it -- is dropped, and the items after
+// it still draw: a damaged item must never cost the page around it. A clip left open at the end of the
+// list is closed here, so an unbalanced list never leaks a clip into whatever the caller draws next.
 void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale,
-               GdiPlusImages& images);
+               GdiPlusImages& images, GdiPlusFonts& fonts);
 
 }  // namespace ofd::render
