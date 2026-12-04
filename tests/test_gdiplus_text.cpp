@@ -11,6 +11,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ofd/display_list.hpp"
@@ -161,6 +162,123 @@ std::wstring family_of(Gdiplus::Font* face) {
     return {};
   }
   return std::wstring(name);
+}
+
+// A big-endian 16-bit field of an sfnt file.
+std::uint16_t font_u16(const std::vector<std::byte>& bytes, std::size_t offset) {
+  return static_cast<std::uint16_t>((std::to_integer<std::uint16_t>(bytes[offset]) << 8) |
+                                    std::to_integer<std::uint16_t>(bytes[offset + 1]));
+}
+
+// A big-endian 32-bit field of an sfnt file.
+std::uint32_t font_u32(const std::vector<std::byte>& bytes, std::size_t offset) {
+  return (static_cast<std::uint32_t>(font_u16(bytes, offset)) << 16) |
+         static_cast<std::uint32_t>(font_u16(bytes, offset + 2));
+}
+
+// The offset of a table's data in an sfnt file, or 0 when the directory does not list it.
+std::size_t font_table(const std::vector<std::byte>& bytes, const char* tag) {
+  const std::uint16_t tables = font_u16(bytes, 4);
+  for (std::uint16_t i = 0; i < tables; ++i) {
+    const std::size_t record = 12 + 16 * static_cast<std::size_t>(i);
+    if (std::memcmp(bytes.data() + record, tag, 4) == 0) {
+      return font_u32(bytes, record + 8);
+    }
+  }
+  return 0;
+}
+
+// The family name a font file carries in its own `name` table, as UTF-8 -- the name a font collection
+// knows the file by.
+std::string font_family_name(const std::vector<std::byte>& font) {
+  const std::size_t name = font_table(font, "name");
+  if (name == 0) {
+    return {};
+  }
+  const std::uint16_t records = font_u16(font, name + 2);
+  const std::size_t strings = name + font_u16(font, name + 4);
+  for (std::uint16_t i = 0; i < records; ++i) {
+    const std::size_t record = name + 6 + 12 * static_cast<std::size_t>(i);
+    if (font_u16(font, record) != 3 || font_u16(font, record + 2) != 1 ||
+        font_u16(font, record + 6) != 1) {
+      continue;
+    }
+    const std::size_t length = font_u16(font, record + 8);
+    const std::size_t offset = strings + font_u16(font, record + 10);
+    std::string family;
+    for (std::size_t unit = 0; unit + 1 < length; unit += 2) {
+      family.push_back(static_cast<char>(font_u16(font, offset + unit) & 0xFFu));
+    }
+    return family;
+  }
+  return {};
+}
+
+// A family name of `length` characters that no system font carries, for a file whose own name has to be
+// replaced at its own length.
+std::string fictitious_family(std::size_t length) {
+  std::string family = "OfdZ";
+  while (family.size() < length) {
+    family.push_back(static_cast<char>('0' + family.size() % 10));
+  }
+  family.resize(length);
+  return family;
+}
+
+// The same font file carrying another family name, rewritten in place. `family` must be as long as the
+// name it replaces so the `name` table's records keep their offsets; the glyphs are untouched, so a
+// renamed font measures and draws exactly like the file it came from, while the name is one no system
+// font carries -- which is what makes a chain that answers with another face distinguishable.
+std::vector<std::byte> rename_font_family(const std::vector<std::byte>& font,
+                                          std::string_view family) {
+  const std::size_t name = font_table(font, "name");
+  if (name == 0 || family.empty()) {
+    return {};
+  }
+  std::vector<std::byte> bytes = font;
+  const std::uint16_t records = font_u16(bytes, name + 2);
+  const std::size_t strings = name + font_u16(bytes, name + 4);
+  bool renamed = false;
+  for (std::uint16_t i = 0; i < records; ++i) {
+    const std::size_t record = name + 6 + 12 * static_cast<std::size_t>(i);
+    const std::uint16_t platform = font_u16(bytes, record);
+    const std::uint16_t name_id = font_u16(bytes, record + 6);
+    const std::size_t length = font_u16(bytes, record + 8);
+    // The family name, the full name and the typographic family (1, 4 and 16), for Windows' Unicode
+    // encoding: a font collection identifies a file it has already taken by them, and a file that still
+    // carries the old full name is handed back under the old family name.
+    if (platform != 3 || (name_id != 1 && name_id != 4 && name_id != 16) ||
+        length != family.size() * 2) {
+      continue;
+    }
+    const std::size_t offset = strings + font_u16(bytes, record + 10);
+    for (std::size_t character = 0; character < family.size(); ++character) {
+      const unsigned unit = static_cast<unsigned char>(family[character]);
+      bytes[offset + 2 * character] = std::byte{static_cast<unsigned char>(unit >> 8)};
+      bytes[offset + 2 * character + 1] = std::byte{static_cast<unsigned char>(unit & 0xFFu)};
+    }
+    renamed = true;
+  }
+  if (!renamed) {
+    return {};
+  }
+  return bytes;
+}
+
+// A font file with the property the store's gate is about: one GDI+ registers as a family but GDI
+// cannot load. It is `rename_font_family`'s file with its `cmap` table emptied as well -- a character
+// map that maps nothing, which GDI's loader refuses and GDI+ still accepts. The file carries the name
+// the document writes, which is the case the gate has to hold for.
+std::vector<std::byte> make_gdi_refused_font(const std::vector<std::byte>& font,
+                                             std::string_view family) {
+  const std::size_t cmap = font_table(font, "cmap");
+  std::vector<std::byte> bytes = rename_font_family(font, family);
+  if (cmap == 0 || bytes.empty()) {
+    return {};
+  }
+  bytes[cmap + 2] = std::byte{0};
+  bytes[cmap + 3] = std::byte{0};
+  return bytes;
 }
 
 }  // namespace
@@ -380,28 +498,75 @@ TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
   REQUIRE(!font.empty());
   ensure_gdiplus_started();
 
-  const std::string family = "Ofd Embedded Subset Sans";  // no system font carries it
-  GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);  // CJK
-  run.font_family = family;
-  run.embedded_font = 0;
+  // What the chain did with one spelling of the family, and what the page got.
+  struct Answer {
+    bool resolved{false};
+    bool fell_back{false};
+    std::size_t degraded{0};
+    int ink{0};
+  };
+  const auto answer_for = [](const std::string& family, const std::vector<std::byte>& bytes,
+                             const char* text) {
+    GlyphRunItem run = text_run(text, 24.0f, 10.0f, 60.0f);
+    run.font_family = family;
+    run.embedded_font = 0;
 
-  GdiPlusFonts store;
-  store.add_embedded(family, font);
-  bool fell_back = false;
-  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
-  REQUIRE(face != nullptr);
+    GdiPlusFonts store;
+    store.add_embedded(family, bytes);
+    bool fell_back = false;
+    Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+
+    DisplayList list = canvas();
+    list.embedded_fonts.push_back(ofd::EmbeddedFont{family, bytes});
+    list.items.push_back(run);
+    const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 1.0f);
+    return Answer{face != nullptr, fell_back, store.degraded_count(), count_ink(bitmap)};
+  };
+
+  // This fixture is a file GDI+ does not register as a family at all -- a collection that is handed it
+  // stays empty -- so it never becomes a registration and both spellings fall back for the plain reason
+  // that the family is unknown. It is kept because that is the state the Direct2D backend drops the
+  // font in, and the same page through GDI+ has to keep its text.
+  const Answer by_fictitious = answer_for("Ofd Embedded Subset Sans", font, "\xE4\xB8\xAD\xE6\x96\x87");
+  REQUIRE(by_fictitious.resolved);
   // A subset that cannot map the run is passed over: the run is drawn with another family's face and
   // counted, which is what the Direct2D backend reports for the same font.
-  CHECK(fell_back);
-  CHECK(store.degraded_count() > 0);
-
+  CHECK(by_fictitious.fell_back);
+  CHECK(by_fictitious.degraded > 0);
   // The page keeps its text. Tofu is ink too, so the ink check is not what tells the two apart -- the
-  // two answers above are -- but a run that lost its face entirely would paint nothing at all.
-  DisplayList list = canvas();
-  list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
-  list.items.push_back(run);
-  const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 1.0f);
-  CHECK(count_ink(bitmap) > 100);
+  // answers above are -- but a run that lost its face entirely would paint nothing at all.
+  CHECK(by_fictitious.ink > 100);
+
+  const Answer by_internal = answer_for("Test Sans", font, "\xE4\xB8\xAD\xE6\x96\x87");
+  REQUIRE(by_internal.resolved);
+  CHECK(by_internal.fell_back);
+  CHECK(by_internal.degraded > 0);
+  CHECK(by_internal.ink > 100);
+
+  // The state the gate is about, which the fixture above cannot reach: a file GDI+ registers as a
+  // family and GDI will not load, so the registration exists and no GDI call can measure it. The run
+  // writes the name the file carries -- the normal case, a document naming its font with the family
+  // inside it -- and the text is Latin, so the face GDI substitutes for a family it cannot see maps it
+  // and a coverage check put to the substitute answers "covered". That verdict must not land on the
+  // document's face: the chain answers, and the run is counted, as Direct2D counts it. Tahoma and not
+  // the font the other tests use, because GDI+ hands a renamed copy of a file it has already taken back
+  // under the name it cached: the file has to be one this process has not registered yet.
+  const std::vector<std::byte> installed = read_installed_font(L"tahoma.ttf");
+  if (installed.empty()) {
+    note_skip("%WINDIR%\\Fonts\\tahoma.ttf is not installed");
+    return;
+  }
+  const std::string original = font_family_name(installed);
+  REQUIRE(!original.empty());
+  const std::string carried = fictitious_family(original.size());
+  const std::vector<std::byte> refused = make_gdi_refused_font(installed, carried);
+  REQUIRE(!refused.empty());
+
+  const Answer by_carried_name = answer_for(carried, refused, "WWW");
+  REQUIRE(by_carried_name.resolved);
+  CHECK(by_carried_name.fell_back);
+  CHECK(by_carried_name.degraded > 0);
+  CHECK(by_carried_name.ink > 100);
 }
 
 TEST(gdiplus_text_missing_glyphs_fall_back) {
@@ -457,65 +622,104 @@ TEST(gdiplus_text_vertical_label_stacks) {
 
 TEST(gdiplus_text_survives_reset_document) {
   // A document's fonts go with it, and the next document's page brings its own: registering a font,
-  // dropping every registration and registering the same bytes again must leave a face that draws,
+  // dropping every registration and registering the next document's font must leave a face that draws,
   // with nothing pointing at the collection that was destroyed.
-  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
-  if (font.empty()) {
+  //
+  // The files are one installed font carrying different names, because GDI+ keeps a font file in a
+  // process-wide list: a collection handed bytes it has already taken does not always gain the family,
+  // and the store answers that by leaving the family to the chain and counting the run -- the
+  // degradation a reopened document sees. What this test pins is what holds either way: after a reset
+  // the family is unknown and the run is counted, and every page keeps its text.
+  const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
+  if (installed.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
   ensure_gdiplus_started();
 
-  const std::string family = "Ofd Embedded Only Sans";
-  GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
-  run.font_family = family;
-  run.embedded_font = 0;
+  // Eight UTF-16 units each, the length of the "Segoe UI" name they replace.
+  const std::string store_family = "OfdRst01";
+  const std::string next_family = "OfdRst02";
+  const std::string page_family = "OfdRst03";
+  const std::vector<std::byte> store_font = rename_font_family(installed, store_family);
+  const std::vector<std::byte> next_font = rename_font_family(installed, next_family);
+  const std::vector<std::byte> page_font = rename_font_family(installed, page_family);
+  REQUIRE(!store_font.empty());
+  REQUIRE(!next_font.empty());
+  REQUIRE(!page_font.empty());
 
-  GdiPlusFonts store;
-  store.add_embedded(family, font);
-  bool fell_back = true;
-  REQUIRE(store.face_for(run, run.utf8, &fell_back) != nullptr);
-  CHECK(!fell_back);
+  const auto run_of = [](const std::string& family) {
+    GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
+    run.font_family = family;
+    run.embedded_font = 0;
+    return run;
+  };
+  const auto page_of = [&run_of](const std::string& family, const std::vector<std::byte>& font) {
+    DisplayList list = canvas();
+    list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
+    list.items.push_back(run_of(family));
+    return list;
+  };
 
-  // Dropped, not merely forgotten: the family is unknown again, so the chain answers for it and the
-  // run is counted -- which is also the check that nothing was left pointing at the destroyed
-  // collection.
-  store.reset();
-  CHECK_EQ(store.degraded_count(), std::size_t{0});
-  fell_back = false;
-  REQUIRE(store.face_for(run, run.utf8, &fell_back) != nullptr);
-  CHECK(fell_back);
-  CHECK(store.degraded_count() > 0);
+  {
+    GdiPlusFonts store;
+    store.add_embedded(store_family, store_font);
+    bool fell_back = true;
+    REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
+    // The document's face when GDI+ takes the bytes, the chain's face when it does not; the count says
+    // which, and the run is drawn either way.
+    CHECK_EQ(fell_back, store.degraded_count() > 0);
 
-  // And registering the same bytes again is a registration, not a second copy of one: the family
-  // resolves to the document's face once more.
-  store.reset();
-  store.add_embedded(family, font);
-  fell_back = true;
-  Gdiplus::Font* const again = store.face_for(run, run.utf8, &fell_back);
-  REQUIRE(again != nullptr);
-  CHECK(!fell_back);
-  CHECK_EQ(store.degraded_count(), std::size_t{0});
+    // Dropped, not merely forgotten: the family is unknown again, so the chain answers for it and the
+    // run is counted -- which is also the check that nothing was left pointing at the destroyed
+    // collection.
+    store.reset();
+    CHECK_EQ(store.degraded_count(), std::size_t{0});
+    fell_back = false;
+    REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
+    CHECK(fell_back);
+    CHECK(store.degraded_count() > 0);
 
-  // The backend drops the fonts with the document, and the next page registers its own again.
-  DisplayList list = canvas();
-  list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
-  list.items.push_back(run);
+    // The next document's font registers like the first one did, with nothing left of the first.
+    store.reset();
+    store.add_embedded(next_family, next_font);
+    fell_back = true;
+    REQUIRE(store.face_for(run_of(next_family), "WWW", &fell_back) != nullptr);
+    CHECK_EQ(fell_back, store.degraded_count() > 0);
+  }
 
+  // Registering a family again after a reset still draws, whether or not GDI+ adds the family a second
+  // time.
+  {
+    GdiPlusFonts store;
+    store.add_embedded(store_family, store_font);
+    store.reset();
+    store.add_embedded(store_family, store_font);
+    CHECK(count_ink(render_page_with(BackendKind::GdiPlus, page_of(store_family, store_font),
+                                     1.0f)) > 200);
+  }
+
+  // The backend drops the fonts with the document, and the next page registers its own again. The
+  // picture is pinned on a repaint, which uses the same face either way; the page after the reset only
+  // has to keep its text, because which face draws it is GDI+'s decision, not the backend's.
   GdiPlusBackend backend;
-  const Bitmap first = render_with(backend, list, 1.0f);
+  const Bitmap first = render_with(backend, page_of(page_family, page_font), 1.0f);
   const Bounds first_box = ink_bounds(first);
   REQUIRE(!first_box.empty());
   CHECK(count_ink(first) > 200);
 
+  const Bitmap repaint = render_with(backend, page_of(page_family, page_font), 1.0f);
+  const Bounds repaint_box = ink_bounds(repaint);
+  CHECK_EQ(count_ink(repaint), count_ink(first));
+  CHECK_EQ(repaint_box.left, first_box.left);
+  CHECK_EQ(repaint_box.top, first_box.top);
+  CHECK_EQ(repaint_box.right, first_box.right);
+  CHECK_EQ(repaint_box.bottom, first_box.bottom);
+
   backend.reset_document();
-  const Bitmap second = render_with(backend, list, 1.0f);
-  const Bounds second_box = ink_bounds(second);
-  REQUIRE(!second_box.empty());
-  CHECK_EQ(second_box.left, first_box.left);
-  CHECK_EQ(second_box.top, first_box.top);
-  CHECK_EQ(second_box.right, first_box.right);
-  CHECK_EQ(second_box.bottom, first_box.bottom);
+  const Bitmap second = render_with(backend, page_of(page_family, page_font), 1.0f);
+  REQUIRE(!ink_bounds(second).empty());
+  CHECK(count_ink(second) > 200);
 }
 
 
@@ -542,5 +746,3 @@ TEST(gdiplus_text_run_transform_rotates_about_origin) {
   CHECK(std::abs(flipped_box.left - upright_box.left) <= 2);
   CHECK(std::abs(flipped_box.height() - upright_box.height()) <= 3);
 }
-
-

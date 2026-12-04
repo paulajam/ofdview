@@ -176,9 +176,10 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // whose verdict then lands on the document's face, in both directions. A memory font wins the name
   // even against an installed family of the same name, which is the collision a document's font
   // normally causes. A file GDI will not take (a subset that lost its `cmap`, say) leaves no handle,
-  // and the registration is then one the page can be drawn with but the chain cannot vouch for --
-  // face_for() does not offer it as the document's own candidate, the same verdict DirectWrite
-  // reaches on that file.
+  // and the registration is then one the collection holds and resolution never returns: a face GDI
+  // cannot measure is not a candidate, so the chain answers for the family and the run is counted
+  // degraded -- readable text over the document's own subset, the verdict DirectWrite reaches on that
+  // file.
   DWORD gdi_fonts = 0;
   HANDLE const mem_handle = ::AddFontMemResourceEx(
       held->bytes.data(), static_cast<DWORD>(held->bytes.size()), nullptr, &gdi_fonts);
@@ -230,7 +231,15 @@ const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_for(std::string_view fa
 
 const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::registered(std::wstring_view family) const noexcept {
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
-    if (equals_icase(held->resolved, family)) {
+    // The collection may still hold the face -- GDI+ loaded a file GDI would not -- but resolution
+    // never returns it: a face no GDI call can measure is one no coverage check can vouch for, so the
+    // family is left to the chain and the run is counted degraded, the verdict Direct2D reaches on the
+    // same file. The gate is the handle, and it holds for every spelling: neither the name the file
+    // carries nor the name the document wrote resolves to a refused registration. An entry that added
+    // no family is gated the same way -- its name is empty, and a name that was never learned must not
+    // match, because the collection holds no such face and a font asked of it is a substitute.
+    if (held->mem_handle != nullptr && !held->resolved.empty() &&
+        equals_icase(held->resolved, family)) {
       return held.get();
     }
   }
@@ -301,10 +310,11 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
   // The chain: the face the document asked for -- its embedded file under the name the file carries,
   // or an installed family of the name it wrote -- and then the fallbacks. A candidate that is not
   // there is not a candidate; one that is there but cannot map every character of the run is passed
-  // over, because a face without the glyphs draws boxes where the text should be.
+  // over, because a face without the glyphs draws boxes where the text should be. Neither is a
+  // registration GDI refused, under either spelling: resolution never answers with it.
   std::vector<std::pair<std::wstring, bool>> candidates;  // (family, is the face the run asked for)
   if (const EmbeddedFont* const embedded = embedded_for(run.font_family);
-      embedded != nullptr && embedded->mem_handle != nullptr) {
+      embedded != nullptr && embedded->mem_handle != nullptr && !embedded->resolved.empty()) {
     candidates.emplace_back(embedded->resolved, true);
   }
   const std::wstring requested = decode_run_text(run.font_family).text;

@@ -67,8 +67,8 @@ class GdiPlusFonts {
   // a renderer offers a page's fonts on every draw. The same bytes also go to GDI, which is what lets
   // the coverage check measure the document's own face instead of a substitute. A file GDI+ will not
   // load, or one that adds no family to the collection, is not registered at all; one GDI+ loads but
-  // GDI refuses is registered for drawing and answered for by the chain, because a face no GDI call
-  // can see is one no coverage check can vouch for.
+  // GDI refuses is held by the collection and never resolved, because a face no GDI call can see is
+  // one no coverage check can vouch for -- the chain answers for the family, and the run is counted.
   void add_embedded(std::string_view family, std::span<const std::byte> bytes);
 
   // The face `run` is drawn with, resolving its family through the chain, and nullptr only when the
@@ -99,8 +99,9 @@ class GdiPlusFonts {
     std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
     std::vector<std::byte> bytes;  // pinned: the collection and GDI read the font out of this
     // What AddFontMemResourceEx returned for those same bytes: GDI's handle on the document's face,
-    // and the only way the coverage check can ask about it. Null when GDI refused the file, which
-    // leaves the registration drawable but not the family's own candidate in the chain.
+    // and the only way the coverage check can ask about it. Null when GDI refused the file, which is
+    // what makes the registration unresolvable: the collection holds the face, and no name in the
+    // chain -- the file's own or the document's -- is answered with it.
     HANDLE mem_handle{nullptr};
     // The family's own metrics, in its design units: what a face of any size measures its baseline
     // with. Read here, from the collection's own family, because a family asked of a face the
