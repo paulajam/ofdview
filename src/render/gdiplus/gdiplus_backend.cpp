@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "render/gdiplus/gdiplus_renderer.hpp"
+
 namespace ofd::render {
 namespace {
 
@@ -217,6 +219,29 @@ std::int32_t GdiPlusBackend::paint(const Frame& frame) {
     return status_of(status);
   }
 
+  // The pages, in paint order, each drawn over the background. A placement is DIP-to-DIP and this
+  // canvas is in pixels, so a page is drawn at `scale * dpi / 96` pixels per DIP and its offset is
+  // scaled with it -- the composition the Direct2D backend performs with its target transform and
+  // its renderer's scale. A null page is a slot the caller kept for one it could not lay out, and
+  // a zoom no rasteriser can apply is dropped the same way: the pages around it still paint.
+  const float dpi_scale = static_cast<float>(dpi_) / kBaseDpi;
+  const Gdiplus::Matrix identity;
+  for (const PagePlacement& page : frame.pages) {
+    if (page.list == nullptr || !(page.scale > 0.0f) || !std::isfinite(page.scale)) {
+      continue;
+    }
+    const float pixel_scale = page.scale * dpi_scale;
+    const Gdiplus::Matrix place(pixel_scale, 0.0f, 0.0f, pixel_scale, page.x_dip * pixel_scale,
+                                page.y_dip * pixel_scale);
+    if (surface_->canvas->SetTransform(&place) != Gdiplus::Ok) {
+      continue;
+    }
+    draw_list(*surface_->canvas, *page.list, pixel_scale);
+    // The placement is the page's alone. The canvas keeps its transform between pages, so it goes
+    // back to none once the page is done with it.
+    static_cast<void>(surface_->canvas->SetTransform(&identity));
+  }
+
   const HDC hdc = ::GetDC(hwnd_);
   if (hdc == nullptr) {
     return status_of(Gdiplus::Win32Error);
@@ -296,7 +321,15 @@ bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsi
       // white and every draw lands on that.
       drawn = canvas.Clear(Gdiplus::Color(0xFFFFFFFFu));
     }
-    // No item of the list is drawn on this page yet: its white paper is the whole of it.
+    if (drawn == Gdiplus::Ok) {
+      // The page's own pixels are `scale` pixels per DIP -- the caller folded the DPI into it, so
+      // no DPI is applied here -- and the page starts at the bitmap's origin.
+      const Gdiplus::Matrix place(scale, 0.0f, 0.0f, scale, 0.0f, 0.0f);
+      drawn = canvas.SetTransform(&place);
+    }
+    if (drawn == Gdiplus::Ok) {
+      draw_list(canvas, list, scale);
+    }
   }
   if (drawn != Gdiplus::Ok) {
     if (error != nullptr) {
