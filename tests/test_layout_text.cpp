@@ -95,6 +95,46 @@ ResourceSet font_resources(std::string base_loc) {
 
 // A run is bold or slanted when the text object says so -- `Weight` above 600 and
 // `Italic` -- or when the font resource it names is itself the bold or italic face.
+// A ramp is written in the object's own frame -- page millimetres from its Boundary origin --
+// so the layout adds the Boundary and nothing else. It is one entry per object however many
+// codes the object sets, and the object's Alpha multiplies every stop.
+TEST(layout_gradient_is_placed_from_the_boundary) {
+  TextObject text = text_object({code("ab"), code("cd")});
+  text.boundary = ofd::BBox{100.0f, 50.0f, 40.0f, 10.0f};
+  text.alpha = 128;
+  ofd::Gradient gradient;
+  gradient.kind = ofd::Gradient::Kind::Axial;
+  gradient.start_x = 2.0f;
+  gradient.start_y = 3.0f;
+  gradient.end_x = 32.0f;
+  gradient.end_y = 3.0f;
+  ofd::Color red;
+  red.c[0] = 1.0f;
+  ofd::Color blue;
+  blue.c[2] = 1.0f;
+  gradient.stops.push_back(ofd::GradientStop{0.0f, red});
+  gradient.stops.push_back(ofd::GradientStop{1.0f, blue});
+  text.fill = ofd::Paint{gradient.stops.front().color, gradient};
+
+  const DisplayList list = layout_text(text);
+  REQUIRE(list.gradients.size() == std::size_t{1});
+  const ofd::GradientItem& item = list.gradients[0];
+  CHECK_EQ(item.x0, ofd::mm_to_dip(102.0f));
+  CHECK_EQ(item.y0, ofd::mm_to_dip(53.0f));
+  CHECK_EQ(item.x1, ofd::mm_to_dip(132.0f));
+  CHECK_EQ(item.y1, ofd::mm_to_dip(53.0f));
+  // The Alpha attribute reaches the stops, not just the fallback colour.
+  CHECK_EQ((item.stops[0].bgra >> 24) & 0xFFu, 128u);
+
+  // Both runs of the object point at that one ramp.
+  REQUIRE(list.items.size() == std::size_t{2});
+  for (const auto& any : list.items) {
+    const GlyphRunItem* run = std::get_if<GlyphRunItem>(&any);
+    REQUIRE(run != nullptr);
+    CHECK_EQ(run->gradient, 0);
+  }
+}
+
 TEST(layout_weight_makes_the_run_bold) {
   TextObject text = text_object({code("ab")});
   text.weight = 700;
@@ -257,11 +297,11 @@ TEST(layout_text_multiple_codes_concatenate) {
 TEST(layout_color_clamped_in_item) {
   // Out-of-range CMYK from a damaged document still yields a legal opaque colour.
   TextObject text = text_object({code("x", 0.0f, 0.0f)});
-  text.fill.kind = ofd::Color::Kind::Cmyk;
-  text.fill.c[0] = -1e9f;
-  text.fill.c[1] = 5.0f;
-  text.fill.c[2] = 2.0f;
-  text.fill.c[3] = 0.0f;
+  text.fill.color.kind = ofd::Color::Kind::Cmyk;
+  text.fill.color.c[0] = -1e9f;
+  text.fill.color.c[1] = 5.0f;
+  text.fill.color.c[2] = 2.0f;
+  text.fill.color.c[3] = 0.0f;
 
   const DisplayList list = layout_text(text);
   const GlyphRunItem* run = only_run(list);
@@ -274,10 +314,10 @@ TEST(layout_text_alpha_attribute_multiplies) {
   // OFD's 0-255 Alpha multiplies the colour's own opacity: white at 128 is half
   // transparent.
   TextObject text = text_object({code("A", 0.0f, 0.0f)});
-  text.fill.kind = ofd::Color::Kind::Rgb;
-  text.fill.c[0] = 1.0f;
-  text.fill.c[1] = 1.0f;
-  text.fill.c[2] = 1.0f;
+  text.fill.color.kind = ofd::Color::Kind::Rgb;
+  text.fill.color.c[0] = 1.0f;
+  text.fill.color.c[1] = 1.0f;
+  text.fill.color.c[2] = 1.0f;
   text.alpha = 128;
 
   const DisplayList list = layout_text(text);
@@ -445,7 +485,7 @@ TEST(layout_background_template_paints_first) {
   PathObject template_path;
   template_path.data = "M 0 0 L 10 0";
   template_path.line_width_mm = 1.0f;
-  template_path.stroke = ofd::Color{};
+  template_path.stroke = ofd::Paint{ofd::Color{}, std::nullopt};
   Layer template_layer;
   template_layer.objects.emplace_back(template_path);
   PageContent background;

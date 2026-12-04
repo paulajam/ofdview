@@ -83,9 +83,53 @@ void write_residual_transform(const Matrix& m, float scale, float out[6]) {
 // The object's colour with OFD's 0-255 Alpha attribute multiplied into the colour's own
 // opacity; to_bgra() clamps the product once it is known.
 std::uint32_t text_color(const TextObject& text) {
-  Color color = text.fill;
+  Color color = text.fill.color;
   color.alpha *= static_cast<float>(text.alpha) / 255.0f;
   return to_bgra(color);
+}
+
+// One paint as the display list stores it: a solid colour, plus the index of the ramp it also
+// carries in DisplayList::gradients (-1 when it is only the colour). The gradient's geometry
+// is the object's own frame -- page millimetres from the object's Boundary origin -- so the
+// Boundary is added and the CTM is not: a document writes a ramp that sweeps across the page,
+// and every object painted with it takes its own slice of that one ramp.
+int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha) {
+  if (!paint.gradient) {
+    return -1;
+  }
+  const Gradient& source = *paint.gradient;
+  GradientItem item;
+  item.kind = source.kind == Gradient::Kind::Radial ? GradientItem::Kind::Radial
+                                                   : GradientItem::Kind::Axial;
+  item.x0 = mm_to_dip(boundary.x + source.start_x);
+  item.y0 = mm_to_dip(boundary.y + source.start_y);
+  item.x1 = mm_to_dip(boundary.x + source.end_x);
+  item.y1 = mm_to_dip(boundary.y + source.end_y);
+  item.r0 = mm_to_dip(source.start_radius);
+  item.r1 = mm_to_dip(source.end_radius);
+  item.extend = source.extend;
+  for (const GradientStop& stop : source.stops) {
+    Color color = stop.color;
+    color.alpha *= alpha;
+    item.stops.push_back(GradientStopItem{stop.position, to_bgra(color)});
+  }
+  // Both rasterisers want the stops in order, and neither takes the same position twice: the
+  // last stop written at a position wins, which keeps the reading a document's own order gives.
+  std::stable_sort(item.stops.begin(), item.stops.end(),
+                   [](const GradientStopItem& a, const GradientStopItem& b) {
+                     return a.position < b.position;
+                   });
+  std::vector<GradientStopItem> collapsed;
+  for (const GradientStopItem& stop : item.stops) {
+    if (!collapsed.empty() && collapsed.back().position == stop.position) {
+      collapsed.back() = stop;
+      continue;
+    }
+    collapsed.push_back(stop);
+  }
+  item.stops = std::move(collapsed);
+  list.gradients.push_back(std::move(item));
+  return static_cast<int>(list.gradients.size()) - 1;
 }
 
 // Per-character advances in DIP. DeltaX may be absent altogether -- then the vector stays
@@ -202,6 +246,10 @@ class FontStore {
 void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   const ResolvedFont font = fonts.resolve(text);
   const std::uint32_t color = text_color(text);
+  // One ramp per object, however many codes it sets: every run of the object paints the same
+  // gradient.
+  const int gradient =
+      append_paint(list, text.fill, text.boundary, static_cast<float>(text.alpha) / 255.0f);
 
   Matrix ctm;  // identity unless the object carries one
   if (text.ctm) {
@@ -240,6 +288,7 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.origin_x = mm_to_dip(text.boundary.x + local_x);
     run.origin_y = mm_to_dip(text.boundary.y + local_y);
     run.color_bgra = color;
+    run.gradient = gradient;
     write_residual_transform(ctm, scale, run.transform);
     list.items.push_back(std::move(run));
   }
@@ -298,10 +347,12 @@ void add_path(const PathObject& path, DisplayList& list) {
   PathItem item;
   item.segs = std::move(segs);
   if (path.fill) {
-    item.fill = to_bgra(*path.fill);
+    item.fill = to_bgra(path.fill->color);
+    item.fill_gradient = append_paint(list, *path.fill, path.boundary, 1.0f);
   }
   if (path.stroke) {
-    item.stroke = to_bgra(*path.stroke);
+    item.stroke = to_bgra(path.stroke->color);
+    item.stroke_gradient = append_paint(list, *path.stroke, path.boundary, 1.0f);
   }
   item.even_odd = path.even_odd;
   item.stroke_width_dip = mm_to_dip(path.line_width_mm);

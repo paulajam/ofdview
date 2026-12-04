@@ -266,6 +266,13 @@ These are deliberate for this version, not gaps to be discovered later:
 - Both OFD namespace revisions are accepted -- `http://www.ofdspec.org/2016` (GB/T 33190-2016)
   and `http://www.ofdspec.org` (OFD 1.0, what Foxit and older generators write) -- but a
   document that declares no namespace at all is rejected rather than guessed at.
+- Gradient paints are drawn: `AxialShd` and `RadialShd`, on text and on paths, with the
+  ramp's stops in the object's own frame (page millimetres from its `Boundary` origin) and
+  `Extend` mapped to each rasteriser's own modes. `GouraudShd`, `LaGourandShd` and a
+  `Pattern` are not: they fall back to the plain colour the element carries, and an element
+  with no such colour paints nothing. A radial ramp is drawn as concentric circles at its
+  end point, so a document that puts the two centres apart or asks for an inner radius gets
+  the concentric approximation rather than the eccentric ramp it wrote.
 - `ColorSpace` tables are parsed but not consulted in v1: a colour is decoded from how many
   components it is written with -- one is gray, three RGB, four CMYK -- so a document whose
   colour space names something else paints the components as if they were one of those three,

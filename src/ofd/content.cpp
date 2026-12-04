@@ -267,14 +267,86 @@ Color parse_color(std::string_view text) {
 // CT_Color's own `Alpha` is read from the same element and multiplies the object's: a
 // document that writes `<ofd:StrokeColor Value="0 0 0" Alpha="0"/>` has taken that stroke
 // out, and painting it would show a line its author removed.
-std::optional<Color> paint_color(pugi::xml_node n, std::string_view local) {
+std::optional<Paint> paint_color(pugi::xml_node n, std::string_view local);
+
+// The two numbers of a `StartPoint`/`EndPoint`, in the object's own frame.
+bool read_point(pugi::xml_node n, std::string_view local, float& x, float& y) {
+  const std::optional<std::string_view> text = xml::attr(n, local);
+  std::vector<float> values;
+  if (!text || !parse_real_list(*text, values) || values.size() != std::size_t{2}) {
+    return false;
+  }
+  x = values[0];
+  y = values[1];
+  return true;
+}
+
+// The stops of a gradient: one `ofd:Segment` per stop, each with a `Position` and a `Color`
+// child. A segment whose position or colour cannot be read is dropped rather than shifting
+// every stop after it, and a gradient left with fewer than two stops is not a ramp.
+void read_segments(pugi::xml_node gradient_node, Gradient& out) {
+  for (const pugi::xml_node segment : xml::children(gradient_node, xml::kOfdNs, "Segment")) {
+    float position = 0.0f;
+    const std::optional<std::string_view> at = xml::attr(segment, "Position");
+    if (at && !parse_real(*at, position)) {
+      continue;
+    }
+    const std::optional<Paint> color = paint_color(segment, "Color");
+    if (!color) {
+      continue;
+    }
+    out.stops.push_back(GradientStop{position, color->color});
+  }
+}
+
+// CT_Color's gradient children. `AxialShd` is a linear ramp between two points and `RadialShd`
+// a circular one between two radii; a `GouraudShd` or a `Pattern` this viewer cannot draw is
+// left alone, so the colour element keeps its solid fallback instead of the whole paint
+// disappearing. Everything this build cannot place exactly is a limit, not an error.
+std::optional<Gradient> read_gradient(pugi::xml_node color_element) {
+  for (const pugi::xml_node node : {xml::child(color_element, xml::kOfdNs, "AxialShd"),
+                                    xml::child(color_element, xml::kOfdNs, "RadialShd")}) {
+    if (!node) {
+      continue;
+    }
+    Gradient gradient;
+    gradient.kind = xml::local_name(node) == "RadialShd" ? Gradient::Kind::Radial
+                                                        : Gradient::Kind::Axial;
+    if (!read_point(node, "StartPoint", gradient.start_x, gradient.start_y) ||
+        !read_point(node, "EndPoint", gradient.end_x, gradient.end_y)) {
+      return std::nullopt;
+    }
+    int extend = 0;
+    const std::optional<std::string_view> extend_attr = xml::attr(node, "Extend");
+    if (extend_attr && parse_int(*extend_attr, extend) && extend >= 0 && extend <= 3) {
+      gradient.extend = extend;
+    }
+    if (gradient.kind == Gradient::Kind::Radial) {
+      read_real_attr(node, "StartRadius", gradient.start_radius);
+      read_real_attr(node, "EndRadius", gradient.end_radius);
+    }
+    read_segments(node, gradient);
+    if (gradient.stops.size() < std::size_t{2}) {
+      return std::nullopt;
+    }
+    return gradient;
+  }
+  return std::nullopt;
+}
+
+std::optional<Paint> paint_color(pugi::xml_node n, std::string_view local) {
   const std::optional<std::string_view> attribute = xml::attr(n, local);
   if (attribute && !attribute->empty()) {
-    return parse_color(*attribute);
+    return Paint{parse_color(*attribute), std::nullopt};
   }
   const pugi::xml_node element = xml::child(n, xml::kOfdNs, local);
   if (!element) {
     return std::nullopt;
+  }
+  if (const std::optional<Gradient> gradient = read_gradient(element)) {
+    // The first stop is the paint's solid fallback: a renderer that cannot draw the ramp
+    // still paints the object in the colour the gradient starts with.
+    return Paint{gradient->stops.front().color, gradient};
   }
   const std::optional<std::string_view> value = xml::attr(element, "Value");
   if (!value || value->empty()) {
@@ -286,15 +358,15 @@ std::optional<Color> paint_color(pugi::xml_node n, std::string_view local) {
   if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
     color.alpha *= static_cast<float>(alpha) / 255.0f;
   }
-  return color;
+  return Paint{color, std::nullopt};
 }
 
 // A paint attribute (`StrokeColor`, `FillColor`) together with the boolean that switches it
 // off. OFD writes `Fill="false"` on a path that only strokes and keeps the colour attribute
 // in the file, and such a path must not be filled.
-std::optional<Color> paint_of(pugi::xml_node n, std::string_view color_attr,
+std::optional<Paint> paint_of(pugi::xml_node n, std::string_view color_attr,
                               std::string_view flag_attr) {
-  std::optional<Color> color = paint_color(n, color_attr);
+  std::optional<Paint> color = paint_color(n, color_attr);
   if (!color) {
     return std::nullopt;
   }
@@ -314,14 +386,14 @@ bool attr_is_round(pugi::xml_node n, std::string_view local) {
 
 // The text colour: OFD writes it as `FillColor`, with `Color` as the spelling some
 // generators use. Without either, text paints opaque black.
-Color text_fill(pugi::xml_node n) {
-  if (const std::optional<Color> fill = paint_color(n, "FillColor")) {
+Paint text_fill(pugi::xml_node n) {
+  if (const std::optional<Paint> fill = paint_color(n, "FillColor")) {
     return *fill;
   }
-  if (const std::optional<Color> color = paint_color(n, "Color")) {
+  if (const std::optional<Paint> color = paint_color(n, "Color")) {
     return *color;
   }
-  return Color{};
+  return Paint{};
 }
 
 TextCode parse_text_code(pugi::xml_node n) {
@@ -420,7 +492,7 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
     const std::optional<std::string_view> stroke_flag = xml::attr(n, "Stroke");
     const bool stroked = !stroke_flag || !(ascii_iequals(*stroke_flag, "false") || *stroke_flag == "0");
     if (stroked) {
-      path.stroke = Color{};
+      path.stroke = Paint{};
     }
   }
   path.dash_pattern = attr_string(n, "DashPattern");

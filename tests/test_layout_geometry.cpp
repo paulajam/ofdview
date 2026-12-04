@@ -87,10 +87,30 @@ bool near(float actual, float expected) {
 
 }  // namespace
 
+TEST(layout_path_gradient_index_points_at_its_ramp) {
+  PathObject path = path_object("M 0 0 L 10 0 L 10 10 Z");
+  path.boundary = BBox{20.0f, 30.0f, 40.0f, 40.0f};
+  ofd::Gradient gradient;
+  gradient.stops.push_back(ofd::GradientStop{0.0f, rgb(1.0f, 0.0f, 0.0f)});
+  gradient.stops.push_back(ofd::GradientStop{1.0f, rgb(0.0f, 1.0f, 0.0f)});
+  path.fill = ofd::Paint{gradient.stops.front().color, gradient};
+
+  const DisplayList list = layout_objects({path});
+  REQUIRE(list.gradients.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  CHECK_EQ(item->fill_gradient, 0);
+  // The stroke has no ramp of its own.
+  CHECK_EQ(item->stroke_gradient, -1);
+  // The solid fallback stays what the first stop paints.
+  REQUIRE(item->fill.has_value());
+  CHECK_EQ(*item->fill, 0xFFFF0000u);
+}
+
 TEST(layout_path_object_uses_line_width_and_colors) {
   PathObject path = path_object("M 0 0 L 10 0");
   path.line_width_mm = 2.0f;
-  path.stroke = rgb(1.0f, 0.0f, 0.0f);
+  path.stroke = ofd::Paint{rgb(1.0f, 0.0f, 0.0f), std::nullopt};
   path.cap_round = true;
   path.join_round = true;
 
@@ -124,7 +144,7 @@ TEST(layout_path_object_uses_line_width_and_colors) {
   cmyk.c[1] = 5.0f;
   cmyk.c[2] = 2.0f;
   cmyk.c[3] = 0.0f;
-  wild.fill = cmyk;
+  wild.fill = ofd::Paint{cmyk, std::nullopt};
 
   const DisplayList clamped = layout_objects({wild});
   REQUIRE(clamped.items.size() == std::size_t{1});
@@ -138,8 +158,8 @@ TEST(layout_path_object_uses_line_width_and_colors) {
 
 TEST(layout_path_fill_and_stroke_both) {
   PathObject path = path_object("M 0 0 L 10 10");
-  path.fill = rgb(0.0f, 1.0f, 0.0f);
-  path.stroke = rgb(0.0f, 0.0f, 1.0f);
+  path.fill = ofd::Paint{rgb(0.0f, 1.0f, 0.0f), std::nullopt};
+  path.stroke = ofd::Paint{rgb(0.0f, 0.0f, 1.0f), std::nullopt};
 
   const DisplayList list = layout_objects({path});
   REQUIRE(list.items.size() == std::size_t{1});

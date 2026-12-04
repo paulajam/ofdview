@@ -30,7 +30,7 @@ struct Placement {
 };
 
 void append_glyphs(DisplayList& target, GlyphRunItem run, const Placement& place,
-                   int font_base) {
+                   int font_base, int gradient_base) {
   run.origin_x = place.map_x(run.origin_x);
   run.origin_y = place.map_y(run.origin_y);
   run.size_dip *= place.scale;
@@ -43,16 +43,37 @@ void append_glyphs(DisplayList& target, GlyphRunItem run, const Placement& place
   if (run.embedded_font >= 0) {
     run.embedded_font += font_base;
   }
+  if (run.gradient >= 0) {
+    run.gradient += gradient_base;
+  }
   target.items.emplace_back(std::move(run));
 }
 
-void append_path(DisplayList& target, PathItem path, const Placement& place) {
+void append_path(DisplayList& target, PathItem path, const Placement& place, int gradient_base) {
   place.compose(path.transform);
   path.stroke_width_dip *= place.scale;
   for (float& length : path.dash) {
     length *= place.scale;
   }
+  if (path.fill_gradient >= 0) {
+    path.fill_gradient += gradient_base;
+  }
+  if (path.stroke_gradient >= 0) {
+    path.stroke_gradient += gradient_base;
+  }
   target.items.emplace_back(std::move(path));
+}
+
+// A ramp a placed page brought with it: its geometry is page DIP like everything else the
+// display list holds, so the placement scales it like a coordinate.
+GradientItem placed_gradient(GradientItem gradient, const Placement& place) {
+  gradient.x0 = place.map_x(gradient.x0);
+  gradient.y0 = place.map_y(gradient.y0);
+  gradient.x1 = place.map_x(gradient.x1);
+  gradient.y1 = place.map_y(gradient.y1);
+  gradient.r0 *= place.scale;
+  gradient.r1 *= place.scale;
+  return gradient;
 }
 
 void append_image(DisplayList& target, ImageItem image, const Placement& place, int image_base) {
@@ -89,19 +110,23 @@ void append_transformed(DisplayList& target, const DisplayList& source, float sc
   const Placement place{scale, dx_dip, dy_dip};
   const auto font_base = static_cast<int>(target.embedded_fonts.size());
   const auto image_base = static_cast<int>(target.images.size());
+  const auto gradient_base = static_cast<int>(target.gradients.size());
 
-  // The appended items reference the images and fonts they brought with them, so those are
-  // copied across first, before any item that indexes them.
+  // The appended items reference the images, fonts and gradients they brought with them, so
+  // those are copied across first, before any item that indexes them.
   target.images.insert(target.images.end(), source.images.begin(), source.images.end());
   target.embedded_fonts.insert(target.embedded_fonts.end(), source.embedded_fonts.begin(),
                                source.embedded_fonts.end());
+  for (const GradientItem& gradient : source.gradients) {
+    target.gradients.push_back(placed_gradient(gradient, place));
+  }
   target.degraded_font_count += source.degraded_font_count;
 
   for (const auto& item : source.items) {
     if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
-      append_glyphs(target, *run, place, font_base);
+      append_glyphs(target, *run, place, font_base, gradient_base);
     } else if (const auto* path = std::get_if<PathItem>(&item)) {
-      append_path(target, *path, place);
+      append_path(target, *path, place, gradient_base);
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       append_image(target, *image, place, image_base);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {

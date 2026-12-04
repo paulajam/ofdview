@@ -3,6 +3,7 @@
 #include <d2d1_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -142,6 +143,70 @@ ComPtr<ID2D1SolidColorBrush> make_brush(ID2D1RenderTarget* target, std::uint32_t
   return brush;
 }
 
+// OFD's Extend says how the ramp continues past its ends; Direct2D has a mode for each of the
+// four, and padding is what a reader shows for `none` and `pad` alike.
+D2D1_EXTEND_MODE extend_mode(int extend) {
+  switch (extend) {
+    case 2:
+      return D2D1_EXTEND_MODE_WRAP;
+    case 3:
+      return D2D1_EXTEND_MODE_MIRROR;
+    default:
+      return D2D1_EXTEND_MODE_CLAMP;
+  }
+}
+
+// The brush one paint draws with: the ramp the item points at, or its solid colour when it
+// points at none. A gradient that cannot be made -- a document that wrote no usable stop --
+// falls back to the colour, so the object still paints.
+ComPtr<ID2D1Brush> make_paint_brush(ID2D1RenderTarget* target, const DisplayList& list,
+                                    int gradient, std::uint32_t word) {
+  if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
+    return make_brush(target, word);
+  }
+  const GradientItem& item = list.gradients[static_cast<std::size_t>(gradient)];
+  if (item.stops.size() < std::size_t{2}) {
+    return make_brush(target, word);
+  }
+  std::vector<D2D1_GRADIENT_STOP> stops;
+  stops.reserve(item.stops.size());
+  for (const GradientStopItem& stop : item.stops) {
+    stops.push_back(D2D1_GRADIENT_STOP{std::clamp(stop.position, 0.0f, 1.0f),
+                                       color_from_word(stop.bgra)});
+  }
+  ComPtr<ID2D1GradientStopCollection> collection;
+  if (FAILED(target->CreateGradientStopCollection(stops.data(),
+                                                  static_cast<UINT32>(stops.size()),
+                                                  D2D1_GAMMA_2_2, extend_mode(item.extend),
+                                                  collection.GetAddressOf()))) {
+    return make_brush(target, word);
+  }
+  if (item.kind == GradientItem::Kind::Axial) {
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES properties =
+        D2D1::LinearGradientBrushProperties(D2D1::Point2F(item.x0, item.y0),
+                                            D2D1::Point2F(item.x1, item.y1));
+    if (FAILED(target->CreateLinearGradientBrush(properties, collection.Get(),
+                                                 brush.GetAddressOf()))) {
+      return make_brush(target, word);
+    }
+    return brush;
+  }
+  // A radial ramp is drawn as a circle at its end point: Direct2D's radial brush starts at a
+  // radius of zero at its centre, so an inner radius is left to the stops -- a document that
+  // moves the two centres apart gets concentric circles rather than the eccentric ramp it
+  // asked for, which is the one shape of this that does not map.
+  const float radius = item.r1 > 0.0f ? item.r1 : 1.0f;
+  ComPtr<ID2D1RadialGradientBrush> brush;
+  const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES properties = D2D1::RadialGradientBrushProperties(
+      D2D1::Point2F(item.x1, item.y1), D2D1::Point2F(0.0f, 0.0f), radius, radius);
+  if (FAILED(target->CreateRadialGradientBrush(properties, collection.Get(),
+                                               brush.GetAddressOf()))) {
+    return make_brush(target, word);
+  }
+  return brush;
+}
+
 // A dash pattern the stroke style accepts: Direct2D rejects zero and non-finite lengths, and
 // a damaged document can write either.
 bool dash_is_usable(const std::vector<float>& dash) {
@@ -196,7 +261,8 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
   return style;
 }
 
-void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem& item) {
+void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const DisplayList& list,
+               const PathItem& item) {
   if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform) ||
       (!item.fill && !item.stroke)) {
     return;
@@ -211,7 +277,8 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem&
       build_geometry(factory, item.segs, transform, item.even_odd);
 
   if (item.fill) {
-    const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, *item.fill);
+    const ComPtr<ID2D1Brush> brush =
+        make_paint_brush(target, list, item.fill_gradient, *item.fill);
     target->FillGeometry(geometry.Get(), brush.Get());
   }
 
@@ -220,7 +287,8 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const PathItem&
   // which is not a width any rasteriser accepts: the stroke is dropped rather than losing the
   // frame that draws everything else.
   if (item.stroke && std::isfinite(width_dip) && width_dip > 0.0f) {
-    const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, *item.stroke);
+    const ComPtr<ID2D1Brush> brush =
+        make_paint_brush(target, list, item.stroke_gradient, *item.stroke);
     const ComPtr<ID2D1StrokeStyle> style =
         build_stroke_style(factory, item, width_dip, stroke_scale);
     target->DrawGeometry(geometry.Get(), brush.Get(), width_dip, style.Get());
@@ -258,7 +326,8 @@ void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem&
 // object CTM's translation and scale, so only the residual linear part -- a rotation or a
 // shear, identity in the common case -- is applied here, about the run origin, before the
 // page scale.
-void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const GlyphRunItem& item) {
+void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList& list,
+               const GlyphRunItem& item) {
   if (item.utf8.empty() || !std::isfinite(item.origin_x) || !std::isfinite(item.origin_y) ||
       !std::isfinite(item.size_dip) || !(item.size_dip > 0.0f) || !all_finite(item.transform)) {
     return;
@@ -292,7 +361,8 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const GlyphRunIte
   glyphs.isSideways = FALSE;
   glyphs.bidiLevel = 0;
 
-  const ComPtr<ID2D1SolidColorBrush> brush = make_brush(target, item.color_bgra);
+  const ComPtr<ID2D1Brush> brush =
+      make_paint_brush(target, list, item.gradient, item.color_bgra);
   const D2D1::Matrix3x2F about_origin =
       D2D1::Matrix3x2F::Translation(-item.origin_x, -item.origin_y) *
       matrix_from(item.transform) *
@@ -419,10 +489,10 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
   std::vector<ComPtr<ID2D1Layer>> layers;
   for (const auto& item : list.items) {
     if (const auto* path = std::get_if<PathItem>(&item)) {
-      draw_path(target, factory, *path);
+      draw_path(target, factory, list, *path);
     } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
       if (fonts_ != nullptr) {
-        draw_text(target, *fonts_, *run);
+        draw_text(target, *fonts_, list, *run);
       }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       push_clip(target, factory, *clip, layers);

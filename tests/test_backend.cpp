@@ -465,6 +465,61 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_a_device_without_render_ob
   CHECK_EQ(backend.paint(frame), S_OK);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_paint_an_axial_gradient) {
+  // The ramp is in the display list, not the renderer: one list, two rasterisers, the same sweep
+  // left to right. Both have to show the first stop at the start of the axis, the last at its end,
+  // and something between them halfway -- a renderer that ignored the ramp would paint the whole
+  // rectangle one colour, and one that read the colours in the wrong order would have the two
+  // ends swapped.
+  constexpr float kScale = 1.0f;
+  constexpr std::uint32_t kRampBlue = 0xFF0000FFu;
+  constexpr std::uint32_t kRampRed = 0xFFFF0000u;
+
+  DisplayList list;
+  list.width_dip = 100.0f;
+  list.height_dip = 40.0f;
+  ofd::PathItem rect;
+  rect.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {0.0f, 0.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {100.0f, 0.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {100.0f, 40.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {0.0f, 40.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  rect.fill = kRampBlue;
+  rect.fill_gradient = 0;
+  list.items.push_back(rect);
+
+  ofd::GradientItem ramp;
+  ramp.kind = ofd::GradientItem::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 20.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 20.0f;
+  ramp.stops.push_back(ofd::GradientStopItem{0.0f, kRampBlue});
+  ramp.stops.push_back(ofd::GradientStopItem{1.0f, kRampRed});
+  list.gradients.push_back(ramp);
+
+  for (const ofd::render::BackendKind kind :
+       {ofd::render::BackendKind::Direct2D, ofd::render::BackendKind::GdiPlus}) {
+    const ofd::test::Bitmap bitmap = ofd::test::render_page_with(kind, list, kScale);
+    REQUIRE(bitmap.w == 100);
+    REQUIRE(bitmap.h == 40);
+    const auto channel = [&bitmap](int x, int y, int index) {
+      const std::uint8_t* const pixel = bitmap.at(x, y);
+      return pixel == nullptr ? -1 : static_cast<int>(pixel[index]);
+    };
+    // The surface is BGRA, so byte 0 is blue and byte 2 is red. The blue end is within a few
+    // steps of the first stop.
+    CHECK(std::abs(channel(2, 20, 0) - 255) <= 8);
+    CHECK(std::abs(channel(2, 20, 2) - 0) <= 8);
+    // The red end.
+    CHECK(std::abs(channel(97, 20, 0) - 0) <= 8);
+    CHECK(std::abs(channel(97, 20, 2) - 255) <= 8);
+    // Halfway is neither end: the ramp really interpolates.
+    CHECK(channel(50, 20, 0) > 80);
+    CHECK(channel(50, 20, 2) > 80);
+  }
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_draw_the_same_page) {
   // The claim the two backends make for each other (README, "Render backends"): they do not paint
   // identical pixels, but they put the same document in the same place. One list carrying a path,

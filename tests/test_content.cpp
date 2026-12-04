@@ -78,10 +78,10 @@ TEST(content_parses_text_object) {
   CHECK_EQ(text->id, std::string("5"));
   CHECK_EQ(text->font_id, std::string("10"));
   CHECK_EQ(text->size_mm, 4.2f);
-  CHECK(text->fill.kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(text->fill.c[0], 1.0f);
-  CHECK_EQ(text->fill.c[1], 0.0f);
-  CHECK_EQ(text->fill.c[2], 0.0f);
+  CHECK(text->fill.color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(text->fill.color.c[0], 1.0f);
+  CHECK_EQ(text->fill.color.c[1], 0.0f);
+  CHECK_EQ(text->fill.color.c[2], 0.0f);
   CHECK_EQ(text->alpha, 128);
   CHECK(!text->ctm.has_value());
   REQUIRE(text->codes.size() == std::size_t{1});
@@ -97,9 +97,9 @@ TEST(content_parses_text_object) {
   CHECK_EQ(bare->font_id, std::string());
   CHECK_EQ(bare->size_mm, 3.5f);
   CHECK_EQ(bare->alpha, 255);
-  CHECK(bare->fill.kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(bare->fill.c[0], 0.0f);
-  CHECK_EQ(bare->fill.alpha, 1.0f);
+  CHECK(bare->fill.color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(bare->fill.color.c[0], 0.0f);
+  CHECK_EQ(bare->fill.color.alpha, 1.0f);
   REQUIRE(bare->codes.size() == std::size_t{1});
   CHECK_EQ(bare->codes[0].text, std::string("bare"));
   CHECK_EQ(bare->codes[0].x, 0.0f);
@@ -201,7 +201,7 @@ TEST(content_path_without_a_colour_is_stroked_in_the_default_ink) {
   const ofd::PathObject* bare = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(bare != nullptr);
   REQUIRE(bare->stroke.has_value());
-  CHECK_EQ(ofd::to_bgra(*bare->stroke), 0xFF000000u);
+  CHECK_EQ(ofd::to_bgra(bare->stroke->color), 0xFF000000u);
   CHECK(!bare->fill.has_value());
 
   const ofd::PathObject* suppressed = object_at<ofd::PathObject>(page, 0, 1);
@@ -247,15 +247,15 @@ TEST(content_parses_path_object_data) {
   CHECK_EQ(stroked->data, std::string("M 10 20 L 30 40 C 1 2 3 4 5 6 Z"));
   CHECK_EQ(stroked->line_width_mm, 0.8f);
   REQUIRE(stroked->stroke.has_value());
-  CHECK(stroked->stroke->kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(stroked->stroke->c[0], 0.0f);
-  CHECK_EQ(stroked->stroke->c[1], 1.0f);
-  CHECK_EQ(stroked->stroke->c[2], 0.0f);
+  CHECK(stroked->stroke->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(stroked->stroke->color.c[0], 0.0f);
+  CHECK_EQ(stroked->stroke->color.c[1], 1.0f);
+  CHECK_EQ(stroked->stroke->color.c[2], 0.0f);
   REQUIRE(stroked->fill.has_value());
-  CHECK(stroked->fill->kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(stroked->fill->c[0], 0.1f);
-  CHECK_EQ(stroked->fill->c[1], 0.2f);
-  CHECK_EQ(stroked->fill->c[2], 0.3f);
+  CHECK(stroked->fill->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(stroked->fill->color.c[0], 0.1f);
+  CHECK_EQ(stroked->fill->color.c[1], 0.2f);
+  CHECK_EQ(stroked->fill->color.c[2], 0.3f);
   CHECK_EQ(stroked->dash_pattern, std::string("1 2"));
   CHECK(stroked->cap_round);
   CHECK(stroked->join_round);
@@ -266,9 +266,9 @@ TEST(content_parses_path_object_data) {
   CHECK_EQ(not_filled->line_width_mm, 0.353f);
   CHECK(!not_filled->fill.has_value());
   REQUIRE(not_filled->stroke.has_value());
-  CHECK(not_filled->stroke->kind == ofd::Color::Kind::Cmyk);
-  CHECK_EQ(not_filled->stroke->c[0], 0.0f);
-  CHECK_EQ(not_filled->stroke->c[3], 0.0f);
+  CHECK(not_filled->stroke->color.kind == ofd::Color::Kind::Cmyk);
+  CHECK_EQ(not_filled->stroke->color.c[0], 0.0f);
+  CHECK_EQ(not_filled->stroke->color.c[3], 0.0f);
   CHECK(!not_filled->cap_round);
   CHECK(!not_filled->join_round);
   CHECK_EQ(not_filled->dash_pattern, std::string());
@@ -276,19 +276,19 @@ TEST(content_parses_path_object_data) {
   const ofd::PathObject* shorthand = object_at<ofd::PathObject>(page, 0, 2);
   REQUIRE(shorthand != nullptr);
   REQUIRE(shorthand->fill.has_value());
-  CHECK(shorthand->fill->kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(shorthand->fill->c[0], 0.0f);
-  CHECK_EQ(shorthand->fill->c[1], 1.0f);
-  CHECK_EQ(shorthand->fill->c[2], 0.0f);
+  CHECK(shorthand->fill->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(shorthand->fill->color.c[0], 0.0f);
+  CHECK_EQ(shorthand->fill->color.c[1], 1.0f);
+  CHECK_EQ(shorthand->fill->color.c[2], 0.0f);
 
   const ofd::PathObject* not_a_number = object_at<ofd::PathObject>(page, 0, 3);
   REQUIRE(not_a_number != nullptr);
   REQUIRE(not_a_number->fill.has_value());
-  CHECK(not_a_number->fill->kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(not_a_number->fill->c[0], 0.0f);
-  CHECK_EQ(not_a_number->fill->c[1], 0.0f);
-  CHECK_EQ(not_a_number->fill->c[2], 0.0f);
-  CHECK_EQ(not_a_number->fill->alpha, 1.0f);
+  CHECK(not_a_number->fill->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(not_a_number->fill->color.c[0], 0.0f);
+  CHECK_EQ(not_a_number->fill->color.c[1], 0.0f);
+  CHECK_EQ(not_a_number->fill->color.c[2], 0.0f);
+  CHECK_EQ(not_a_number->fill->color.alpha, 1.0f);
 }
 
 TEST(content_reads_a_one_component_colour_as_gray) {
@@ -310,13 +310,13 @@ TEST(content_reads_a_one_component_colour_as_gray) {
   const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(path != nullptr);
   REQUIRE(path->fill.has_value());
-  CHECK(path->fill->kind == ofd::Color::Kind::Gray);
-  CHECK_EQ(path->fill->c[0], 0.5f);
+  CHECK(path->fill->color.kind == ofd::Color::Kind::Gray);
+  CHECK_EQ(path->fill->color.c[0], 0.5f);
 
   const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 1);
   REQUIRE(text != nullptr);
-  CHECK(text->fill.kind == ofd::Color::Kind::Gray);
-  CHECK_EQ(text->fill.c[0], 0.25f);
+  CHECK(text->fill.color.kind == ofd::Color::Kind::Gray);
+  CHECK_EQ(text->fill.color.c[0], 0.25f);
 }
 
 TEST(content_parses_image_object) {
@@ -607,14 +607,111 @@ TEST(content_reads_a_colour_alpha) {
   const ofd::PathObject* faded = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(faded != nullptr);
   REQUIRE(faded->fill.has_value());
-  CHECK_EQ(faded->fill->alpha, 0.0f);
+  CHECK_EQ(faded->fill->color.alpha, 0.0f);
   REQUIRE(faded->stroke.has_value());
-  CHECK(std::abs(faded->stroke->alpha - 128.0f / 255.0f) < 1e-4f);
+  CHECK(std::abs(faded->stroke->color.alpha - 128.0f / 255.0f) < 1e-4f);
 
   const ofd::PathObject* opaque = object_at<ofd::PathObject>(page, 0, 1);
   REQUIRE(opaque != nullptr);
   REQUIRE(opaque->stroke.has_value());
-  CHECK_EQ(opaque->stroke->alpha, 1.0f);
+  CHECK_EQ(opaque->stroke->color.alpha, 1.0f);
+}
+
+// CT_Color's `AxialShd`: a linear ramp in the object's own frame. The first stop is also the
+// paint's solid fallback, so a renderer that cannot draw the ramp still paints the object.
+TEST(content_parses_an_axial_gradient) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor><ofd:AxialShd Extend=\"3\" StartPoint=\"1 2\" EndPoint=\"30 40\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"100 192 171\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"0 140 207\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:FillColor>"
+      "<ofd:TextCode>ab</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  REQUIRE(text->fill.gradient.has_value());
+  const ofd::Gradient& gradient = *text->fill.gradient;
+  CHECK(gradient.kind == ofd::Gradient::Kind::Axial);
+  CHECK_EQ(gradient.start_x, 1.0f);
+  CHECK_EQ(gradient.start_y, 2.0f);
+  CHECK_EQ(gradient.end_x, 30.0f);
+  CHECK_EQ(gradient.end_y, 40.0f);
+  CHECK_EQ(gradient.extend, 3);
+  REQUIRE(gradient.stops.size() == std::size_t{2});
+  CHECK_EQ(gradient.stops[0].position, 0.0f);
+  CHECK(gradient.stops[0].color.kind == ofd::Color::Kind::Rgb);
+  // The colours are 8-bit components, as the invoice writes them.
+  CHECK(std::abs(gradient.stops[0].color.c[0] - 100.0f / 255.0f) < 1e-4f);
+  CHECK(std::abs(gradient.stops[1].color.c[2] - 207.0f / 255.0f) < 1e-4f);
+  // The fallback colour is the first stop's.
+  CHECK(std::abs(text->fill.color.c[0] - 100.0f / 255.0f) < 1e-4f);
+}
+
+TEST(content_parses_a_radial_gradient) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor><ofd:RadialShd Extend=\"2\" StartPoint=\"5 5\" EndPoint=\"5 5\" "
+      "EndRadius=\"7\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"247 197 150\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"231 31 24\"/></ofd:Segment>"
+      "</ofd:RadialShd></ofd:FillColor>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  REQUIRE(path->fill->gradient.has_value());
+  const ofd::Gradient& gradient = *path->fill->gradient;
+  CHECK(gradient.kind == ofd::Gradient::Kind::Radial);
+  CHECK_EQ(gradient.end_radius, 7.0f);
+  CHECK_EQ(gradient.start_radius, 0.0f);
+  CHECK_EQ(gradient.extend, 2);
+  CHECK(gradient.stops.size() == std::size_t{2});
+}
+
+// A gradient this build cannot draw -- a Gouraud mesh, say -- leaves the paint as the plain
+// colour the element does not have: the object is dropped from the fill rather than painted
+// with a ramp nobody asked for. A gradient with one usable stop is the same case.
+TEST(content_drops_a_gradient_it_cannot_read) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor><ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"1 1\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"1 2 3\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:FillColor>"
+      "</ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Fill=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor><ofd:AxialShd StartPoint=\"not-a-point\" EndPoint=\"1 1\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"1 2 3\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"4 5 6\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:FillColor>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::PathObject* one_stop = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(one_stop != nullptr);
+  CHECK(!one_stop->fill.has_value());
+
+  const ofd::PathObject* bad_point = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(bad_point != nullptr);
+  CHECK(!bad_point->fill.has_value());
 }
 
 TEST(content_rejects_wrong_root) {
@@ -803,12 +900,12 @@ TEST(content_reads_colour_child_elements) {
   const ofd::PathObject* painted = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(painted != nullptr);
   REQUIRE(painted->fill.has_value());
-  CHECK(painted->fill->kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(painted->fill->c[0], 0.1f);
-  CHECK_EQ(painted->fill->c[1], 0.2f);
-  CHECK_EQ(painted->fill->c[2], 0.3f);
+  CHECK(painted->fill->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(painted->fill->color.c[0], 0.1f);
+  CHECK_EQ(painted->fill->color.c[1], 0.2f);
+  CHECK_EQ(painted->fill->color.c[2], 0.3f);
   REQUIRE(painted->stroke.has_value());
-  CHECK_EQ(painted->stroke->c[1], 1.0f);
+  CHECK_EQ(painted->stroke->color.c[1], 1.0f);
 
   const ofd::PathObject* not_filled = object_at<ofd::PathObject>(page, 0, 1);
   REQUIRE(not_filled != nullptr);
@@ -816,15 +913,15 @@ TEST(content_reads_colour_child_elements) {
 
   const ofd::TextObject* fill_element = object_at<ofd::TextObject>(page, 0, 2);
   REQUIRE(fill_element != nullptr);
-  CHECK(fill_element->fill.kind == ofd::Color::Kind::Gray);
-  CHECK_EQ(fill_element->fill.c[0], 0.25f);
+  CHECK(fill_element->fill.color.kind == ofd::Color::Kind::Gray);
+  CHECK_EQ(fill_element->fill.color.c[0], 0.25f);
 
   const ofd::TextObject* color_element = object_at<ofd::TextObject>(page, 0, 3);
   REQUIRE(color_element != nullptr);
-  CHECK(color_element->fill.kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(color_element->fill.c[0], 0.5f);
-  CHECK_EQ(color_element->fill.c[1], 0.5f);
-  CHECK_EQ(color_element->fill.c[2], 0.5f);
+  CHECK(color_element->fill.color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(color_element->fill.color.c[0], 0.5f);
+  CHECK_EQ(color_element->fill.color.c[1], 0.5f);
+  CHECK_EQ(color_element->fill.color.c[2], 0.5f);
 }
 
 TEST(content_scales_eight_bit_colour_components) {
@@ -852,24 +949,24 @@ TEST(content_scales_eight_bit_colour_components) {
   const ofd::PathObject* brown = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(brown != nullptr);
   REQUIRE(brown->fill.has_value());
-  CHECK(brown->fill->kind == ofd::Color::Kind::Rgb);
-  CHECK_EQ(brown->fill->c[0], 156.0f / 255.0f);
-  CHECK_EQ(brown->fill->c[1], 82.0f / 255.0f);
-  CHECK_EQ(brown->fill->c[2], 35.0f / 255.0f);
+  CHECK(brown->fill->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(brown->fill->color.c[0], 156.0f / 255.0f);
+  CHECK_EQ(brown->fill->color.c[1], 82.0f / 255.0f);
+  CHECK_EQ(brown->fill->color.c[2], 35.0f / 255.0f);
 
   const ofd::PathObject* clamped = object_at<ofd::PathObject>(page, 0, 1);
   REQUIRE(clamped != nullptr);
   REQUIRE(clamped->fill.has_value());
-  CHECK_EQ(clamped->fill->c[0], 1.0f);
-  CHECK_EQ(clamped->fill->c[1], 0.0f);
-  CHECK_EQ(clamped->fill->c[2], 128.0f / 255.0f);
+  CHECK_EQ(clamped->fill->color.c[0], 1.0f);
+  CHECK_EQ(clamped->fill->color.c[1], 0.0f);
+  CHECK_EQ(clamped->fill->color.c[2], 128.0f / 255.0f);
 
   const ofd::PathObject* fractional = object_at<ofd::PathObject>(page, 0, 2);
   REQUIRE(fractional != nullptr);
   REQUIRE(fractional->fill.has_value());
-  CHECK_EQ(fractional->fill->c[0], 1.0f);
-  CHECK_EQ(fractional->fill->c[1], 0.5f);
-  CHECK_EQ(fractional->fill->c[2], 0.0f);
+  CHECK_EQ(fractional->fill->color.c[0], 1.0f);
+  CHECK_EQ(fractional->fill->color.c[1], 0.5f);
+  CHECK_EQ(fractional->fill->color.c[2], 0.0f);
 }
 
 TEST(content_expands_run_length_deltas) {

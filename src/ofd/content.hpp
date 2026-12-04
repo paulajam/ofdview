@@ -30,6 +30,46 @@ struct Color {
   float alpha{1.0f};
 };
 
+// One stop of a gradient: where it sits along the gradient's own axis, 0 to 1, and its colour.
+struct GradientStop {
+  float position{0};
+  Color color;
+};
+
+// One of CT_Color's gradient children: a linear (`AxialShd`) or concentric (`RadialShd`) ramp.
+// The points and radii are in the object's own frame -- page millimetres measured from the
+// object's `Boundary` origin, which is the space `Boundary` itself is written in -- so a
+// gradient sweeps across the page while the objects it paints stay where they are. `extend`
+// is the schema's 0..3: none, pad, repeat, reflect, with pad (1) the one a reader uses when
+// the attribute is absent.
+struct Gradient {
+  enum class Kind { Axial, Radial };
+  Kind kind{Kind::Axial};
+  std::vector<GradientStop> stops;
+  float start_x{0};
+  float start_y{0};
+  float end_x{0};
+  float end_y{0};
+  // `RadialShd` only: the radius the ramp starts and ends at.
+  float start_radius{0};
+  float end_radius{0};
+  int extend{1};
+};
+
+// A paint: a solid colour, or a gradient. `color` is the solid colour in the first case and the
+// gradient's first stop in the second, so a renderer or a view of the model that cannot draw a
+// gradient still paints the object instead of dropping it.
+struct Paint {
+  Color color;
+  std::optional<Gradient> gradient;
+
+  Paint() = default;
+  // A colour is a paint, so a solid colour reads as one where a paint is expected.
+  Paint(const Color& solid) : color(solid) {}  // NOLINT: implicit on purpose
+  Paint(const Color& solid, std::optional<Gradient> ramp)
+      : color(solid), gradient(std::move(ramp)) {}
+};
+
 // One `ofd:TextCode`: the text, its origin inside the text object, and the advances OFD
 // lists in `DeltaX` and `DeltaY`. Both lists are kept exactly as parsed -- after the
 // run-length form is expanded -- even though they may be shorter than the text or empty;
@@ -53,7 +93,7 @@ struct TextObject {
   std::string font_id;
   BBox boundary;
   float size_mm{3.5f};
-  Color fill;
+  Paint fill;
   int alpha{255};
   // `Weight` (400 is the OFD default) and `Italic`; a face of the family that is bold or
   // slanted is what they ask for.
@@ -73,8 +113,8 @@ struct PathObject {
   std::string data;
   BBox boundary;
   float line_width_mm{0.353f};
-  std::optional<Color> stroke;
-  std::optional<Color> fill;
+  std::optional<Paint> stroke;
+  std::optional<Paint> fill;
   std::string dash_pattern;
   bool join_round{false};
   bool cap_round{false};

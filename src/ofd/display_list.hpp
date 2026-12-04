@@ -52,8 +52,11 @@ struct GlyphRunItem {
   float origin_x{0};
   float origin_y{0};
 
-  // 0xAARRGGBB, with the text object's Alpha already multiplied in.
+  // 0xAARRGGBB, with the text object's Alpha already multiplied in. This is the fallback when
+  // `gradient` is -1, and the first stop's colour when it is not.
   std::uint32_t color_bgra{0xFF000000};
+  // Index into DisplayList::gradients, or -1 for the solid colour.
+  int gradient{-1};
 
   // The residual linear part of the object's CTM (a b c d e f): the identity when the CTM
   // only translates and scales, because origin_x/origin_y and size_dip already carry
@@ -71,11 +74,43 @@ struct GlyphRunItem {
 // and the renderer applies `transform` -- that same CTM, with its translation converted to
 // DIP -- to the points, the stroke width and the dash lengths alike, so the whole path
 // scales and turns with the page.
+// One stop of a gradient settled into the display list: where it sits along the ramp and the
+// colour it paints there, already packed to 0xAARRGGBB with the object's alpha applied.
+struct GradientStopItem {
+  float position{0};
+  std::uint32_t bgra{0};
+};
+
+// A gradient paint, in page DIP. `stops` is sorted by position and holds at least two entries;
+// `x0/y0` and `x1/y1` are the ramp's axis and `r0/r1` its inner and outer radius for a radial
+// one. Everything is page DIP -- the object that carries the paint does not transform it, which
+// is what OFD's object frame means: the ramp sweeps across the page while the objects it paints
+// stay where their Boundary puts them.
+struct GradientItem {
+  enum class Kind { Axial, Radial };
+  Kind kind{Kind::Axial};
+  std::vector<GradientStopItem> stops;
+  float x0{0};
+  float y0{0};
+  float x1{0};
+  float y1{0};
+  float r0{0};
+  float r1{0};
+  // OFD's `Extend`: 0 none, 1 pad, 2 repeat, 3 reflect. A renderer that has no mode for one of
+  // them pads, which is what every reader shows for the common case.
+  int extend{1};
+};
+
 struct PathItem {
   std::vector<PathSeg> segs;
   bool even_odd{false};
   std::optional<std::uint32_t> fill;
   std::optional<std::uint32_t> stroke;
+  // Index into DisplayList::gradients when the fill or the stroke is a ramp; -1 when it is the
+  // solid colour above. A gradient a document asked for and this build could not read leaves
+  // the colour in place, so the item still paints.
+  int fill_gradient{-1};
+  int stroke_gradient{-1};
   float stroke_width_dip{0};
   std::vector<float> dash;
   bool round_join{false};
@@ -143,6 +178,9 @@ struct DisplayList {
 
   std::vector<ImageRequest> images;
   std::vector<EmbeddedFont> embedded_fonts;
+  // Every ramp the page's items refer to, by index. Shared: two objects that draw the same
+  // gradient refer to the same entry.
+  std::vector<GradientItem> gradients;
 
   // Text that fell back to a system font even though the document asked for an embedded
   // one, plus text whose font resource could not be resolved at all. 0 means every font

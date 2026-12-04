@@ -1,8 +1,10 @@
 #include "render/gdiplus/gdiplus_renderer.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <variant>
 #include <vector>
@@ -18,6 +20,26 @@ namespace {
 Gdiplus::Color color_from_word(std::uint32_t word) noexcept {
   return Gdiplus::Color(static_cast<BYTE>(word >> 24), static_cast<BYTE>(word >> 16),
                         static_cast<BYTE>(word >> 8), static_cast<BYTE>(word));
+}
+
+// An affine matrix and its inverse, for the space a gradient is expressed in. False when the
+// matrix cannot be inverted -- a degenerate CTM -- which leaves the paint to its solid colour.
+bool invert(const float (&m)[6], float (&out)[6]) {
+  const double determinant = static_cast<double>(m[0]) * m[3] - static_cast<double>(m[1]) * m[2];
+  if (!std::isfinite(determinant) || determinant == 0.0) {
+    return false;
+  }
+  const double a = m[3] / determinant;
+  const double b = -static_cast<double>(m[1]) / determinant;
+  const double c = -static_cast<double>(m[2]) / determinant;
+  const double d = m[0] / determinant;
+  out[0] = static_cast<float>(a);
+  out[1] = static_cast<float>(b);
+  out[2] = static_cast<float>(c);
+  out[3] = static_cast<float>(d);
+  out[4] = static_cast<float>(-(a * m[4] + c * m[5]));
+  out[5] = static_cast<float>(-(b * m[4] + d * m[5]));
+  return true;
 }
 
 // Malformed input from a damaged document can parse to coordinates no rasteriser should see; such
@@ -158,7 +180,56 @@ bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
   return pen.SetDashPattern(dashes.data(), static_cast<INT>(dashes.size())) == Gdiplus::Ok;
 }
 
-void draw_path(Gdiplus::Graphics& graphics, const PathItem& item) {
+// One paint as a GDI+ brush: the ramp the item points at, or its solid colour. The gradient's
+// points arrive in page DIP; `space` re-expresses them in whatever space the caller draws in --
+// the object's own for a path, whose geometry is still local, and the page for text, whose
+// characters are already placed in DIP.
+std::unique_ptr<Gdiplus::Brush> make_paint_brush(const DisplayList& list, int gradient,
+                                                 std::uint32_t word, const float (&space)[6]) {
+  if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
+    return std::make_unique<Gdiplus::SolidBrush>(color_from_word(word));
+  }
+  const GradientItem& item = list.gradients[static_cast<std::size_t>(gradient)];
+  if (item.stops.size() < std::size_t{2}) {
+    return std::make_unique<Gdiplus::SolidBrush>(color_from_word(word));
+  }
+  auto place = [&space](float x, float y) {
+    return Gdiplus::PointF(space[0] * x + space[2] * y + space[4], space[1] * x + space[3] * y + space[5]);
+  };
+  std::vector<Gdiplus::Color> colors;
+  std::vector<Gdiplus::REAL> positions;
+  colors.reserve(item.stops.size());
+  positions.reserve(item.stops.size());
+  for (const GradientStopItem& stop : item.stops) {
+    colors.push_back(color_from_word(stop.bgra));
+    positions.push_back(std::clamp(stop.position, 0.0f, 1.0f));
+  }
+  if (item.kind == GradientItem::Kind::Axial) {
+    const Gdiplus::PointF start = place(item.x0, item.y0);
+    const Gdiplus::PointF end = place(item.x1, item.y1);
+    auto brush = std::make_unique<Gdiplus::LinearGradientBrush>(
+        start, end, colors.front(), colors.back());
+    if (brush->GetLastStatus() != Gdiplus::Ok ||
+        brush->SetInterpolationColors(colors.data(), positions.data(),
+                                      static_cast<INT>(colors.size())) != Gdiplus::Ok) {
+      return std::make_unique<Gdiplus::SolidBrush>(color_from_word(word));
+    }
+    return brush;
+  }
+  const Gdiplus::PointF centre = place(item.x1, item.y1);
+  const Gdiplus::REAL radius = item.r1 > 0.0f ? item.r1 : 1.0f;
+  Gdiplus::GraphicsPath ellipse;
+  ellipse.AddEllipse(centre.X - radius, centre.Y - radius, radius * 2.0f, radius * 2.0f);
+  auto brush = std::make_unique<Gdiplus::PathGradientBrush>(&ellipse);
+  if (brush->GetLastStatus() != Gdiplus::Ok ||
+      brush->SetInterpolationColors(colors.data(), positions.data(),
+                                    static_cast<INT>(colors.size())) != Gdiplus::Ok) {
+    return std::make_unique<Gdiplus::SolidBrush>(color_from_word(word));
+  }
+  return brush;
+}
+
+void draw_path(Gdiplus::Graphics& graphics, const DisplayList& list, const PathItem& item) {
   if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform) ||
       (!item.fill && !item.stroke)) {
     return;
@@ -188,16 +259,31 @@ void draw_path(Gdiplus::Graphics& graphics, const PathItem& item) {
     return;
   }
 
+  // The item's matrix maps its own space onto the page, so a page-DIP gradient is carried back
+  // into that space before it is handed to GDI+, whose brush is drawn under the same matrix as
+  // the geometry it fills.
+  float inverse[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  if (!invert(item.transform, inverse)) {
+    inverse[0] = 1.0f;
+    inverse[1] = 0.0f;
+    inverse[2] = 0.0f;
+    inverse[3] = 1.0f;
+    inverse[4] = 0.0f;
+    inverse[5] = 0.0f;
+  }
+
   if (item.fill) {
-    Gdiplus::SolidBrush brush(color_from_word(*item.fill));
-    if (brush.GetLastStatus() == Gdiplus::Ok) {
-      static_cast<void>(graphics.FillPath(&brush, &path));
+    const std::unique_ptr<Gdiplus::Brush> brush =
+        make_paint_brush(list, item.fill_gradient, *item.fill, inverse);
+    if (brush->GetLastStatus() == Gdiplus::Ok) {
+      static_cast<void>(graphics.FillPath(brush.get(), &path));
     }
   }
   if (stroke) {
-    Gdiplus::SolidBrush brush(color_from_word(*item.stroke));
-    if (brush.GetLastStatus() == Gdiplus::Ok) {
-      Gdiplus::Pen pen(&brush, item.stroke_width_dip);
+    const std::unique_ptr<Gdiplus::Brush> brush =
+        make_paint_brush(list, item.stroke_gradient, *item.stroke, inverse);
+    if (brush->GetLastStatus() == Gdiplus::Ok) {
+      Gdiplus::Pen pen(brush.get(), item.stroke_width_dip);
       if (pen.GetLastStatus() == Gdiplus::Ok && apply_stroke_style(pen, item)) {
         static_cast<void>(graphics.DrawPath(&pen, &path));
       }
@@ -337,7 +423,8 @@ float measured_advance(Gdiplus::Graphics& graphics, Gdiplus::Font* font,
 // honours. Both come off the face rather than being assumed, so a run sits on the display list's
 // baseline and starts at its origin whatever font answered for it, and neither error accumulates along
 // the run.
-void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const GlyphRunItem& item) {
+void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayList& list,
+               const GlyphRunItem& item) {
   if (item.utf8.empty() || !std::isfinite(item.origin_x) || !std::isfinite(item.origin_y) ||
       !std::isfinite(item.size_dip) || !(item.size_dip > 0.0f) || !all_finite(item.transform)) {
     return;
@@ -368,8 +455,12 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const GlyphRunI
   // that much to land where the run put it.
   const float inset = em / 6.0f;
 
-  Gdiplus::SolidBrush brush(color_from_word(item.color_bgra));
-  if (brush.GetLastStatus() != Gdiplus::Ok) {
+  // The run's characters are placed in page DIP, so a ramp is used exactly where the display
+  // list wrote it: the run's own matrix turns it with the run.
+  const float page_space[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  const std::unique_ptr<Gdiplus::Brush> brush =
+      make_paint_brush(list, item.gradient, item.color_bgra, page_space);
+  if (brush->GetLastStatus() != Gdiplus::Ok) {
     return;
   }
   // NoClip: the run is placed by its own characters, not clipped to a layout rectangle nobody asked
@@ -412,7 +503,7 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const GlyphRunI
     static_cast<void>(graphics.DrawString(
         glyph, glyph_length, font,
         Gdiplus::PointF(item.origin_x + pen_x - inset, item.origin_y + offset_y - ascent),
-        &format, &brush));
+        &format, brush.get()));
 
     // A written advance places the next character; a zero one asks the font, unless the run is a
     // vertical column, where a zero is the advance the document asked for and its characters stay on
@@ -452,9 +543,9 @@ void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float 
   std::vector<Gdiplus::GraphicsState> clips;
   for (const auto& item : list.items) {
     if (const auto* path = std::get_if<PathItem>(&item)) {
-      draw_path(graphics, *path);
+      draw_path(graphics, list, *path);
     } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
-      draw_text(graphics, fonts, *run);
+      draw_text(graphics, fonts, list, *run);
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       draw_image(graphics, images, list, *image);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
