@@ -70,6 +70,24 @@ struct Paint {
       : color(solid), gradient(std::move(ramp)) {}
 };
 
+// One of an object's `ofd:Clip` regions: a path and the frame it is drawn in.
+//
+// A document that wants a shape it cannot draw with one path paints a simpler one and clips it:
+// the tree marker on a timeline is a square clipped to a circle, and the arrow at the end of it
+// a square clipped to a triangle. Ignoring the clip shows the square.
+//
+// The path's `Boundary` is its frame the way a graphic unit's is, with one difference: the
+// geometry is normalised into it, so a clip written in a source space of its own (a 907 x 680
+// source rectangle in a 907 x 680 frame, or a 210 x 297 one in a 124 x 68 frame) lands on the
+// box it names rather than at its own scale. `Area`'s `CTM` then carries that frame into the
+// object's, whose own Boundary origin puts both on the page.
+struct ClipArea {
+  std::string data;
+  BBox boundary;
+  std::optional<Matrix> area_ctm;
+  bool even_odd{false};
+};
+
 // One `ofd:TextCode`: the text, its origin inside the text object, and the advances OFD
 // lists in `DeltaX` and `DeltaY`. Both lists are kept exactly as parsed -- after the
 // run-length form is expanded -- even though they may be shorter than the text or empty;
@@ -100,6 +118,9 @@ struct TextObject {
   int weight{400};
   bool italic{false};
   std::optional<Matrix> ctm;
+  // The object's `ofd:Clips`: every entry restricts the object further, so they are applied in
+  // order as nested clips. Empty when the object draws to its own edge.
+  std::vector<ClipArea> clips;
   std::vector<TextCode> codes;
 };
 
@@ -121,6 +142,8 @@ struct PathObject {
   // `Rule="Even-Odd"`: which of the two fill rules decides the inside of the path.
   bool even_odd{false};
   std::optional<Matrix> ctm;
+  // The object's `ofd:Clips`, as TextObject::clips describes them.
+  std::vector<ClipArea> clips;
 };
 
 // One `ofd:ImageObject`. `resource_id` names an `ofd:MultiMedia` entry in the resource
@@ -130,6 +153,8 @@ struct ImageObject {
   std::string resource_id;
   BBox boundary;
   std::optional<Matrix> ctm;
+  // The object's `ofd:Clips`, as TextObject::clips describes them.
+  std::vector<ClipArea> clips;
 };
 
 using ContentObject = std::variant<TextObject, PathObject, ImageObject>;

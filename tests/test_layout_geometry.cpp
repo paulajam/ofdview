@@ -107,6 +107,56 @@ TEST(layout_path_gradient_index_points_at_its_ramp) {
   CHECK_EQ(*item->fill, 0xFFFF0000u);
 }
 
+// An object's own clip brackets its items: the push before, the pop after, and the region placed
+// from the object's frame so the two land on one another.
+TEST(layout_object_clips_bracket_the_object) {
+  PathObject square = path_object("M 0 0 L 10.722 0 L 10.722 7.803 L 0 7.803");
+  square.boundary = BBox{296.2176f, 94.7014f, 3.7825f, 2.7527f};
+  ofd::ClipArea clip;
+  clip.data = "M 0 7.803 L 10.722 3.902 L 0 0 C";
+  clip.boundary = BBox{0.0f, 0.0f, 10.722f, 7.803f};
+  ofd::Matrix area_ctm;
+  area_ctm.a = 0.3528f;
+  area_ctm.d = 0.3528f;
+  clip.area_ctm = area_ctm;
+  square.clips.push_back(clip);
+
+  const DisplayList list = layout_objects({ContentObject{square}});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* push = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(push != nullptr);
+  CHECK(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+
+  // The triangle is normalised into its own Boundary (here the geometry already fills it), the
+  // Area's CTM scales it, and the object's Boundary origin moves it onto the page.
+  REQUIRE(push->segs.size() == std::size_t{4});
+  CHECK(near(push->segs[0].x[0], ofd::mm_to_dip(296.2176f)));
+  CHECK(near(push->segs[0].x[1], ofd::mm_to_dip(94.7014f + 0.3528f * 7.803f)));
+  CHECK(near(push->segs[1].x[0], ofd::mm_to_dip(296.2176f + 0.3528f * 10.722f)));
+  CHECK(near(push->segs[1].x[1], ofd::mm_to_dip(94.7014f + 0.3528f * 3.902f)));
+}
+
+// Two `ofd:Clip` elements restrict the object twice, so they nest: push, push, paint, pop, pop.
+TEST(layout_two_object_clips_nest) {
+  PathObject square = path_object("M 0 0 L 10 0 L 10 10 L 0 10");
+  ofd::ClipArea first;
+  first.data = "M 0 0 L 10 0 L 10 10 L 0 10";
+  first.boundary = BBox{0.0f, 0.0f, 10.0f, 10.0f};
+  ofd::ClipArea second;
+  second.data = "M 0 0 L 5 0 L 5 5 L 0 5";
+  second.boundary = BBox{0.0f, 0.0f, 5.0f, 5.0f};
+  square.clips = {first, second};
+
+  const DisplayList list = layout_objects({ContentObject{square}});
+  REQUIRE(list.items.size() == std::size_t{5});
+  CHECK(std::holds_alternative<ClipItem>(list.items[0]));
+  CHECK(std::holds_alternative<ClipItem>(list.items[1]));
+  CHECK(std::holds_alternative<PathItem>(list.items[2]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[3]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[4]));
+}
+
 TEST(layout_path_object_uses_line_width_and_colors) {
   PathObject path = path_object("M 0 0 L 10 0");
   path.line_width_mm = 2.0f;

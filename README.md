@@ -238,12 +238,15 @@ These are deliberate for this version, not gaps to be discovered later:
   subset that cannot be used falls back to a system font and is reported as an
   `OFD_EVENT_ERROR`. Bold and italic are asked for -- a `Weight` of 600 or more, `Italic`, or
   a font resource's `Bold`/`Italic` -- but the face that answers may be a synthetic one.
-- The schema's `Clips` element (a path or text area that cuts an object down) is not
-  applied: an object is clipped only by the `Boundary` of the page block that holds it.
-  Neither are `MiterLimit`, `DashOffset`, an image's `Border`, `ImageMask` and
-  `Substitution`, a text object's `CGTransform`, a colour space's `Palette` and the
-  `Index` that selects a colour from it, or a layer's `Type`. A document that needs one of
-  these paints the rest of the object correctly and that detail as its default.
+- An object's `Clips` are applied: each `ofd:Clip` cuts the object down to its path, several
+  of them nest, and a clip path is normalised into its own `Boundary` before the `Area`'s
+  `CTM` places it -- which is what makes a square clipped to a circle the circle on a
+  timeline. A `Clip` whose area is a `Text`, and the union of several `Area` elements inside
+  one `Clip`, are not: only the first path area of a `Clip` is used.
+- The schema's remaining unused fields are `MiterLimit`, `DashOffset`, an image's `Border`,
+  `ImageMask` and `Substitution`, a text object's `CGTransform`, a colour space's `Palette`
+  and the `Index` that selects a colour from it, and a layer's `Type`. A document that needs
+  one of these paints the rest of the object correctly and that detail as its default.
 - One `PublicRes` and one `DocumentRes` document are read; the schema allows any number, and
   a package that splits its resources over several files has the ones after the first
   invisible.

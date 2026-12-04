@@ -179,6 +179,40 @@ std::optional<Matrix> ctm_of(pugi::xml_node n) {
   return Matrix{values[0], values[1], values[2], values[3], values[4], values[5]};
 }
 
+// An object's `ofd:Clips`: one region per `ofd:Clip`, and a `Clip` whose areas this build cannot
+// turn into geometry -- a text area, or a path with no data -- contributes nothing rather than
+// clipping the object away. Several areas in one `Clip` are a union; the first that carries a
+// path is the region used, which is what every document seen so far writes.
+void read_clips(pugi::xml_node n, std::vector<ClipArea>& out) {
+  const pugi::xml_node clips = xml::child(n, xml::kOfdNs, "Clips");
+  if (!clips) {
+    return;
+  }
+  for (const pugi::xml_node clip : xml::children(clips, xml::kOfdNs, "Clip")) {
+    for (const pugi::xml_node area : xml::children(clip, xml::kOfdNs, "Area")) {
+      const pugi::xml_node path = xml::child(area, xml::kOfdNs, "Path");
+      if (!path) {
+        continue;
+      }
+      ClipArea parsed;
+      parsed.data = attr_string(path, "Data");
+      if (parsed.data.empty()) {
+        parsed.data = xml::text(xml::child(path, xml::kOfdNs, "AbbreviatedData"));
+      }
+      if (parsed.data.empty()) {
+        continue;
+      }
+      parsed.boundary = boundary_of(path).value_or(BBox{});
+      parsed.area_ctm = ctm_of(area);
+      const std::optional<std::string_view> rule = xml::attr(path, "Rule");
+      parsed.even_odd =
+          rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
+      out.push_back(std::move(parsed));
+      break;
+    }
+  }
+}
+
 int hex_digit(char c) {
   if (c >= '0' && c <= '9') {
     return c - '0';
@@ -433,6 +467,7 @@ TextObject parse_text_object(pugi::xml_node n) {
     text.weight = weight;
   }
   text.italic = attr_is_true(n, "Italic");
+  read_clips(n, text.clips);
   int alpha = 0;
   const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
   if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
@@ -503,6 +538,7 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
   const std::optional<std::string_view> rule = xml::attr(n, "Rule");
   path.even_odd = rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
   path.cap_round = attr_is_round(n, "Cap");
+  read_clips(n, path.clips);
   path.join_round = attr_is_round(n, "Join");
   path.ctm = ctm_of(n);
   return path;
@@ -514,6 +550,7 @@ ImageObject parse_image_object(pugi::xml_node n) {
   image.resource_id = attr_string(n, "ResourceID");
   image.boundary = boundary_of(n).value_or(BBox{});
   image.ctm = ctm_of(n);
+  read_clips(n, image.clips);
   return image;
 }
 

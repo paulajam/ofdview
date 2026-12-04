@@ -714,6 +714,42 @@ TEST(content_drops_a_gradient_it_cannot_read) {
   CHECK(!bad_point->fill.has_value());
 }
 
+// An object can be cut down to a shape of its own: `ofd:Clips` holds a path per `ofd:Clip`, and
+// the drawn result is the object's paint inside that path. The tree marker on a timeline is a
+// square clipped to a circle, and the arrow at the end of it a square clipped to a triangle.
+TEST(content_parses_object_clips) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 10.722 0 L 10.722 7.803 L 0 7.803\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:Clips>"
+      "<ofd:Clip><ofd:Area CTM=\"0.3528 0 0 0.3528 0 0\">"
+      "<ofd:Path Boundary=\"0 0 10.722 7.803\" Rule=\"Even-Odd\" CTM=\"2 0 0 2 1 1\">"
+      "<ofd:AbbreviatedData>M 0 7.803 L 10.722 3.902 L 0 0 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area></ofd:Clip>"
+      // A text area is not geometry this build can make, so the clip contributes nothing.
+      "<ofd:Clip><ofd:Area><ofd:Text Boundary=\"0 0 1 1\" Font=\"9\" Size=\"1\"/>"
+      "</ofd:Area></ofd:Clip>"
+      "</ofd:Clips>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->clips.size() == std::size_t{1});
+  const ofd::ClipArea& area = path->clips.front();
+  CHECK_EQ(area.data, std::string("M 0 7.803 L 10.722 3.902 L 0 0 C"));
+  CHECK_EQ(area.boundary.w, 10.722f);
+  CHECK_EQ(area.boundary.h, 7.803f);
+  CHECK(area.even_odd);
+  REQUIRE(area.area_ctm.has_value());
+  CHECK_EQ(area.area_ctm->a, 0.3528f);
+}
+
 TEST(content_rejects_wrong_root) {
   // A Res document is a resource document, never a page.
   pugi::xml_document res_doc;

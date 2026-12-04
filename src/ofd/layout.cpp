@@ -475,6 +475,62 @@ ClipItem clip_item(const BBox& box) {
   return clip;
 }
 
+// The clip one `ofd:Clip` region describes, in page DIP. The path is normalised into its
+// `Boundary` -- a source-space clip rectangle covers the box it names rather than landing at its
+// own scale -- the Area's CTM carries that frame into the object's, and the object's Boundary
+// origin puts it on the page. The region is what the object is cut down to: a square clipped to
+// a circle is a circle.
+std::optional<ClipItem> clip_area_item(const ClipArea& area, const BBox& object_boundary) {
+  std::vector<PathSeg> segs = ofd::parse_path_data(area.data);
+  if (segs.empty()) {
+    return std::nullopt;
+  }
+  // The geometry's own extent, control points included: a curve whose control points reach past
+  // it would otherwise be normalised by a box smaller than the curve.
+  float min_x = segs.front().x[0];
+  float min_y = segs.front().x[1];
+  float max_x = min_x;
+  float max_y = min_y;
+  for (const PathSeg& seg : segs) {
+    const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
+                               : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
+                                                                  : std::size_t{2};
+    for (std::size_t index = 0; index + 1 < values; index += 2) {
+      min_x = std::min(min_x, seg.x[index]);
+      max_x = std::max(max_x, seg.x[index]);
+      min_y = std::min(min_y, seg.x[index + 1]);
+      max_y = std::max(max_y, seg.x[index + 1]);
+    }
+  }
+  const float source_w = max_x - min_x;
+  const float source_h = max_y - min_y;
+  // A clip with no extent of its own has nothing to normalise: it keeps its coordinates, which
+  // is what a damaged document gets rather than a region that hides everything.
+  const float scale_x = source_w > 0.0f && std::isfinite(source_w) ? area.boundary.w / source_w : 1.0f;
+  const float scale_y = source_h > 0.0f && std::isfinite(source_h) ? area.boundary.h / source_h : 1.0f;
+  const Matrix area_ctm = area.area_ctm.value_or(Matrix{});
+
+  ClipItem clip;
+  clip.even_odd = area.even_odd;
+  for (PathSeg seg : segs) {
+    // Close carries no coordinates; the other segments carry one point or, for a cubic, its two
+    // control points and its end point.
+    const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
+                               : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
+                                                                  : std::size_t{2};
+    for (std::size_t index = 0; index + 1 < values; index += 2) {
+      const float framed_x = area.boundary.x + (seg.x[index] - min_x) * scale_x;
+      const float framed_y = area.boundary.y + (seg.x[index + 1] - min_y) * scale_y;
+      const float placed_x = transform_x(area_ctm, framed_x, framed_y);
+      const float placed_y = transform_y(area_ctm, framed_x, framed_y);
+      seg.x[index] = mm_to_dip(object_boundary.x + placed_x);
+      seg.x[index + 1] = mm_to_dip(object_boundary.y + placed_y);
+    }
+    clip.segs.push_back(seg);
+  }
+  return clip;
+}
+
 // Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
 void paint_layers(const PageContent& content, FontStore& fonts, ImageStore& images,
                   DisplayList& list) {
@@ -486,12 +542,29 @@ void paint_layers(const PageContent& content, FontStore& fonts, ImageStore& imag
       list.items.push_back(clip_item(*layer.clip));
     }
     for (const ContentObject& object : layer.objects) {
+      // An object's own `ofd:Clips` bracket it: the pushes go before its items and the pops
+      // after them, so the object alone is cut down and its neighbours are not.
+      const std::vector<ClipArea>& object_clips =
+          std::visit([](const auto& one) -> const std::vector<ClipArea>& { return one.clips; },
+                     object);
+      const BBox& object_boundary =
+          std::visit([](const auto& one) -> const BBox& { return one.boundary; }, object);
+      int pushed = 0;
+      for (const ClipArea& area : object_clips) {
+        if (const std::optional<ClipItem> clip = clip_area_item(area, object_boundary)) {
+          list.items.push_back(*clip);
+          ++pushed;
+        }
+      }
       if (const TextObject* text = std::get_if<TextObject>(&object)) {
         add_text(*text, fonts, list);
       } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
         add_path(*path, list);
       } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
         add_image(*image, images, list);
+      }
+      for (; pushed > 0; --pushed) {
+        list.items.push_back(ClipPopItem{});
       }
     }
     if (layer.clip) {

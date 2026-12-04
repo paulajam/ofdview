@@ -466,6 +466,50 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_a_device_without_render_ob
   CHECK_EQ(backend.paint(frame), S_OK);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_clip_an_object_to_its_own_clip) {
+  // A square painted and clipped to a triangle: the pixels on the triangle are inked and the
+  // corner the triangle does not reach is not. Without the clip the square shows whole, which is
+  // what the timeline's arrow looked like before.
+  constexpr float kScale = 1.0f;
+  DisplayList list;
+  list.width_dip = 60.0f;
+  list.height_dip = 60.0f;
+
+  ofd::ClipItem clip;
+  clip.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {5.0f, 55.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {55.0f, 30.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {5.0f, 5.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  list.items.push_back(clip);
+
+  ofd::PathItem square;
+  square.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {5.0f, 5.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {55.0f, 5.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {55.0f, 55.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {5.0f, 55.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  square.fill = 0xFFFF0000u;
+  list.items.push_back(square);
+  list.items.push_back(ofd::ClipPopItem{});
+
+  for (const ofd::render::BackendKind kind :
+       {ofd::render::BackendKind::Direct2D, ofd::render::BackendKind::GdiPlus}) {
+    const ofd::test::Bitmap bitmap = ofd::test::render_page_with(kind, list, kScale);
+    REQUIRE(bitmap.w == 60);
+    REQUIRE(bitmap.h == 60);
+    // Inside the triangle, just right of its left edge.
+    const std::uint8_t* const inside = bitmap.at(12, 30);
+    REQUIRE(inside != nullptr);
+    CHECK(inside[2] > 200);
+    CHECK(inside[0] < 60);
+    // The top right corner of the square, which the triangle does not cover.
+    const std::uint8_t* const outside = bitmap.at(50, 10);
+    REQUIRE(outside != nullptr);
+    CHECK(outside[0] > 200);
+    CHECK(outside[2] > 200);
+  }
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_stroke_the_closing_edge) {
   // A closed path's last edge is the one the `C` operator adds: the segment from the current
   // point back to where the subpath started. intro-数科 draws every card border that way, and
