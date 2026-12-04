@@ -17,9 +17,11 @@
 // translation and uniform scale into its origin and size and leaves only the residual
 // rotation or shear in GlyphRunItem::transform; a path's points stay in the object's own
 // space, so PathItem::transform carries the whole CTM, its translation converted to DIP.
-// An image's destination rectangle stays the Boundary as written and its CTM travels in
-// ImageItem::transform, so the picture turns with the page instead of being stretched
-// into the axis-aligned box around its placed corners.
+// An object's Boundary is the translation that places it on the page: a text code's
+// coordinates and a path's points are measured from it. An image is the one object whose
+// Boundary can also carry its size -- when the CTM's linear part is the identity the
+// picture fills the Boundary -- while a scaled CTM draws the object's unit square instead.
+// See ImageItem for the pair of placements.
 
 #include <cstddef>
 #include <functional>
@@ -35,13 +37,17 @@ namespace ofd {
 
 // Everything layout_page() reads. `content` is the page's parsed Content.xml; `page` is
 // the size Document.xml declares, used only when the content carries no usable
-// PhysicalBox. A null `content` lays out an empty page, and a null `page` costs only that
-// fallback. `res` resolves Font and MultiMedia references and may be null when the
-// document declares no resources. `fetch_entry` reads one package entry by name --
-// Package::read_entry_cached in the control, which keeps the bytes for the next layout of the
-// same page -- to load each embedded font and each image file the page references.
+// PhysicalBox. `background_template` is a template page's content whose layers paint
+// before the page's own, or null when the page references no Background template; the
+// page size always comes from `content`. A null `content` lays out an empty page, and a
+// null `page` costs only that fallback. `res` resolves Font and MultiMedia references and
+// may be null when the document declares no resources. `fetch_entry` reads one package
+// entry by name -- Package::read_entry_cached in the control, which keeps the bytes for the
+// next layout of the same page -- to load each embedded font and each image file the page
+// references.
 struct LayoutInput {
   const PageContent* content{nullptr};
+  const PageContent* background_template{nullptr};
   const PageInfo* page{nullptr};
   const ResourceSet* res{nullptr};
   std::function<std::vector<std::byte>(std::string_view)> fetch_entry;

@@ -107,6 +107,27 @@ std::vector<float> advances(const TextCode& code, float scale) {
   return result;
 }
 
+// Per-character vertical offsets in DIP, from the OFD `DeltaY` advances: character i sits
+// the sum of the advances before it below the run origin, so one code can set the rows of a
+// block. DeltaY may be absent -- the vector stays empty -- or short, in which case the
+// characters after it keep the last row that was reached; a list longer than the text is
+// cut to the characters it can apply to. Like DeltaX it is measured in the object's own
+// millimetre space, so the same `scale` converts it.
+std::vector<float> rises(const TextCode& code, float scale) {
+  if (code.delta_y_mm.empty()) {
+    return {};
+  }
+  std::vector<float> result(utf8_length(code.text), 0.0f);
+  float advance_mm = 0.0f;
+  for (std::size_t i = 1; i < result.size(); ++i) {
+    if (i - 1 < code.delta_y_mm.size()) {
+      advance_mm += code.delta_y_mm[i - 1];
+    }
+    result[i] = mm_to_dip(advance_mm * scale);
+  }
+  return result;
+}
+
 // What a text object's Font reference resolved to: the family the renderer may find
 // system-wide, and the index of the loaded embedded file (-1 when there is none).
 struct ResolvedFont {
@@ -193,8 +214,13 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.size_dip = size_dip;
     run.utf8 = code.text;
     run.advances_dip = advances(code, scale);
-    run.origin_x = mm_to_dip(transform_x(ctm, code.x, code.y));
-    run.origin_y = mm_to_dip(transform_y(ctm, code.x, code.y));
+    run.offsets_y_dip = rises(code, scale);
+    // TextCode coordinates are measured from the object's Boundary, which is where OFD puts
+    // the object on the page; the CTM applies to that composed origin as it always has.
+    const float origin_x = text.boundary.x + code.x;
+    const float origin_y = text.boundary.y + code.y;
+    run.origin_x = mm_to_dip(transform_x(ctm, origin_x, origin_y));
+    run.origin_y = mm_to_dip(transform_y(ctm, origin_x, origin_y));
     run.color_bgra = color;
     write_residual_transform(ctm, scale, run.transform);
     list.items.push_back(std::move(run));
@@ -242,11 +268,15 @@ void add_path(const PathObject& path, DisplayList& list) {
     return;
   }
   for (PathSeg& seg : segs) {
-    // Close carries no coordinate; a MoveTo and a LineTo use two, a cubic all six.
+    // Close carries no coordinate; a MoveTo and a LineTo use two, a cubic all six. The
+    // path's points are its own -- OFD measures them from the object Boundary -- so the
+    // Boundary origin is added before the conversion, and the object CTM still travels in
+    // the item's transform.
     const int coordinates =
         seg.kind == PathSeg::Kind::Close ? 0 : (seg.kind == PathSeg::Kind::CubicTo ? 6 : 2);
     for (int index = 0; index < coordinates; ++index) {
-      seg.x[index] = mm_to_dip(seg.x[index]);
+      const float origin = index % 2 == 0 ? path.boundary.x : path.boundary.y;
+      seg.x[index] = mm_to_dip(seg.x[index] + origin);
     }
   }
 
@@ -312,21 +342,43 @@ class ImageStore {
   std::map<std::string, int> index_by_id_;
 };
 
-// One image in its destination rectangle, which is the Boundary as written and not the box
-// around its placed corners: the object's CTM travels in the item's own matrix so the
-// renderer can turn the picture. An image object with no ResourceID names nothing the
-// renderer could decode, so it adds neither an item nor a request.
+// One image in its destination rectangle. An OFD image is drawn into the unit square and
+// transformed by the object CTM; the Boundary then places it on the page. So a CTM with a
+// scale draws that much of the page -- a 20x CTM is a 20 mm picture -- while a CTM whose
+// linear part is the identity is the case synthetic documents assume: the image simply
+// fills its Boundary, which supplies the size. An image object with no ResourceID names
+// nothing the renderer could decode, so it adds neither an item nor a request.
 void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) {
   if (image.resource_id.empty()) {
     return;
   }
   ImageItem item;
   item.image_index = images.index_for(image.resource_id);
-  item.dest_x = mm_to_dip(image.boundary.x);
-  item.dest_y = mm_to_dip(image.boundary.y);
-  item.dest_w = mm_to_dip(image.boundary.w);
-  item.dest_h = mm_to_dip(image.boundary.h);
-  write_transform(image.ctm, item.transform);
+  Matrix ctm;
+  if (image.ctm) {
+    ctm = *image.ctm;
+  }
+  const bool linear_identity =
+      ctm.a == 1.0f && ctm.b == 0.0f && ctm.c == 0.0f && ctm.d == 1.0f;
+  if (linear_identity) {
+    item.dest_x = mm_to_dip(image.boundary.x);
+    item.dest_y = mm_to_dip(image.boundary.y);
+    item.dest_w = mm_to_dip(image.boundary.w);
+    item.dest_h = mm_to_dip(image.boundary.h);
+    write_transform(image.ctm, item.transform);
+  } else {
+    // The unit square is converted as a length, so the CTM's scale multiplies millimetres.
+    item.dest_w = mm_to_dip(1.0f);
+    item.dest_h = mm_to_dip(1.0f);
+    item.transform[0] = ctm.a;
+    item.transform[1] = ctm.b;
+    item.transform[2] = ctm.c;
+    item.transform[3] = ctm.d;
+    // The Boundary translates the transformed square, so its origin is added to the CTM's
+    // own translation and the pair converted once.
+    item.transform[4] = mm_to_dip(ctm.e + image.boundary.x);
+    item.transform[5] = mm_to_dip(ctm.f + image.boundary.y);
+  }
   list.items.push_back(item);
 }
 
@@ -346,6 +398,31 @@ ClipItem clip_item(const BBox& box) {
   clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {left, bottom}});
   clip.segs.push_back(PathSeg{PathSeg::Kind::Close, {}});
   return clip;
+}
+
+// Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
+void paint_layers(const PageContent& content, FontStore& fonts, ImageStore& images,
+                  DisplayList& list) {
+  for (const Layer& layer : content.layers) {
+    // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
+    // of several blocks nests them in paint order: the pop always follows the items the
+    // push covers.
+    if (layer.clip) {
+      list.items.push_back(clip_item(*layer.clip));
+    }
+    for (const ContentObject& object : layer.objects) {
+      if (const TextObject* text = std::get_if<TextObject>(&object)) {
+        add_text(*text, fonts, list);
+      } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
+        add_path(*path, list);
+      } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+        add_image(*image, images, list);
+      }
+    }
+    if (layer.clip) {
+      list.items.push_back(ClipPopItem{});
+    }
+  }
 }
 
 }  // namespace
@@ -368,26 +445,11 @@ DisplayList layout_page(const LayoutInput& in) {
 
   FontStore fonts(in, list);
   ImageStore images(in, list);
-  for (const Layer& layer : content.layers) {
-    // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
-    // of several blocks nests them in paint order: the pop always follows the items the
-    // push covers.
-    if (layer.clip) {
-      list.items.push_back(clip_item(*layer.clip));
-    }
-    for (const ContentObject& object : layer.objects) {
-      if (const TextObject* text = std::get_if<TextObject>(&object)) {
-        add_text(*text, fonts, list);
-      } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
-        add_path(*path, list);
-      } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
-        add_image(*image, images, list);
-      }
-    }
-    if (layer.clip) {
-      list.items.push_back(ClipPopItem{});
-    }
+  // A Background template paints first, so the page's own content sits on top of it.
+  if (in.background_template != nullptr) {
+    paint_layers(*in.background_template, fonts, images, list);
   }
+  paint_layers(content, fonts, images, list);
   return list;
 }
 

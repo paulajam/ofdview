@@ -510,3 +510,241 @@ TEST(content_tolerates_unknown_objects) {
   REQUIRE(wrapped != nullptr);
   CHECK_EQ(wrapped->resource_id, std::string("7"));
 }
+
+TEST(content_parses_object_boundary) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Boundary=\"36 30 82.5 5.8\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"0\" Y=\"4\">text</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "<ofd:PathObject ID=\"2\" Boundary=\"57.5 97.8 5 5\" Data=\"M 0 0 L 1 1\"/>"
+      // A Boundary whose pieces are not four numbers places nothing extra.
+      "<ofd:TextObject ID=\"3\" Boundary=\"1 2 3\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">bare</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  CHECK_EQ(text->boundary.x, 36.0f);
+  CHECK_EQ(text->boundary.y, 30.0f);
+  CHECK_EQ(text->boundary.w, 82.5f);
+  CHECK_EQ(text->boundary.h, 5.8f);
+
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(path != nullptr);
+  CHECK_EQ(path->boundary.x, 57.5f);
+  CHECK_EQ(path->boundary.y, 97.8f);
+  CHECK_EQ(path->boundary.w, 5.0f);
+  CHECK_EQ(path->boundary.h, 5.0f);
+
+  const ofd::TextObject* bare = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(bare != nullptr);
+  CHECK_EQ(bare->boundary.x, 0.0f);
+  CHECK_EQ(bare->boundary.y, 0.0f);
+}
+
+TEST(content_reads_abbreviated_data_element) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      // OFD's own spelling of path data is the element; the whitespace around it is not part
+      // of the data.
+      "<ofd:PathObject ID=\"1\" Boundary=\"68.5 17.8 73 0.4\">"
+      "<ofd:AbbreviatedData>M 0 0.2 L 73 0.2</ofd:AbbreviatedData>"
+      "</ofd:PathObject>"
+      // The Data attribute wins when an object carries both spellings.
+      "<ofd:PathObject ID=\"2\" Data=\"M 1 1 L 2 2\">"
+      "<ofd:AbbreviatedData>M 3 3 L 4 4</ofd:AbbreviatedData>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::PathObject* element = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(element != nullptr);
+  CHECK_EQ(element->data, std::string("M 0 0.2 L 73 0.2"));
+
+  const ofd::PathObject* attribute = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(attribute != nullptr);
+  CHECK_EQ(attribute->data, std::string("M 1 1 L 2 2"));
+}
+
+TEST(content_reads_colour_child_elements) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      // A real document writes a paint as a child element with its ColorSpace reference.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor Value=\"0.1 0.2 0.3\" ColorSpace=\"7\"/>"
+      "<ofd:StrokeColor Value=\"0 1 0\" ColorSpace=\"7\"/>"
+      "</ofd:PathObject>"
+      // Fill=\"false\" switches the element form off just as it does the attribute form.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"false\">"
+      "<ofd:FillColor Value=\"0.5 0.5 0.5\"/>"
+      "</ofd:PathObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"2\" Size=\"4\">"
+      "<ofd:FillColor Value=\"0.25\" ColorSpace=\"5\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
+      "</ofd:TextObject>"
+      // `Color` is the other spelling some generators use for text.
+      "<ofd:TextObject ID=\"4\" Font=\"2\" Size=\"4\">"
+      "<ofd:Color Value=\"0.5 0.5 0.5\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::PathObject* painted = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(painted != nullptr);
+  REQUIRE(painted->fill.has_value());
+  CHECK(painted->fill->kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(painted->fill->c[0], 0.1f);
+  CHECK_EQ(painted->fill->c[1], 0.2f);
+  CHECK_EQ(painted->fill->c[2], 0.3f);
+  REQUIRE(painted->stroke.has_value());
+  CHECK_EQ(painted->stroke->c[1], 1.0f);
+
+  const ofd::PathObject* not_filled = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(not_filled != nullptr);
+  CHECK(!not_filled->fill.has_value());
+
+  const ofd::TextObject* fill_element = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(fill_element != nullptr);
+  CHECK(fill_element->fill.kind == ofd::Color::Kind::Gray);
+  CHECK_EQ(fill_element->fill.c[0], 0.25f);
+
+  const ofd::TextObject* color_element = object_at<ofd::TextObject>(page, 0, 3);
+  REQUIRE(color_element != nullptr);
+  CHECK(color_element->fill.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(color_element->fill.c[0], 0.5f);
+  CHECK_EQ(color_element->fill.c[1], 0.5f);
+  CHECK_EQ(color_element->fill.c[2], 0.5f);
+}
+
+TEST(content_scales_eight_bit_colour_components) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      // The brown a real e-invoice sets its template in: 8-bit channels, not 0..1 fractions.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor Value=\"156 82 35\" ColorSpace=\"5\"/>"
+      "</ofd:PathObject>"
+      // A component above 255 is clamped to the top of the channel.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor Value=\"300 -5 128\" ColorSpace=\"5\"/>"
+      "</ofd:PathObject>"
+      // All components within 0..1 keep the fractional reading the synthetic fixtures use.
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor Value=\"1 0.5 0\" ColorSpace=\"5\"/>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::PathObject* brown = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(brown != nullptr);
+  REQUIRE(brown->fill.has_value());
+  CHECK(brown->fill->kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(brown->fill->c[0], 156.0f / 255.0f);
+  CHECK_EQ(brown->fill->c[1], 82.0f / 255.0f);
+  CHECK_EQ(brown->fill->c[2], 35.0f / 255.0f);
+
+  const ofd::PathObject* clamped = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(clamped != nullptr);
+  REQUIRE(clamped->fill.has_value());
+  CHECK_EQ(clamped->fill->c[0], 1.0f);
+  CHECK_EQ(clamped->fill->c[1], 0.0f);
+  CHECK_EQ(clamped->fill->c[2], 128.0f / 255.0f);
+
+  const ofd::PathObject* fractional = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(fractional != nullptr);
+  REQUIRE(fractional->fill.has_value());
+  CHECK_EQ(fractional->fill->c[0], 1.0f);
+  CHECK_EQ(fractional->fill->c[1], 0.5f);
+  CHECK_EQ(fractional->fill->c[2], 0.0f);
+}
+
+TEST(content_expands_run_length_deltas) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      // `g <count> <value>` emits the value count times; everything else emits once.
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\" DeltaX=\"g 3 2.5 1.5\" DeltaY=\"0 4.5 4.5\">abcd</ofd:TextCode>"
+      "</ofd:TextObject>"
+      // A group missing its value, and one whose count is not a number, drop the list whole.
+      "<ofd:TextObject ID=\"2\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\" DeltaX=\"g 2\">ab</ofd:TextCode>"
+      "<ofd:TextCode X=\"0\" Y=\"0\" DeltaX=\"g x 1\">ab</ofd:TextCode>"
+      "<ofd:TextCode X=\"0\" Y=\"0\" DeltaY=\"g 100001 1\">ab</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::TextObject* expanded = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(expanded != nullptr);
+  REQUIRE(expanded->codes.size() == std::size_t{1});
+  const ofd::TextCode& code = expanded->codes[0];
+  REQUIRE(code.delta_x_mm.size() == std::size_t{4});
+  CHECK_EQ(code.delta_x_mm[0], 2.5f);
+  CHECK_EQ(code.delta_x_mm[1], 2.5f);
+  CHECK_EQ(code.delta_x_mm[2], 2.5f);
+  CHECK_EQ(code.delta_x_mm[3], 1.5f);
+  REQUIRE(code.delta_y_mm.size() == std::size_t{3});
+  CHECK_EQ(code.delta_y_mm[0], 0.0f);
+  CHECK_EQ(code.delta_y_mm[1], 4.5f);
+  CHECK_EQ(code.delta_y_mm[2], 4.5f);
+
+  const ofd::TextObject* broken = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(broken != nullptr);
+  REQUIRE(broken->codes.size() == std::size_t{3});
+  CHECK(broken->codes[0].delta_x_mm.empty());
+  CHECK(broken->codes[1].delta_x_mm.empty());
+  CHECK(broken->codes[2].delta_y_mm.empty());
+}
+
+TEST(content_parses_template_references) {
+  // `ofd:Template` is a direct child of the Page, beside `ofd:Content`, which is why this
+  // document is built by hand rather than through the page fixture.
+  const std::string text =
+      std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") +
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>"
+      "<ofd:Template TemplateID=\"2\" ZOrder=\"Background\"/>"
+      "<ofd:Template TemplateID=\"3\" ZOrder=\"Foreground\"/>"
+      // An absent ZOrder is Background, the OFD default.
+      "<ofd:Template TemplateID=\"4\"/>"
+      // A reference with no TemplateID names nothing.
+      "<ofd:Template ZOrder=\"Background\"/>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>";
+  pugi::xml_document doc;
+  REQUIRE(ofd::xml::load(doc, as_bytes(text), nullptr));
+  const pugi::xml_node root = ofd::xml::child(doc, ofd::xml::kOfdNs, "Page");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  REQUIRE(page.templates.size() == std::size_t{3});
+  CHECK_EQ(page.templates[0].id, std::string("2"));
+  CHECK(page.templates[0].background);
+  CHECK_EQ(page.templates[1].id, std::string("3"));
+  CHECK(!page.templates[1].background);
+  CHECK_EQ(page.templates[2].id, std::string("4"));
+  CHECK(page.templates[2].background);
+}

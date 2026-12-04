@@ -1,5 +1,6 @@
 #include "ofd/content.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -78,6 +79,63 @@ bool parse_real_list(std::string_view text, std::vector<float>& out) {
     }
     out.push_back(value);
     index = end;
+  }
+  return true;
+}
+
+// The most numbers one `DeltaX`/`DeltaY` may expand to. The run-length form turns a short
+// attribute into an arbitrarily long list, so the cap is what keeps a hostile document from
+// asking for all the memory it likes with one number.
+constexpr std::size_t kMaxDeltaEntries = 100000;
+
+// `DeltaX` and `DeltaY` accept the run-length form as well as bare numbers: `g <count>
+// <value>` emits `value` `count` times, and a bare number emits once. A real e-invoice sets
+// a whole row of a password block with `g 27 0 4.5`, so reading the attribute as a plain
+// list would leave the whole code with no advances at all. A malformed group drops the
+// list, exactly as one non-numeric entry does: a list missing its middle would shift every
+// glyph after the hole.
+bool parse_delta_list(std::string_view text, std::vector<float>& out) {
+  out.clear();
+  std::vector<std::string_view> tokens;
+  std::size_t index = 0;
+  while (index < text.size()) {
+    if (is_space(text[index])) {
+      ++index;
+      continue;
+    }
+    std::size_t end = index;
+    while (end < text.size() && !is_space(text[end])) {
+      ++end;
+    }
+    tokens.push_back(text.substr(index, end - index));
+    index = end;
+  }
+
+  for (std::size_t token = 0; token < tokens.size();) {
+    if (tokens[token] == "g") {
+      int count = 0;
+      float value = 0.0f;
+      if (token + 2 >= tokens.size() || !parse_int(tokens[token + 1], count) || count < 0 ||
+          !parse_real(tokens[token + 2], value) ||
+          static_cast<std::size_t>(count) > kMaxDeltaEntries - out.size()) {
+        out.clear();
+        return false;
+      }
+      out.insert(out.end(), static_cast<std::size_t>(count), value);
+      token += 3;
+      continue;
+    }
+    float value = 0.0f;
+    if (!parse_real(tokens[token], value)) {
+      out.clear();
+      return false;
+    }
+    if (out.size() >= kMaxDeltaEntries) {
+      out.clear();
+      return false;
+    }
+    out.push_back(value);
+    ++token;
   }
   return true;
 }
@@ -178,10 +236,35 @@ bool parse_list_color(std::string_view text, Color& out) {
   } else {
     return false;
   }
+  // Components above 1 are 8-bit channels, not 0..1 fractions: a real e-invoice writes
+  // `156 82 35` for the brown it uses. The object's ColorSpace is deliberately not
+  // consulted -- the invoice references an ID its package does not even declare -- so the
+  // range of the numbers is what says which of the two spellings this is.
+  const bool eight_bit = std::any_of(values.begin(), values.end(),
+                                     [](float value) { return value > 1.0f; });
   for (std::size_t index = 0; index < values.size(); ++index) {
-    out.c[index] = values[index];
+    out.c[index] = eight_bit ? std::clamp(values[index] / 255.0f, 0.0f, 1.0f) : values[index];
   }
   return true;
+}
+
+// The `Value` of a `FillColor`/`StrokeColor`/`Color` child element, which is how OFD writes
+// a paint when the object also names its ColorSpace. A real e-invoice carries every colour
+// this way, so an attribute-only reader would paint the whole page black.
+std::optional<std::string_view> paint_value(pugi::xml_node n, std::string_view local) {
+  const std::optional<std::string_view> attribute = xml::attr(n, local);
+  if (attribute && !attribute->empty()) {
+    return attribute;
+  }
+  const pugi::xml_node element = xml::child(n, xml::kOfdNs, local);
+  if (!element) {
+    return std::nullopt;
+  }
+  const std::optional<std::string_view> value = xml::attr(element, "Value");
+  if (!value || value->empty()) {
+    return std::nullopt;
+  }
+  return value;
 }
 
 // One colour attribute value. A value that is neither hex nor a component list falls back to
@@ -200,8 +283,8 @@ Color parse_color(std::string_view text) {
 // in the file, and such a path must not be filled.
 std::optional<Color> paint_of(pugi::xml_node n, std::string_view color_attr,
                               std::string_view flag_attr) {
-  const std::optional<std::string_view> text = xml::attr(n, color_attr);
-  if (!text || text->empty()) {
+  const std::optional<std::string_view> text = paint_value(n, color_attr);
+  if (!text) {
     return std::nullopt;
   }
   const std::optional<std::string_view> flag = xml::attr(n, flag_attr);
@@ -221,11 +304,11 @@ bool attr_is_round(pugi::xml_node n, std::string_view local) {
 // The text colour: OFD writes it as `FillColor`, with `Color` as the spelling some
 // generators use. Without either, text paints opaque black.
 Color text_fill(pugi::xml_node n) {
-  const std::optional<std::string_view> fill = xml::attr(n, "FillColor");
+  const std::optional<std::string_view> fill = paint_value(n, "FillColor");
   if (fill) {
     return parse_color(*fill);
   }
-  const std::optional<std::string_view> color = xml::attr(n, "Color");
+  const std::optional<std::string_view> color = paint_value(n, "Color");
   if (color) {
     return parse_color(*color);
   }
@@ -241,8 +324,15 @@ TextCode parse_text_code(pugi::xml_node n) {
   // reported as no list at all and the layout layer falls back to font metrics.
   const std::optional<std::string_view> delta = xml::attr(n, "DeltaX");
   std::vector<float> advances;
-  if (delta && parse_real_list(*delta, advances)) {
+  if (delta && parse_delta_list(*delta, advances)) {
     code.delta_x_mm = std::move(advances);
+  }
+  // DeltaY sets the vertical advance between glyphs, so a single code can set the rows of
+  // a block; an unusable list is dropped for the same reason as DeltaX.
+  const std::optional<std::string_view> delta_y = xml::attr(n, "DeltaY");
+  std::vector<float> rises;
+  if (delta_y && parse_delta_list(*delta_y, rises)) {
+    code.delta_y_mm = std::move(rises);
   }
   return code;
 }
@@ -251,6 +341,7 @@ TextObject parse_text_object(pugi::xml_node n) {
   TextObject text;
   text.id = attr_string(n, "ID");
   text.font_id = attr_string(n, "Font");
+  text.boundary = boundary_of(n).value_or(BBox{});
   read_real_attr(n, "Size", text.size_mm);
   text.fill = text_fill(n);
   int alpha = 0;
@@ -268,7 +359,13 @@ TextObject parse_text_object(pugi::xml_node n) {
 PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources) {
   PathObject path;
   path.id = attr_string(n, "ID");
+  path.boundary = boundary_of(n).value_or(BBox{});
   path.data = attr_string(n, "Data");
+  if (path.data.empty()) {
+    // OFD's own spelling of path data is the AbbreviatedData element; the Data attribute is
+    // what some generators write instead. A path carrying both keeps the attribute.
+    path.data = xml::text(xml::child(n, xml::kOfdNs, "AbbreviatedData"));
+  }
   const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
   float line_width = 0.0f;
   if (width && parse_real(*width, line_width)) {
@@ -384,6 +481,23 @@ void read_page_area(pugi::xml_node page_node, PageContent& content) {
   content.height_mm = values[3] - values[1];
 }
 
+// The page's `ofd:Template` references, in document order. Only Background layers are laid
+// out by this viewer, and an absent ZOrder means Background, so anything that is not
+// explicitly Foreground paints behind the page's own content. A reference with no
+// TemplateID names no template and is dropped.
+void read_templates(pugi::xml_node page_node, PageContent& content) {
+  for (const pugi::xml_node node : xml::children(page_node, xml::kOfdNs, "Template")) {
+    TemplateRef ref;
+    ref.id = attr_string(node, "TemplateID");
+    if (ref.id.empty()) {
+      continue;
+    }
+    const std::optional<std::string_view> order = xml::attr(node, "ZOrder");
+    ref.background = !order || !ascii_iequals(*order, "Foreground");
+    content.templates.push_back(std::move(ref));
+  }
+}
+
 PageContent parse_page(pugi::xml_node page_node, const ResourceSet& resources) {
   if (page_node.type() != pugi::node_element || xml::ns_uri(page_node) != xml::kOfdNs ||
       xml::local_name(page_node) != "Page") {
@@ -391,6 +505,7 @@ PageContent parse_page(pugi::xml_node page_node, const ResourceSet& resources) {
   }
   PageContent content;
   read_page_area(page_node, content);
+  read_templates(page_node, content);
   collect_layers(page_node, std::nullopt, resources, content, 0);
   return content;
 }

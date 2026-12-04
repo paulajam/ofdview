@@ -22,6 +22,8 @@ using ofd::GlyphRunItem;
 using ofd::Layer;
 using ofd::LayoutInput;
 using ofd::PageContent;
+using ofd::PathItem;
+using ofd::PathObject;
 using ofd::ResourceSet;
 using ofd::TextCode;
 using ofd::TextObject;
@@ -317,4 +319,84 @@ TEST(layout_text_failed_font_fetch_degrades) {
   CHECK_EQ(run->embedded_font, -1);
   CHECK(list.embedded_fonts.empty());
   CHECK_EQ(list.degraded_font_count, 1);
+}
+
+TEST(layout_text_boundary_offsets_origin) {
+  // TextCode coordinates are measured from the object's Boundary, which is where OFD places
+  // the object on the page. The CTM is then applied to that composed origin, as it always
+  // was.
+  TextObject text = text_object({code("x", 0.0f, 4.0f)});
+  text.boundary = ofd::BBox{36.0f, 30.0f, 82.5f, 5.8f};
+  const DisplayList placed = layout_text(text);
+  const GlyphRunItem* run = only_run(placed);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(36.0f));
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(34.0f));
+
+  ofd::Matrix translate;
+  translate.e = 10.0f;
+  translate.f = 20.0f;
+  text.ctm = translate;
+  const DisplayList moved = layout_text(text);
+  const GlyphRunItem* moved_run = only_run(moved);
+  REQUIRE(moved_run != nullptr);
+  CHECK_EQ(moved_run->origin_x, ofd::mm_to_dip(46.0f));
+  CHECK_EQ(moved_run->origin_y, ofd::mm_to_dip(54.0f));
+}
+
+TEST(layout_text_deltay_offsets_glyphs) {
+  // DeltaY is the advance between glyphs, so the offsets are cumulative: three advances of
+  // 4.5 mm put the fourth character 13.5 mm below the first.
+  TextCode text_code = code("abcd", 0.0f, 10.0f);
+  text_code.delta_y_mm = {4.5f, 4.5f, 4.5f};
+  const DisplayList list = layout_text(text_object({text_code}));
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->offsets_y_dip.size() == std::size_t{4});
+  CHECK_EQ(run->offsets_y_dip[0], 0.0f);
+  CHECK_EQ(run->offsets_y_dip[1], ofd::mm_to_dip(4.5f));
+  CHECK_EQ(run->offsets_y_dip[2], ofd::mm_to_dip(9.0f));
+  CHECK_EQ(run->offsets_y_dip[3], ofd::mm_to_dip(13.5f));
+  // The run's own origin does not move: the offsets are per glyph.
+  CHECK_EQ(run->origin_y, ofd::mm_to_dip(10.0f));
+
+  // A short list leaves the remaining characters on the last row that was reached.
+  TextCode short_code = code("abcd");
+  short_code.delta_y_mm = {4.5f};
+  const DisplayList short_list = layout_text(text_object({short_code}));
+  const GlyphRunItem* short_run = only_run(short_list);
+  REQUIRE(short_run != nullptr);
+  REQUIRE(short_run->offsets_y_dip.size() == std::size_t{4});
+  CHECK_EQ(short_run->offsets_y_dip[1], ofd::mm_to_dip(4.5f));
+  CHECK_EQ(short_run->offsets_y_dip[2], ofd::mm_to_dip(4.5f));
+  CHECK_EQ(short_run->offsets_y_dip[3], ofd::mm_to_dip(4.5f));
+}
+
+TEST(layout_background_template_paints_first) {
+  // A Background template's layers paint before the page's own, so the page's content sits on
+  // top of them. The page size still comes from the page's content, not the template's.
+  PathObject template_path;
+  template_path.data = "M 0 0 L 10 0";
+  template_path.line_width_mm = 1.0f;
+  template_path.stroke = ofd::Color{};
+  Layer template_layer;
+  template_layer.objects.emplace_back(template_path);
+  PageContent background;
+  background.layers.push_back(std::move(template_layer));
+
+  PageContent page;
+  page.width_mm = 210.0f;
+  page.height_mm = 140.0f;
+  page.layers.push_back(Layer{{text_object({code("page")})}, std::nullopt});
+
+  LayoutInput in;
+  in.content = &page;
+  in.background_template = &background;
+  const DisplayList list = ofd::layout_page(in);
+
+  REQUIRE(list.items.size() == std::size_t{2});
+  CHECK(std::holds_alternative<PathItem>(list.items[0]));
+  CHECK(std::holds_alternative<GlyphRunItem>(list.items[1]));
+  CHECK_EQ(list.width_dip, ofd::mm_to_dip(210.0f));
+  CHECK_EQ(list.height_dip, ofd::mm_to_dip(140.0f));
 }

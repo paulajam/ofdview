@@ -37,6 +37,12 @@ struct GlyphRunItem {
   // One advance per UTF-8 character -- never per byte. 0 means "let the font measure
   // this character", and an empty list means that for every character.
   std::vector<float> advances_dip;
+  // One downward offset per UTF-8 character, in DIP, from the OFD `DeltaY` advances: the
+  // n-th character is drawn this far below the run's origin, so one code can set the rows
+  // of a block. Empty means every character sits on the baseline. The font provider folds
+  // these into the per-glyph offsets it shapes, so a renderer draws each glyph at its own
+  // row without moving the run as a whole.
+  std::vector<float> offsets_y_dip;
 
   // Baseline origin of the first character, in page DIP.
   float origin_x{0};
@@ -74,11 +80,21 @@ struct PathItem {
 };
 
 // One image placed on the page: `image_index` indexes DisplayList::images and `dest_*` is
-// the destination rectangle in page DIP. That rectangle is the object's Boundary as
-// written, converted to DIP and *not* folded through the CTM; `transform` is the CTM,
-// with its translation converted to DIP, and the renderer applies it to the destination
-// rectangle (and to the decoded image) -- so a rotated, skewed or mirrored image is drawn
-// turned, instead of being stretched into the box that contains its turned corners.
+// the destination rectangle in page DIP. `transform` is the object CTM, with its
+// translation converted to DIP, and the renderer applies it to the destination rectangle
+// and to the decoded image.
+//
+// The object's Boundary means two different things, and which one it is is decided by
+// whether the CTM's linear part is the identity:
+//  * Identity CTM -- "the image fills its Boundary": `dest_*` is the Boundary as written,
+//    converted to DIP, and the Boundary supplies the size. This is the placement a
+//    document whose image object carries no CTM (or only a translation) asks for.
+//  * Any other linear part: OFD draws the picture into the unit square and transforms
+//    that square by the CTM, so `dest_*` is the unit square converted as a length
+//    (mm_to_dip(1) wide and high) and `transform` composes the CTM with the Boundary
+//    origin -- the square turns and scales with the CTM, and the Boundary moves it onto
+//    the page. A 20x CTM therefore draws a 20 mm picture, not a Boundary-sized one.
+// Either way the renderer only has to draw `dest_*` under `transform`.
 struct ImageItem {
   int image_index{-1};
   float dest_x{0};

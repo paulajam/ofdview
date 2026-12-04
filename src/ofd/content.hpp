@@ -31,20 +31,27 @@ struct Color {
 };
 
 // One `ofd:TextCode`: the text, its origin inside the text object, and the advances OFD
-// lists in `DeltaX`. The advance list is kept exactly as parsed even though it may be
-// shorter than the text or empty; the layout layer pads it from font metrics.
+// lists in `DeltaX` and `DeltaY`. Both lists are kept exactly as parsed -- after the
+// run-length form is expanded -- even though they may be shorter than the text or empty;
+// the layout layer pads them from font metrics. `delta_y_mm` is the vertical advance
+// between glyphs, which is how OFD sets the rows of a block (a password area, a vertical
+// label) inside a single code.
 struct TextCode {
   std::string text;
   float x{0};
   float y{0};
   std::vector<float> delta_x_mm;
+  std::vector<float> delta_y_mm;
 };
 
 // One `ofd:TextObject`. `size_mm` is the OFD `Size` in millimetres, `alpha` the 0-255
-// `Alpha` attribute that multiplies the colour's own opacity.
+// `Alpha` attribute that multiplies the colour's own opacity. `boundary` places the object
+// on the page: its TextCode coordinates are measured from the box's corner, not from the
+// page's.
 struct TextObject {
   std::string id;
   std::string font_id;
+  BBox boundary;
   float size_mm{3.5f};
   Color fill;
   int alpha{255};
@@ -52,12 +59,15 @@ struct TextObject {
   std::vector<TextCode> codes;
 };
 
-// One `ofd:PathObject`. `data` is the OFD path data string verbatim; `stroke` and `fill` are
-// unset when the object paints nothing with them. `dash_pattern` is the `DashPattern`
-// attribute as written, in millimetres, and empty when the path is solid.
+// One `ofd:PathObject`. `data` is the OFD path data string verbatim, from the `Data`
+// attribute or the `AbbreviatedData` element; `stroke` and `fill` are unset when the object
+// paints nothing with them. `dash_pattern` is the `DashPattern` attribute as written, in
+// millimetres, and empty when the path is solid. `boundary` translates the path's own
+// coordinates onto the page, exactly as it does for a text object.
 struct PathObject {
   std::string id;
   std::string data;
+  BBox boundary;
   float line_width_mm{0.353f};
   std::optional<Color> stroke;
   std::optional<Color> fill;
@@ -86,14 +96,27 @@ struct Layer {
   std::optional<BBox> clip;
 };
 
+// One `ofd:Template` reference on a page: the `TemplateID` of an `ofd:TemplatePage` that
+// Document.xml declares, and whether that page paints behind the page's own content
+// (`ZOrder="Background"`, which is also the default OFD gives an absent attribute) or in
+// front of it.
+struct TemplateRef {
+  std::string id;
+  bool background{true};
+};
+
 // One page's content in document order. A page block has no separate representation: its
 // layers are flattened into `layers`, each carrying the block's boundary as its `clip`.
 // `background` stays unset because OFD gives the Page element no background colour -- a
-// document that wants one paints a filled rectangle like any other object.
+// document that wants one paints a filled rectangle like any other object. `templates`
+// holds the page's `ofd:Template` references in document order, unresolved: resolving one
+// to the template page's own content is the caller's job, because a node alone cannot
+// reach the package.
 struct PageContent {
   float width_mm{0};
   float height_mm{0};
   std::optional<Color> background;
+  std::vector<TemplateRef> templates;
   std::vector<Layer> layers;
 };
 
