@@ -315,8 +315,9 @@ bool render_page(const View& view, int page, float zoom, PageBitmap* out) {
   return true;
 }
 
-// The control's backend, as the Direct2D one it is: the control creates that kind today, and an
-// assertion about the surface behind it has to say so.
+// The control's backend as the Direct2D one it is, or null when it is not. The cases that call this
+// are marked as needing Direct2D, so they run in the entry where a control created with AUTO paints
+// through it.
 ofd::render::D2dBackend* d2d_backend_of(ofd_view* handle) {
   ofd::render::Backend* const backend = ofd::ui::core_of(handle)->backend.get();
   if (backend == nullptr || backend->kind() != ofd::render::BackendKind::Direct2D) {

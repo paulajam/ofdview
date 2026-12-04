@@ -158,8 +158,10 @@ inline void write_png(const wchar_t* utf16_path, const ofd_bitmap& bitmap) {
 class View {
  public:
   // The control as a child of `parent` at 0 by 0 in its client area; `options` may be null for
-  // the defaults. Throws Error when the window or the device could not be made -- the one
-  // failure the C API reports without a control whose last_error() could explain it.
+  // the defaults, `options->backend` included, which is OFD_BACKEND_AUTO. Throws Error when the
+  // window or the backend could not be made -- the failures the C API reports without a control
+  // whose last_error() could explain them, and status() says which of the two it was. The backend
+  // is fixed here for the whole life of the view; ofd_view_backend(handle()) reports it.
   explicit View(HWND parent, const ofd_view_options* options = nullptr) {
     ofd_view* created = nullptr;
     const ofd_status status = ofd_view_create(parent, options, &created);
