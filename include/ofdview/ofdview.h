@@ -87,7 +87,10 @@ typedef enum ofd_backend {
 // field that lies past it keeps its default instead of being read, so a caller built against
 // an older header stays compatible, and a newer one may append fields.
 //
-// `background_argb` is the colour behind the pages, 0xAARRGGBB; the default is opaque white. Its
+// `background_argb` is the paper colour the pages sit on, 0xAARRGGBB; the default is opaque
+// white. OFD gives a page no paper colour of its own -- a page is a box and the content on it, and
+// a Background template the document does carry is drawn over this -- so the unpainted part of a
+// page, and everything around it, is this. It is the viewer's choice, not the document's. Its
 // alpha is not used -- both backends present an opaque surface -- and 0 is therefore not a colour
 // a caller can mean: 0 asks for the default, which is what a zeroed structure gets. Black is
 // 0xFF000000.
