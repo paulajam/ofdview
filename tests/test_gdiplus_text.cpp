@@ -312,7 +312,7 @@ TEST(gdiplus_text_missing_glyphs_fall_back) {
   // has to move to a face that maps every character, and say that it did.
   ensure_gdiplus_started();
   GdiPlusFonts store;
-  GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);  // 中文
+  GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);  // U+4E2D U+6587
   run.font_family = "Consolas";  // installed, and Latin-only
 
   bool fell_back = false;

@@ -363,6 +363,9 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const GlyphRunI
   if (!(ascent > 0.0f)) {
     return;
   }
+  // A glyph laid out by GDI+ is inset by a sixth of the em -- the same padding MeasureString inflates
+  // its box by on each side -- so a character drawn at its own pen position has to be moved back by
+  // that much to land where the run put it.
   const float inset = em / 6.0f;
 
   Gdiplus::SolidBrush brush(color_from_word(item.color_bgra));
@@ -404,8 +407,8 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const GlyphRunI
                                    std::isfinite(item.offsets_y_dip[index])
                                ? item.offsets_y_dip[index]
                                : 0.0f;
-    // A GDI+ call that refuses a character costs that character, not the run: the characters after it
-    // are placed from the same pen position they would have had.
+    // A GDI+ call that refuses one character costs that character alone: the pen still moves by its
+    // advance, so the rest of the run lands where it belongs.
     static_cast<void>(graphics.DrawString(
         glyph, glyph_length, font,
         Gdiplus::PointF(item.origin_x + pen_x - inset, item.origin_y + offset_y - ascent),
