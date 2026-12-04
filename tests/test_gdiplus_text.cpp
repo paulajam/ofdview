@@ -177,13 +177,16 @@ TEST(gdiplus_text_draws_ink) {
 
   const Bounds box = ink_bounds(bitmap);
   REQUIRE(!box.empty());
-  // The run starts at its origin and sits on its baseline: ink to the right of x=10, above y=60 and
-  // not below it. GDI+ insets a glyph by a sixth of the em inside the box it lays it out in, so the
-  // first character's left edge is the origin plus that inset and its own side bearing -- a renderer
-  // that left the inset in would start the run further right than this.
-  CHECK(box.left >= 10);
-  CHECK(box.left <= 14);
-  CHECK(box.bottom <= 61);
+  // The run starts at its origin and sits on its baseline: ink from x=10, above y=60 and not below it.
+  // GDI+ insets a glyph by a sixth of the em inside the box it lays it out in, so the first character's
+  // left edge is the origin plus that inset and its own side bearing -- a renderer that left the inset
+  // in would start the run four pixels further right at this size, which is what the narrow left bound
+  // is for. The baseline is pinned the same way: without the face's ascent the ink would sit a line
+  // lower, and the run would be drawn from the top of its cell rather than from its baseline.
+  CHECK(box.left >= 9);
+  CHECK(box.left <= 12);
+  CHECK(box.bottom <= 60);
+  CHECK(box.bottom >= 56);
   CHECK(box.top < 60 - 12);
   CHECK(box.right > box.left + 40);
 }
@@ -376,8 +379,19 @@ TEST(gdiplus_text_survives_reset_document) {
   REQUIRE(store.face_for(run, run.utf8, &fell_back) != nullptr);
   CHECK(!fell_back);
 
+  // Dropped, not merely forgotten: the family is unknown again, so the chain answers for it and the
+  // run is counted -- which is also the check that nothing was left pointing at the destroyed
+  // collection.
   store.reset();
   CHECK_EQ(store.degraded_count(), std::size_t{0});
+  fell_back = false;
+  REQUIRE(store.face_for(run, run.utf8, &fell_back) != nullptr);
+  CHECK(fell_back);
+  CHECK(store.degraded_count() > 0);
+
+  // And registering the same bytes again is a registration, not a second copy of one: the family
+  // resolves to the document's face once more.
+  store.reset();
   store.add_embedded(family, font);
   fell_back = true;
   Gdiplus::Font* const again = store.face_for(run, run.utf8, &fell_back);

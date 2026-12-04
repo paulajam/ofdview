@@ -165,9 +165,15 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
     return;
   }
   const INT after = embedded_->GetFamilyCount();
+  // The collection now reads the font out of `loaded->bytes`, so that copy has to stay alive for as
+  // long as the collection does -- whatever is learned about the file below. It is therefore recorded
+  // before anything can fail, and a file nothing could be learned about simply never answers a
+  // lookup.
+  EmbeddedFont* const held = loaded.get();
+  embedded_fonts_.push_back(std::move(loaded));
   if (after <= before) {
     // The file loaded but added no family -- a collection that already held it, or a file whose
-    // names are all broken. There is nothing to look up, so nothing is recorded.
+    // names are all broken. There is nothing to look up.
     return;
   }
 
@@ -184,10 +190,9 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   if (added.GetFamilyName(name) != Gdiplus::Ok) {
     return;
   }
-  loaded->resolved = name;
-  loaded->em_height = added.GetEmHeight(Gdiplus::FontStyleRegular);
-  loaded->cell_ascent = added.GetCellAscent(Gdiplus::FontStyleRegular);
-  embedded_fonts_.push_back(std::move(loaded));
+  held->resolved = name;
+  held->em_height = added.GetEmHeight(Gdiplus::FontStyleRegular);
+  held->cell_ascent = added.GetCellAscent(Gdiplus::FontStyleRegular);
 }
 
 const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_for(std::string_view family) const noexcept {
@@ -222,14 +227,15 @@ Gdiplus::Font* GdiPlusFonts::font_for(std::wstring_view family, float size, int 
   }
 
   Face face;
+  const std::wstring name(family);
   const EmbeddedFont* const embedded = embedded_ != nullptr ? registered(family) : nullptr;
   if (embedded != nullptr) {
     // A family the embedded collection holds is looked up there first: the document's own font must
     // win over an installed one of the same name, which is the whole point of shipping it. Its metrics
     // are the ones recorded with the file, because the collection's family cannot be asked of the face
     // again.
-    face.font = std::make_unique<Gdiplus::Font>(std::wstring(family).c_str(), size, style,
-                                                Gdiplus::UnitPixel, embedded_.get());
+    face.font = std::make_unique<Gdiplus::Font>(name.c_str(), size, style, Gdiplus::UnitPixel,
+                                                embedded_.get());
     if (face.font->GetLastStatus() != Gdiplus::Ok) {
       face.font.reset();
     } else if (embedded->em_height != 0) {
@@ -238,25 +244,25 @@ Gdiplus::Font* GdiPlusFonts::font_for(std::wstring_view family, float size, int 
     }
   }
   if (face.font == nullptr) {
-    // No collection means the installed fonts. A family that is not there leaves a failed object
-    // rather than an exception, and the chain moves on.
-    face.font = std::make_unique<Gdiplus::Font>(std::wstring(family).c_str(), size, style,
-                                                Gdiplus::UnitPixel);
-    if (face.font->GetLastStatus() != Gdiplus::Ok) {
-      face.font.reset();
-    } else {
-      Gdiplus::FontFamily installed;
-      if (face.font->GetFamily(&installed) == Gdiplus::Ok) {
-        const UINT16 em_units = installed.GetEmHeight(style);
-        if (em_units != 0) {
-          face.ascent_ratio =
-              static_cast<float>(installed.GetCellAscent(style)) / static_cast<float>(em_units);
-        }
-      }
+    // The family is asked for on its own before a font is made of it: GDI+ hands out a font for a
+    // family it does not have, silently drawn in a substitute, so a font's own status cannot tell a
+    // face from a stand-in -- and a stand-in that answered for a run would make every family look
+    // installed. A family the installed collection does not hold is not a face at all, and the chain
+    // moves on.
+    Gdiplus::FontFamily installed(name.c_str());
+    if (!installed.IsAvailable()) {
+      return nullptr;
     }
-  }
-  if (face.font == nullptr) {
-    return nullptr;
+    const UINT16 em_units = installed.GetEmHeight(style);
+    if (em_units == 0) {
+      return nullptr;
+    }
+    face.font = std::make_unique<Gdiplus::Font>(name.c_str(), size, style, Gdiplus::UnitPixel);
+    if (face.font->GetLastStatus() != Gdiplus::Ok) {
+      return nullptr;
+    }
+    face.ascent_ratio =
+        static_cast<float>(installed.GetCellAscent(style)) / static_cast<float>(em_units);
   }
   Gdiplus::Font* const raw = face.font.get();
   faces_.emplace(key, std::move(face));

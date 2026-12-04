@@ -77,8 +77,8 @@ class GdiPlusFonts {
 
   // How far above the top of a face's layout box its baseline lies, in DIP: GDI+ draws a string from
   // the top of the cell it lays the string out in rather than from its baseline, so this is what puts
-  // a run on the display list's baseline. 0 for a face this store does not hold, which no drawable
-  // face is.
+  // a run on the display list's baseline. 0 for a face this store does not hold, and for one whose
+  // family reported no metrics -- a run is not drawn with either.
   float ascent_dip(const Gdiplus::Font* face) const;
 
   // Drops every registration, every cached face and the collection they were read from: what a new
