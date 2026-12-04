@@ -165,6 +165,78 @@ TEST(gdiplus_draws_a_filled_rectangle) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
 }
 
+TEST(gdiplus_path_ctm_is_applied_and_restored) {
+  // The item's own matrix belongs inside the page's placement: rendered at 2x, a 20 DIP square under
+  // {2,0,0,2,10,10} covers 40 DIP at (10,10), which is 80 pixels from pixel 20. The page scale is
+  // what makes the matrix's order observable -- at 1x the page transform is the identity and
+  // multiplying on either side gives the same pixels.
+  DisplayList list = canvas();
+  PathItem transformed = filled_rect(0, 0, 20, 20, kRed);
+  transformed.transform[0] = 2.0f;
+  transformed.transform[3] = 2.0f;
+  transformed.transform[4] = 10.0f;
+  transformed.transform[5] = 10.0f;
+  list.items.push_back(transformed);
+  // A second item in the same list that the matrix must not touch: the item's transform is the
+  // item's alone, so this square stays at its own coordinates.
+  list.items.push_back(filled_rect(60, 60, 80, 80, kGreen));
+
+  const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 2.0f);
+
+  CHECK_EQ(bitmap.w, 200);
+  CHECK_EQ(bitmap.h, 200);
+  const Bounds red = bounds_of(bitmap, 255, 0, 0);
+  REQUIRE(!red.empty());
+  CHECK_EQ(red.width(), 80);
+  CHECK_EQ(red.height(), 80);
+  CHECK_EQ(red.left, 20);
+  CHECK_EQ(red.top, 20);
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 80 * 80);
+
+  // 20 DIP at (60,60), doubled by the page scale and not multiplied by the item above it.
+  const Bounds green = bounds_of(bitmap, 0, 255, 0);
+  REQUIRE(!green.empty());
+  CHECK_EQ(green.width(), 40);
+  CHECK_EQ(green.height(), 40);
+  CHECK_EQ(green.left, 120);
+  CHECK_EQ(green.top, 120);
+  CHECK_EQ(count_pixels_near(bitmap, 0, 255, 0, kTol), 40 * 40);
+}
+
+TEST(gdiplus_paint_scales_the_page_by_the_window_dpi) {
+  // A placement is DIP-to-DIP and the surface is in pixels, so the window's dpi / 96 scales the
+  // page's content and its offset together: the same frame puts a 10 DIP square at (20,10) covers
+  // pixels 20..29 at 96 dpi, and 15 pixels from pixel 30 at 144 dpi.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  DisplayList page = canvas();
+  page.items.push_back(filled_rect(0, 0, 10, 10, kRed));
+  const PagePlacement placed{&page, 20.0f, 10.0f, 1.0f};
+  const Frame frame{std::span<const PagePlacement>(&placed, 1), kGreen};
+
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 200, 150, 96));
+  CHECK_EQ(backend.paint(frame), 0);
+  ofd::render::Bitmap surface;
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  CHECK(pixel_is(surface_at(surface, 20, 10), 255, 0, 0));
+  CHECK(pixel_is(surface_at(surface, 29, 19), 255, 0, 0));
+  CHECK(pixel_is(surface_at(surface, 30, 10), 0, 255, 0));
+  CHECK(pixel_is(surface_at(surface, 19, 10), 0, 255, 0));
+  CHECK(pixel_is(surface_at(surface, 20, 9), 0, 255, 0));
+
+  // The same window at 144 dpi: everything about the page is 1.5x, offset and size alike.
+  REQUIRE(backend.attach(host.get(), 200, 150, 144));
+  CHECK_EQ(backend.paint(frame), 0);
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  CHECK(pixel_is(surface_at(surface, 30, 15), 255, 0, 0));
+  CHECK(pixel_is(surface_at(surface, 44, 29), 255, 0, 0));
+  CHECK(pixel_is(surface_at(surface, 45, 15), 0, 255, 0));
+  CHECK(pixel_is(surface_at(surface, 29, 15), 0, 255, 0));
+  CHECK(pixel_is(surface_at(surface, 30, 14), 0, 255, 0));
+}
+
 TEST(gdiplus_even_odd_fill_leaves_a_hole) {
   // One path with two clockwise subpaths: nonzero winds up solid, alternate leaves the middle of
   // the inner rectangle empty.
@@ -387,4 +459,25 @@ TEST(gdiplus_clip_pop_restores_the_page) {
   CHECK(is_red(bitmap, 60, 60));
   CHECK(is_white(bitmap, 30, 30));
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 20 * 20 + 40 * 40);
+}
+
+TEST(gdiplus_dash_a_denormal_width_cannot_carry_drops_the_stroke) {
+  // A width small enough to be a denormal -- a damaged document can write one -- makes a dash
+  // ratio infinite, which GDI+ refuses; the stroke a document did not write would otherwise be
+  // what lands on the page. The item keeps its fill and loses its stroke, which is what the
+  // Direct2D renderer does when its own width overflows.
+  DisplayList list = canvas();
+  PathItem square = filled_rect(10, 10, 90, 90, kGreen);
+  square.stroke = kRed;
+  square.stroke_width_dip = 1e-39f;
+  square.dash = {4.0f, 2.0f};
+  list.items.push_back(square);
+
+  const Bitmap bitmap = render(list);
+
+  CHECK_EQ(count_pixels_near(bitmap, 0, 255, 0, kTol), 80 * 80);
+  // Not a pixel of the stroke, along an edge or anywhere else.
+  CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 0);
+  CHECK(is_white(bitmap, 9, 9));
+  CHECK(is_white(bitmap, 91, 91));
 }

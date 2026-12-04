@@ -226,20 +226,29 @@ std::int32_t GdiPlusBackend::paint(const Frame& frame) {
   // a zoom no rasteriser can apply is dropped the same way: the pages around it still paint.
   const float dpi_scale = static_cast<float>(dpi_) / kBaseDpi;
   const Gdiplus::Matrix identity;
-  for (const PagePlacement& page : frame.pages) {
-    if (page.list == nullptr || !(page.scale > 0.0f) || !std::isfinite(page.scale)) {
-      continue;
+  try {
+    for (const PagePlacement& page : frame.pages) {
+      if (page.list == nullptr || !(page.scale > 0.0f) || !std::isfinite(page.scale)) {
+        continue;
+      }
+      const float pixel_scale = page.scale * dpi_scale;
+      const Gdiplus::Matrix place(pixel_scale, 0.0f, 0.0f, pixel_scale, page.x_dip * pixel_scale,
+                                  page.y_dip * pixel_scale);
+      if (surface_->canvas->SetTransform(&place) != Gdiplus::Ok) {
+        continue;
+      }
+      draw_list(*surface_->canvas, *page.list, pixel_scale);
+      // The placement is the page's alone. The canvas keeps its transform between pages, so it goes
+      // back to none once the page is done with it.
+      static_cast<void>(surface_->canvas->SetTransform(&identity));
     }
-    const float pixel_scale = page.scale * dpi_scale;
-    const Gdiplus::Matrix place(pixel_scale, 0.0f, 0.0f, pixel_scale, page.x_dip * pixel_scale,
-                                page.y_dip * pixel_scale);
-    if (surface_->canvas->SetTransform(&place) != Gdiplus::Ok) {
-      continue;
-    }
-    draw_list(*surface_->canvas, *page.list, pixel_scale);
-    // The placement is the page's alone. The canvas keeps its transform between pages, so it goes
-    // back to none once the page is done with it.
-    static_cast<void>(surface_->canvas->SetTransform(&identity));
+  } catch (const std::exception&) {
+    // `draw_list` builds a path, a brush and a pen per item, so an allocation that fails mid-page
+    // leaves the loop by exception. The frame is the boundary for it -- what escaped from here
+    // would arrive in the host's window procedure, outside the try the control paints under -- and
+    // a frame that cannot finish drawing fails instead of presenting what got that far. The
+    // Direct2D backend catches the same way and reports the same generic failure.
+    return status_of(Gdiplus::GenericError);
   }
 
   const HDC hdc = ::GetDC(hwnd_);

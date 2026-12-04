@@ -116,8 +116,8 @@ bool build_path(const std::vector<PathSeg>& segs, bool even_odd, Gdiplus::Graphi
 // multiple is the ratio of the two. The item's matrix scales the geometry, the pen width and the
 // dashes together, which is what keeps a dash as long relative to the line as the document wrote
 // it, however the object is scaled. The caller has already established that the width is finite
-// and positive.
-void apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
+// and positive. False means the pen carries no stroke the item asked for.
+bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
   const Gdiplus::LineCap cap = item.round_cap ? Gdiplus::LineCapRound : Gdiplus::LineCapFlat;
   const Gdiplus::DashCap dash_cap =
       item.round_cap ? Gdiplus::DashCapRound : Gdiplus::DashCapFlat;
@@ -126,12 +126,20 @@ void apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
   pen.SetMiterLimit(10.0f);  // the SVG and OFD default
 
   if (item.dash.empty() || !dash_is_usable(item.dash)) {
-    return;
+    return true;
   }
   std::vector<Gdiplus::REAL> dashes;
   dashes.reserve(item.dash.size() * 2);
   for (const float length : item.dash) {
-    dashes.push_back(length / item.stroke_width_dip);
+    // A width small enough to be a denormal turns the ratio into an infinity, which is not a dash
+    // length any rasteriser accepts. The Direct2D renderer drops the same stroke when its own
+    // width overflows, so an item that cannot be stroked as written leaves its fill and no stroke
+    // rather than whatever GDI+ would draw with a pattern it refused.
+    const float multiple = length / item.stroke_width_dip;
+    if (!std::isfinite(multiple)) {
+      return false;
+    }
+    dashes.push_back(multiple);
   }
   // A dash array alternates dash and gap, so an odd list is a cycle of its whole length --
   // `4 2 1` is on 4, off 2, on 1, and then from the top again. Repeating the array inside itself
@@ -143,7 +151,7 @@ void apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
       dashes.push_back(dashes[index]);
     }
   }
-  static_cast<void>(pen.SetDashPattern(dashes.data(), static_cast<INT>(dashes.size())));
+  return pen.SetDashPattern(dashes.data(), static_cast<INT>(dashes.size())) == Gdiplus::Ok;
 }
 
 void draw_path(Gdiplus::Graphics& graphics, const PathItem& item) {
@@ -186,8 +194,7 @@ void draw_path(Gdiplus::Graphics& graphics, const PathItem& item) {
     Gdiplus::SolidBrush brush(color_from_word(*item.stroke));
     if (brush.GetLastStatus() == Gdiplus::Ok) {
       Gdiplus::Pen pen(&brush, item.stroke_width_dip);
-      if (pen.GetLastStatus() == Gdiplus::Ok) {
-        apply_stroke_style(pen, item);
+      if (pen.GetLastStatus() == Gdiplus::Ok && apply_stroke_style(pen, item)) {
         static_cast<void>(graphics.DrawPath(&pen, &path));
       }
     }
