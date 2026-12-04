@@ -465,7 +465,7 @@ git commit -m "feat: GDI+ text with embedded fonts and a coverage-checked fallba
   ofd_backend ofd_view_backend(ofd_view* view);   /* never fails; AUTO resolved to the actual one */
   /* event: OFD_EVENT_BACKEND_SELECTED, message "direct2d"|"gdiplus", page_index -1 */
   ```
-  测试框架：`TEST_REQUIRES_BACKEND(Direct2D, name)` 与 `--skip-backend direct2d`；`ctest` 注册 `ofdview_tests_d2d` 与 `ofdview_tests_gdiplus` 两项。
+  测试框架：`TEST_REQUIRES_BACKEND(Direct2D, name)` 与 `--skip-backend direct2d`；`ctest` 注册 `ofdview_tests_direct2d` 与 `ofdview_tests_gdiplus` 两项。
 
 - [ ] **Step 1: 写失败测试**
 

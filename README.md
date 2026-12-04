@@ -130,13 +130,15 @@ also what a host that zeroes the structure, passes no options at all, or was bui
 `OFD_E_BACKEND_UNAVAILABLE` rather than handing back the other backend, because a host that named
 one may be required to run it.
 
-`ofd_view_backend()` never fails and never answers `OFD_BACKEND_AUTO`: the control resolved the
-choice when it was made. `ofd_view_open()` raises `OFD_EVENT_BACKEND_SELECTED` before
-`OFD_EVENT_DOC_OPENED` on every open -- `message` is `"direct2d"` or `"gdiplus"` and `page_index`
-is -1 -- so a host that registers its callback after creating the control still hears which backend
-paints its pages. The OFDVIEW_BACKEND environment variable (`direct2d` or `gdiplus`) replaces the
-choice for AUTO only, for a test run or a diagnosis in the field; it is not a switch either, since
-it is read when the control is created.
+`ofd_view_backend()` never fails: a live control answers the backend fixed when it was created and
+never `OFD_BACKEND_AUTO`, while a null handle has no control behind it and answers
+`OFD_BACKEND_AUTO` -- the answer a query with nothing to report gives, not a signal -- and passing
+a handle that has been destroyed is undefined. `ofd_view_open()` raises
+`OFD_EVENT_BACKEND_SELECTED` before `OFD_EVENT_DOC_OPENED` on every open -- `message` is
+`"direct2d"` or `"gdiplus"` and `page_index` is -1 -- so a host that registers its callback after
+creating the control still hears which backend paints its pages. The OFDVIEW_BACKEND environment
+variable (`direct2d` or `gdiplus`) replaces the choice for AUTO only, for a test run or a diagnosis
+in the field; it is not a switch either, since it is read when the control is created.
 
 A backend that fails for good -- the device is gone and cannot be rebuilt, or the surface cannot be
 made again -- is reported like any other failure that has no status to return it from: an

@@ -149,11 +149,12 @@ void ofd_view_destroy(ofd_view* view);
 // gone, which is what a host that destroyed its own window sees.
 HWND ofd_view_hwnd(ofd_view* view);
 
-// The rasteriser this control paints with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS, never
-// OFD_BACKEND_AUTO, because the control resolved the choice when it was created. The same value for
-// the whole life of the control -- a backend that has stopped working is replaced by creating
-// another control with an explicit backend. Never fails; a null view has no control behind it and
-// answers OFD_BACKEND_AUTO.
+// The rasteriser this control paints with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS, the value
+// the control was created with, for as long as it lives -- a backend that has stopped working is
+// replaced by creating another control with an explicit backend. Never fails: a live control
+// answers the backend fixed when it was created and never OFD_BACKEND_AUTO, while a null handle
+// has no control behind it and answers OFD_BACKEND_AUTO -- the answer a query with nothing to
+// report gives, not a signal -- and passing a handle that has been destroyed is undefined.
 ofd_backend ofd_view_backend(ofd_view* view);
 
 // Opens the OFD package at `utf16_path`, replacing whatever document was open. Each failure

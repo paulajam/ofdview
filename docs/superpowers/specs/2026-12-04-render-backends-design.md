@@ -255,8 +255,9 @@ tests/test_backend.cpp               选择、回退、查询、事件、每后�
 **实现时才定下的细节（本文未写死，记录以免日后反复）**
 1. `ofd_view_options.backend` 若是本版本不认识的枚举值，按 AUTO 处理：比新头文件旧的库不会因此拒绝
    宿主，公开头注释已写明。
-2. `ofd_view_backend(nullptr)` 回答 `OFD_BACKEND_AUTO`：没有控件就没有后端可报，查询本身不失败；
-   活着的控件永远不回 AUTO。
+2. `ofd_view_backend(nullptr)` 回答 `OFD_BACKEND_AUTO`：没有控件就没有后端可报，查询本身不失败，
+   `AUTO` 是"没有东西可报"的默认答案而不是信号；活着的控件永远不回 AUTO，传入已销毁的句柄是未定义
+   行为。公开头与 README 用同一句话写明这三件事。
 3. 后端建不起来统一映射为 `OFD_E_BACKEND_UNAVAILABLE`（AUTO 两个都建不起来时也是它）；窗口、类注册、
    attach 失败仍是 `OFD_E_RENDER_FAILED`。内部以 `ofd::ui::BackendUnavailable` 区分两者。
 4. `OFDVIEW_BACKEND` 在 API 层解析，`ViewOptions` 只携带解析后的 `backend_kind` +
@@ -264,7 +265,10 @@ tests/test_backend.cpp               选择、回退、查询、事件、每后�
 5. §9 预估的"~45 个 D2D 内部用例"实测 51 个：`test_font_provider` 9、`test_render_path` 21、
    `test_render_text` 7、`test_image_cache` 5、`test_render_image` 3、`test_view` 5、`test_view_input` 1
    （`test_view_input` 里那个同样读 `D2dBackend` 的用例计划文本漏掉了）；加上新增的两个显式请求
-   Direct2D 的用例，GDI+ 项共跳过 53 个。
+   Direct2D 的用例，GDI+ 项共跳过 53 个。其中 `view_failed_paint_asks_for_another_frame` 被标记却
+   不读任何 Direct2D 对象：它注入的失败不是设备丢失，而按 Task 3 的契约 GDI+ 的 `lost()` 对任何非零
+   状态都回答 true，于是 GDI+ 下那一帧直接恢复、重试路径永远不走。这是 GDI+ 表达不出"永久失败"
+   的结果，不是缺陷；代价是 GDI+ 项没有覆盖"永久失败仍重试一次"这条路径。
 6. `OFD_EVENT_BACKEND_SELECTED` 追加在 `ofd_event_type` 尾部；`ofd_event.message` 除
    `OFD_EVENT_ERROR` 外也承载该事件的 backend 名（ABI 只增不改）。
 7. 未提供 `ofd_view_set_backend()`，也没有运行时切换（§13.1）；永久故障由宿主销毁控件、按显式后端
