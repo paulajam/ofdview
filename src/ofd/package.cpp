@@ -28,27 +28,27 @@ using detail::parent_dir;
 // comma-decimal locale would read "210.5" as 210 and leave the rest of the box unread. It also
 // accepts the "nan" and "inf" spellings, which are not lengths, so they are refused here.
 
-// Entry name of one CommonData resource reference (`ofd:PublicRes` or `ofd:DocumentRes`):
-// its entry name is relative to its BaseLoc, which is itself relative to the document
-// directory. Empty when the document declares no such resource or names it with an
-// empty entry name, either of which merely leaves the resource absent.
-std::string res_entry(pugi::xml_node common_data, std::string_view element,
-                      std::string_view doc_dir) {
-  const pugi::xml_node res = xml::child(common_data, xml::kOfdNs, element);
-  if (!res) {
-    return {};
+// Entry names of every `CommonData` resource reference (`ofd:PublicRes` or
+// `ofd:DocumentRes`), in document order: an entry's name is relative to its BaseLoc, which is
+// itself relative to the document directory. A reference with no name is skipped, which merely
+// leaves that resource absent.
+std::vector<std::string> res_entries(pugi::xml_node common_data, std::string_view element,
+                                    std::string_view doc_dir) {
+  std::vector<std::string> entries;
+  for (const pugi::xml_node res : xml::children(common_data, xml::kOfdNs, element)) {
+    const std::string name = xml::text(res);
+    if (name.empty()) {
+      continue;
+    }
+    // The entry name is relative to the resource's own BaseLoc, which is itself relative to
+    // the document directory. A document is free to leave the BaseLoc out -- a real
+    // e-invoice writes `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` -- and then the
+    // name is relative to the document directory directly.
+    const std::string base_loc(xml::attr(res, "BaseLoc").value_or(""));
+    const std::string dir = base_loc.empty() ? std::string(doc_dir) : package_path(doc_dir, base_loc);
+    entries.push_back(package_path(dir, name));
   }
-  const std::string name = xml::text(res);
-  if (name.empty()) {
-    return {};
-  }
-  // The entry name is relative to the resource's own BaseLoc, which is itself relative to
-  // the document directory. A document is free to leave the BaseLoc out -- a real
-  // e-invoice writes `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` -- and then the
-  // name is relative to the document directory directly.
-  const std::string base_loc(xml::attr(res, "BaseLoc").value_or(""));
-  const std::string dir = base_loc.empty() ? std::string(doc_dir) : package_path(doc_dir, base_loc);
-  return package_path(dir, name);
+  return entries;
 }
 
 // The `ofd:Page` root of a page content document, which is the only shape the later
@@ -113,18 +113,28 @@ pugi::xml_node Package::public_res_xml() const noexcept {
   return xml::child(*public_res_, xml::kOfdNs, "Res");
 }
 
+std::string_view Package::public_res_entry() const noexcept {
+  return public_res_entries_.empty() ? std::string_view{}
+                                     : std::string_view(public_res_entries_.front());
+}
+
+std::string_view Package::document_res_entry() const noexcept {
+  return document_res_entries_.empty() ? std::string_view{}
+                                       : std::string_view(document_res_entries_.front());
+}
+
 void Package::load_public_res() const noexcept {
   if (public_res_tried_) {
     return;
   }
   // Set before parsing, so a failed attempt is not repeated on the next call.
   public_res_tried_ = true;
-  if (public_res_entry_.empty()) {
+  if (public_res_entries_.empty()) {
     return;
   }
   try {
     pugi::xml_document doc;
-    load_xml(doc, public_res_entry_);
+    load_xml(doc, public_res_entries_.front());
     if (xml::child(doc, xml::kOfdNs, "Res")) {
       public_res_.emplace(std::move(doc));
     }
@@ -308,9 +318,10 @@ void Package::load() {
 
   // PublicRes and DocumentRes are reachable from the document alone. Only their entry
   // names are resolved here: parsing resources is the resource layer's job, and doing it
-  // now would make a broken resource fatal to opening the package.
-  public_res_entry_ = res_entry(common_data, "PublicRes", doc_dir);
-  document_res_entry_ = res_entry(common_data, "DocumentRes", doc_dir);
+  // now would make a broken resource fatal to opening the package. Both elements may repeat
+  // -- a merged document declares one table per source -- so every reference is kept.
+  public_res_entries_ = res_entries(common_data, "PublicRes", doc_dir);
+  document_res_entries_ = res_entries(common_data, "DocumentRes", doc_dir);
 
   // OFD.xml names the signatures file in the DocBody, next to DocRoot. Its entry name is
   // relative to the package root, the way DocRoot itself is; a signature BaseLoc inside it

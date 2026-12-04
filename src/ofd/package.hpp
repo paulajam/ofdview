@@ -61,22 +61,34 @@ class Package {
   // The `ofd:Document` element of Document.xml; never empty after a successful open.
   pugi::xml_node document() const noexcept;
 
-  // The `ofd:Res` root of the document's PublicRes when Document.xml declares one, an
+  // The `ofd:Res` root of the document's first PublicRes when Document.xml declares one, an
   // empty node otherwise: test it with .empty(). Parsed on first use and never throws,
   // so a declared PublicRes that is missing, corrupt or not well formed reads as absent
   // -- reporting it is the resource layer's job.
   pugi::xml_node public_res_xml() const noexcept;
 
-  // Entry name of the document's PublicRes relative to the package root
+  // Entry name of the document's first PublicRes relative to the package root
   // ("Doc_0/Res/PublicRes.xml"), empty when Document.xml declares none. Present whether
-  // or not that entry could be read: the resource layer resolves Font@BaseLoc against
-  // this name's directory, as both live under the Res file.
-  std::string_view public_res_entry() const noexcept { return public_res_entry_; }
+  // or not that entry could be read.
+  std::string_view public_res_entry() const noexcept;
 
-  // Entry name of the document's DocumentRes relative to the package root, empty when
+  // Every PublicRes Document.xml declares, in document order. The schema allows any number,
+  // and real packages merge several documents -- a converted page keeps a `PublicRes` of its
+  // own beside the invoice's -- so all of them are read.
+  const std::vector<std::string>& public_res_entries() const noexcept {
+    return public_res_entries_;
+  }
+
+  // Entry name of the document's first DocumentRes relative to the package root, empty when
   // Document.xml declares none. Only the name is resolved here; the XML document is
   // read and parsed by the resource layer.
-  std::string_view document_res_entry() const noexcept { return document_res_entry_; }
+  std::string_view document_res_entry() const noexcept;
+
+  // Every DocumentRes Document.xml declares, in document order; its entries override the
+  // PublicRes ones with the same ID.
+  const std::vector<std::string>& document_res_entries() const noexcept {
+    return document_res_entries_;
+  }
 
   // Entry name of the document's signatures file (OFD.xml's `ofd:Signatures`), resolved
   // against the package root, empty when the document is unsigned. Only the name is
@@ -166,8 +178,8 @@ class Package {
   pugi::xml_document document_;
   // The PublicRes and DocumentRes entries named by Document.xml, already resolved
   // against the document directory; empty when the document declares none.
-  std::string public_res_entry_;
-  std::string document_res_entry_;
+  std::vector<std::string> public_res_entries_;
+  std::vector<std::string> document_res_entries_;
   std::string signatures_entry_;
   mutable std::optional<pugi::xml_document> public_res_;
   mutable bool public_res_tried_{false};

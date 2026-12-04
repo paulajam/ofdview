@@ -109,8 +109,8 @@ struct ResourceSet {
 // where that directory is known.
 ResourceSet parse_resources(pugi::xml_node res_root);
 
-// The merged tables of `pkg`: PublicRes first, then DocumentRes, whose entries replace
-// the public ones with the same ID. A resource pkg declares but does not ship, or ships
+// The merged tables of `pkg`: every PublicRes first, then every DocumentRes, whose entries
+// replace the public ones with the same ID. A resource pkg declares but does not ship, or ships
 // malformed, is skipped.
 ResourceSet load_resources(const Package& pkg);
 

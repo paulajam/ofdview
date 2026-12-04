@@ -273,7 +273,8 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 }
 
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
-                                       std::string_view stamp_boundary, bool with_seal) {
+                                       std::string_view stamp_boundary, bool with_seal,
+                                       bool relative_paths) {
   // The seal impression: a 30 x 20 mm page of its own, the size a StampAnnot usually covers.
   const std::string seal_box = "0 0 30 20";
   ZipWriter seal_writer;
@@ -327,16 +328,20 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
              std::string(kXmlDeclaration) + "<ofd:Signatures " +
                  std::string(kOfdNsDeclaration) +
                  "><ofd:MaxSignId>1</ofd:MaxSignId>"
-                 "<ofd:Signature ID=\"1\" "
-                 "BaseLoc=\"/Doc_0/Signs/Sign_0/Signature.xml\"/></ofd:Signatures>");
+                 "<ofd:Signature ID=\"1\" BaseLoc=\"" +
+                 std::string(relative_paths ? "Sign_0/Signature.xml"
+                                            : "/Doc_0/Signs/Sign_0/Signature.xml") +
+                 "\"/></ofd:Signatures>");
   writer.add("Doc_0/Signs/Sign_0/Signature.xml",
              std::string(kXmlDeclaration) + "<ofd:Signature " +
                  std::string(kOfdNsDeclaration) +
                  "><ofd:SignedInfo><ofd:StampAnnot ID=\"1\" PageRef=\"1\" Boundary=\"" +
                  std::string(stamp_boundary) +
                  "\"/></ofd:SignedInfo>"
-                 "<ofd:SignedValue>/Doc_0/Signs/Sign_0/SignedValue.dat</ofd:SignedValue>"
-                 "</ofd:Signature>");
+                 "<ofd:SignedValue>" +
+                 std::string(relative_paths ? "SignedValue.dat"
+                                            : "/Doc_0/Signs/Sign_0/SignedValue.dat") +
+                 "</ofd:SignedValue></ofd:Signature>");
   writer.add("Doc_0/Signs/Sign_0/SignedValue.dat", signed_value);
   return writer.finish();
 }

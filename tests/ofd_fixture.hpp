@@ -110,8 +110,12 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 // a real DER blob does. `seal_children` is the XML inside that seal page's `ofd:Content`.
 // `with_seal` false writes a SignedValue with no embedded package at all, which is what an
 // invoice whose artwork was stripped looks like.
+// `relative_paths` writes the signature's BaseLoc and SignedValue the way a converter that
+// keeps the whole signing tree one directory deep does -- "Sign_0/Signature.xml" and
+// "SignedValue.dat" -- instead of the absolute spellings most packages use.
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
-                                       std::string_view stamp_boundary, bool with_seal = true);
+                                       std::string_view stamp_boundary, bool with_seal = true,
+                                       bool relative_paths = false);
 
 // The same page and stamp, with the impression carried as a picture instead of a package: the
 // signed value wraps `picture` in DER junk, and the signature names it with a `Seal` element the

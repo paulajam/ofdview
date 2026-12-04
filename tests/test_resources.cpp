@@ -464,3 +464,53 @@ TEST(resources_res_baseloc_prefixes_entries) {
   REQUIRE(resources.font("9") != nullptr);
   CHECK_EQ(resources.font("9")->base_loc, std::string("Doc_0/Res/Fonts/f.ttf"));
 }
+
+TEST(resources_read_every_declared_res_document) {
+  // Document.xml may declare PublicRes any number of times: a merged package keeps the
+  // converted page's own table beside the invoice's, with an absolute entry of its own. Every
+  // one of them has to be read, or that page loses its fonts and pictures.
+  const std::string document =
+      kXml + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+      "\"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox>"
+      "</ofd:PageArea><ofd:PublicRes>PublicRes.xml</ofd:PublicRes>"
+      "<ofd:PublicRes>/nested/Doc_0/PublicRes.xml</ofd:PublicRes>"
+      "<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes></ofd:CommonData><ofd:Pages>"
+      "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/></ofd:Pages></ofd:Document>";
+  const std::vector<std::byte> zip = make_zip(
+      {{"OFD.xml", kXml + "<ofd:OFD xmlns:ofd=\"" + kOfdNs +
+                        "\" DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody><ofd:DocRoot>"
+                        "Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>"},
+       {"Doc_0/Document.xml", document},
+       {"Doc_0/Pages/Page_0/Content.xml",
+        kXml + "<ofd:Page xmlns:ofd=\"" + kOfdNs + "\"/>"},
+       {"Doc_0/PublicRes.xml",
+        kXml + "<ofd:Res xmlns:ofd=\"" + kOfdNs +
+            "\"><ofd:Fonts><ofd:Font ID=\"1\" FontName=\"one\" FamilyName=\"one\"/>"
+            "</ofd:Fonts></ofd:Res>"},
+       {"nested/Doc_0/PublicRes.xml",
+        kXml + "<ofd:Res xmlns:ofd=\"" + kOfdNs + "\" BaseLoc=\"/nested/Doc_0/Res\">"
+               "<ofd:Fonts><ofd:Font ID=\"2\" FontName=\"two\" FamilyName=\"two\">"
+               "<ofd:FontFile>font_2.ttf</ofd:FontFile></ofd:Font></ofd:Fonts>"
+               "<ofd:MultiMedias><ofd:MultiMedia ID=\"3\" Type=\"Image\">"
+               "<ofd:MediaFile>image_3.png</ofd:MediaFile></ofd:MultiMedia></ofd:MultiMedias>"
+               "</ofd:Res>"},
+       {"Doc_0/DocumentRes.xml",
+        kXml + "<ofd:Res xmlns:ofd=\"" + kOfdNs +
+            "\"><ofd:Fonts><ofd:Font ID=\"1\" FontName=\"override\" "
+            "FamilyName=\"override\"/></ofd:Fonts></ofd:Res>"}});
+
+  const ofd::Package package = ofd::Package::open_bytes(zip);
+  REQUIRE(package.public_res_entries().size() == std::size_t{2});
+  CHECK_EQ(package.public_res_entries()[1], std::string("nested/Doc_0/PublicRes.xml"));
+
+  const ofd::ResourceSet resources = ofd::load_resources(package);
+  const ofd::FontRes* second = resources.font("2");
+  REQUIRE(second != nullptr);
+  CHECK_EQ(second->base_loc, std::string("nested/Doc_0/Res/font_2.ttf"));
+  const ofd::FontRes* first = resources.font("1");
+  REQUIRE(first != nullptr);
+  CHECK_EQ(first->font_name, std::string("override"));
+  const ofd::MultimediaRes* media = resources.multimedia("3");
+  REQUIRE(media != nullptr);
+  CHECK_EQ(media->media_file, std::string("nested/Doc_0/Res/image_3.png"));
+}

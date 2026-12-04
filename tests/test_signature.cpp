@@ -209,3 +209,20 @@ TEST(append_transformed_scales_and_moves_every_item_kind) {
   REQUIRE(target.embedded_fonts.size() == std::size_t{1});
   CHECK_EQ(target.embedded_fonts[0].family_name, std::string("family"));
 }
+
+// A merged package keeps the signing tree in a directory and writes both names relative to it:
+// `Signature@BaseLoc` inside Signatures.xml, `SignedValue` inside the signature. Resolving them
+// from the package root instead finds neither, and the page silently loses its seal.
+TEST(signature_resolves_paths_relative_to_the_file_that_writes_them) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", /*with_seal=*/true,
+                                 /*relative_paths=*/true));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK_EQ(seals[0].page_id, std::string("1"));
+  CHECK_EQ(seals[0].boundary.x, 90.0f);
+  REQUIRE(!seals[0].package.empty());
+  const ofd::Package seal = ofd::Package::open_bytes(seals[0].package);
+  CHECK(seal.pages().size() == std::size_t{1});
+}

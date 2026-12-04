@@ -11,11 +11,15 @@
 
 #include "ofd/package.hpp"
 #include "ofd/numbers.hpp"
+#include "ofd/path.hpp"
 #include "ofd/xml.hpp"
 #include "ofd/zip.hpp"
 
 namespace ofd {
 namespace {
+
+using detail::package_path;
+using detail::parent_dir;
 
 // Archive entry names arrive from XML as absolute-looking paths ("/Doc_0/Signs/...").
 std::string_view without_leading_slashes(std::string_view name) {
@@ -233,21 +237,25 @@ void append_signature(const Package& package, std::string_view entry,
   // The artwork is one package -- or one picture -- for the whole signature, shared by every
   // stamp it declares. The signed value is where GB/T 33190 puts it; a generator that keeps the
   // impression in `Seal@BaseLoc` instead is read from there, and whichever entry yields an
-  // artwork first answers for the signature.
+  // artwork first answers for the signature. Both names are relative to the signature document
+  // that writes them, and a generator may also write them from the package root.
   std::vector<std::byte> seal;
   std::vector<std::byte> image;
   int image_width = 0;
   int image_height = 0;
   std::vector<std::string> sources;
-  const std::string signed_value_entry(without_leading_slashes(
-      xml::text(xml::child(root, xml::kOfdNs, "SignedValue"))));
-  if (!signed_value_entry.empty()) {
-    sources.push_back(signed_value_entry);
+  const std::string signature_dir = parent_dir(entry);
+  const std::string raw_signed_value(xml::text(xml::child(root, xml::kOfdNs, "SignedValue")));
+  if (!raw_signed_value.empty()) {
+    sources.push_back(package_path(signature_dir, raw_signed_value));
   }
-  const std::string seal_entry(without_leading_slashes(xml::text(
-      xml::child(xml::child(signed_info, xml::kOfdNs, "Seal"), xml::kOfdNs, "BaseLoc"))));
-  if (!seal_entry.empty() && seal_entry != signed_value_entry) {
-    sources.push_back(seal_entry);
+  const std::string raw_seal_base_loc(xml::text(
+      xml::child(xml::child(signed_info, xml::kOfdNs, "Seal"), xml::kOfdNs, "BaseLoc")));
+  if (!raw_seal_base_loc.empty()) {
+    const std::string seal_entry = package_path(signature_dir, raw_seal_base_loc);
+    if (seal_entry != (sources.empty() ? std::string() : sources.front())) {
+      sources.push_back(seal_entry);
+    }
   }
   for (const std::string& source : sources) {
     if (!seal.empty() || !image.empty()) {
@@ -306,13 +314,16 @@ std::vector<SealStamp> read_seals(const Package& package) {
   if (!root) {
     return stamps;
   }
+  // `Signature@BaseLoc` is relative to the Signatures.xml that declares it, which may itself
+  // sit in a subdirectory ("Doc_0/Signs/Signatures.xml" naming "Sign_0/Signature.xml"); an
+  // absolute spelling is resolved from the package root, as everywhere else.
+  const std::string signatures_dir = parent_dir(signatures_entry);
   for (const pugi::xml_node signature : xml::children(root, xml::kOfdNs, "Signature")) {
-    const std::string entry(without_leading_slashes(
-        xml::attr(signature, "BaseLoc").value_or("")));
-    if (entry.empty()) {
+    const std::string base_loc(xml::attr(signature, "BaseLoc").value_or(""));
+    if (base_loc.empty()) {
       continue;
     }
-    append_signature(package, entry, stamps);
+    append_signature(package, package_path(signatures_dir, base_loc), stamps);
   }
   return stamps;
 }

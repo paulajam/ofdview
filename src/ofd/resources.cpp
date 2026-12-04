@@ -269,9 +269,16 @@ const MultimediaRes* ResourceSet::multimedia(std::string_view id) const {
 ResourceSet parse_resources(pugi::xml_node res_root) { return parse_res(res_root, {}); }
 
 ResourceSet load_resources(const Package& pkg) {
-  // PublicRes first, so a DocumentRes entry with the same ID replaces it.
-  ResourceSet merged = parse_res(pkg.public_res_xml(), parent_dir(pkg.public_res_entry()));
-  merge(merged, load_res(pkg, pkg.document_res_entry()));
+  // PublicRes first, so a DocumentRes entry with the same ID replaces it. Both elements may
+  // repeat: each document the package declares is read, in the order it was written, and a
+  // later one replaces the entries an earlier one already holds.
+  ResourceSet merged;
+  for (const std::string& entry : pkg.public_res_entries()) {
+    merge(merged, load_res(pkg, entry));
+  }
+  for (const std::string& entry : pkg.document_res_entries()) {
+    merge(merged, load_res(pkg, entry));
+  }
   return merged;
 }
 
