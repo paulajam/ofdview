@@ -13,22 +13,18 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 #include <objbase.h>
 
 #include "ofd/content.hpp"
 #include "ofd/package.hpp"
+#include "render/backend.hpp"
+#include "render/d2d_renderer.hpp"  // RenderError
 #include "view/view_internal.hpp"
 
 namespace {
 
 using ofd::ui::ViewCore;
-
-// What an exported page is drawn over: opaque white, whatever background colour the control was
-// created with. An export is a picture of the page -- a host saves it, prints it, embeds it in a
-// report -- and a page whose pixels depended on the control's chrome would not be.
-constexpr std::uint32_t kExportBackgroundArgb = 0xFFFFFFFFu;
 
 // Reads the caller's options structure, honouring struct_size: a field past the end of what
 // the caller's header knows about is past the end of what it allocated, so it keeps the
@@ -260,27 +256,25 @@ ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd
     return OFD_E_INVALID_ARG;
   }
   try {
-    int width = 0;
-    int height = 0;
-    int stride = 0;
-    std::vector<std::uint8_t> pixels;
-    if (!ofd::ui::render_page_to_bitmap(*core, index0, zoom, &width, &height, &stride, &pixels,
-                                        kExportBackgroundArgb)) {
+    // The same render the control's paint and its tests go through, over the same backend: a page
+    // on white, in premultiplied B,G,R,A order.
+    ofd::render::Bitmap rendered;
+    if (!core->render_page_bitmap(index0, zoom, &rendered)) {
       note_failure(core, "the page could not be rendered");
       return OFD_E_RENDER_FAILED;
     }
     // The COM task allocator: the buffer is freed with CoTaskMemFree, which is what
     // ofd_view_free_bitmap() does, and the one a host hands over if it takes the pixels into
     // something of its own.
-    void* const buffer = ::CoTaskMemAlloc(pixels.size());
+    void* const buffer = ::CoTaskMemAlloc(rendered.pixels.size());
     if (buffer == nullptr) {
       note_failure(core, "out of memory while exporting the page");
       return OFD_E_NO_MEMORY;
     }
-    std::memcpy(buffer, pixels.data(), pixels.size());
-    out->width = static_cast<std::uint32_t>(width);
-    out->height = static_cast<std::uint32_t>(height);
-    out->stride = static_cast<std::uint32_t>(stride);
+    std::memcpy(buffer, rendered.pixels.data(), rendered.pixels.size());
+    out->width = static_cast<std::uint32_t>(rendered.width);
+    out->height = static_cast<std::uint32_t>(rendered.height);
+    out->stride = static_cast<std::uint32_t>(rendered.stride);
     // The DPI the pixel count came out of: the control's own, times the zoom asked for. A host
     // that prints at that resolution gets the page at its real size -- 1191 pixels across is
     // 210 mm at the 144 DPI a 150% display exports at, and 315 mm printed as if it were 96.

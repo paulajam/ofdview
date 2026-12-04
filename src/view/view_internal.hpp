@@ -26,19 +26,14 @@
 #include <string>
 #include <vector>
 
-#include <d2d1_1.h>
-#include <dxgi1_2.h>
-#include <wrl/client.h>
+#include <windows.h>
 
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/signature.hpp"
 #include "ofdview/ofdview.h"
-#include "render/d2d_device.hpp"
-#include "render/d2d_renderer.hpp"
-#include "render/font_provider.hpp"
-#include "render/image_cache.hpp"
+#include "render/backend.hpp"
 
 namespace ofd::ui {
 
@@ -54,10 +49,13 @@ struct OpenError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// The three ways a disappearing device reaches the control: Direct2D says the target has to be
-// recreated, DXGI says the device was removed or reset. All three are answered the same way --
-// every device-bound object is thrown away and rebuilt -- because the font provider and the
-// image cache belong to the device that made them.
+// The three ways a disappearing device reaches the control, as the surface backends report them:
+// Direct2D says the target has to be recreated, DXGI says the device was removed or reset. All
+// three are answered the same way -- recover() throws the device and everything built on it away
+// and builds them again -- because the font provider and the image cache belong to the device that
+// made them. It is the backend that decides which of its statuses are these; this is the set of
+// codes the control used to test for itself, kept for the test that pins them until the backends
+// own the question.
 bool is_device_lost(HRESULT hr) noexcept;
 
 // How the control was configured, without the C API's struct_size compatibility field.
@@ -97,19 +95,12 @@ struct ViewCore {
   // can place a page without laying out every page before it.
   std::vector<float> page_tops_dip;
 
-  // Everything device-bound. Declared device first, so the caches built on it are destroyed
-  // before the device they belong to: an image bitmap outliving its device is a leak of
-  // device memory, not a crash, but it is still wrong.
-  std::unique_ptr<render::D2dDevice> device;
-  std::unique_ptr<render::FontProvider> fonts;
-  std::unique_ptr<render::ImageCache> images;
-  std::unique_ptr<render::D2dRenderer> renderer;
-  // The swap chain's buffers are client-sized pixels; a flip-model chain forbids anything
-  // holding a back-buffer reference across Present(), so the target is made per frame and is
-  // not kept here.
-  Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain;
-  int buffer_width{0};
-  int buffer_height{0};
+  // Everything the control draws with, and everything device-bound it holds: the window surface,
+  // the fonts the pages are shaped with, the decoded images, and the recovery behind a device that
+  // leaves. The control itself knows none of it -- it says which pages go where on one frame and
+  // the backend does the rest -- so a second rasteriser is a second backend and not a second
+  // control.
+  std::unique_ptr<render::Backend> backend;
 
   std::string last_error;
   // The host's callback, and the pointer it asked to be given back with every event.
@@ -133,9 +124,9 @@ struct ViewCore {
   std::vector<ofd::DisplayList> seal_lists;
 
   // Test seam: the next on_paint() reports this result before it paints anything, so a frame
-  // that fails -- a real device reset ends one with D2DERR_RECREATE_TARGET, a swap chain that
-  // cannot be made ends one with E_FAIL -- can be provoked. Cleared as it is read. The
-  // recovery and the retry it drives are the real ones.
+  // that fails -- a real device reset ends one with D2DERR_RECREATE_TARGET, a surface that
+  // cannot be made ends one with E_FAIL -- can be provoked. Cleared as it is read. The recovery
+  // and the retry it drives are the real ones.
   HRESULT inject_paint_failure{S_OK};
   // A frame that failed for a reason other than device loss has asked for one more frame.
   // `paint_retry_requested` is that request, which the window procedure fulfils after EndPaint
@@ -144,8 +135,8 @@ struct ViewCore {
   bool paint_retry_requested{false};
   bool paint_retry_pending{false};
 
-  // Makes a control as a child of `parent`, with its device and the window around it. Throws
-  // std::runtime_error when Windows or Direct3D refuses. The returned core is the caller's to
+  // Makes a control as a child of `parent`, with its backend and the window around it. Throws
+  // std::runtime_error when Windows or the backend refuses. The returned core is the caller's to
   // delete exactly once, after its window is gone; the window does not delete it, because a
   // host may destroy the control's window by destroying its own.
   static ViewCore* create(HWND parent, const ViewOptions& options);
@@ -185,10 +176,11 @@ struct ViewCore {
   // across documents until it is replaced.
   void set_event_callback(ofd_event_cb callback, void* user) noexcept;
 
-  // Repaints the client area into the swap chain. A lost device is rebuilt and the frame
-  // painted again once; any other failure is recorded in last_error rather than thrown, because
-  // this runs inside WM_PAINT, and asks for one more frame -- the client of a failed frame is
-  // stale, and BeginPaint has already validated it.
+  // Repaints the client area: the visible pages are collected into one frame and handed to the
+  // backend, which paints and presents it. A lost device is recovered and the frame painted again
+  // once; any other failure is recorded in last_error rather than thrown, because this runs inside
+  // WM_PAINT, and asks for one more frame -- the client of a failed frame is stale, and BeginPaint
+  // has already validated it.
   void on_paint();
   void on_size(int width, int height);
   // `new_dpi` is what WM_DPICHANGED carried; the client size is the one the control now has.
@@ -215,14 +207,17 @@ struct ViewCore {
   // call. Throws PackageError when the page cannot be read.
   const ofd::DisplayList& page_list(int index);
 
-  // Releases the swap chain, which the window does before it dies: a flip-model chain must not
-  // outlive the window it presents to.
-  void release_swap_chain() noexcept;
+  // One page rasterised offscreen through the backend the control paints with, at the control's
+  // own DPI: `zoom_factor` is the caller's, not the view's, so the bitmap is what the control would
+  // show at that zoom. This is what the export API wraps and what the control's tests read pixels
+  // back through. Returns false, with `out` zeroed and empty, when there is no document or no
+  // backend, the page is out of range, or the backend fails.
+  bool render_page_bitmap(int page0, float zoom_factor, render::Bitmap* out);
 
-  // Called from WM_NCDESTROY, whichever way the window is going: `hwnd` becomes null and
-  // everything bound to the window is released. The core itself survives -- the API's handle
-  // points at it, and the host may still call the accessors -- and is deleted by
-  // ofd_view_destroy.
+  // Called from WM_NCDESTROY, whichever way the window is going: `hwnd` becomes null and the
+  // backend gives the window back, with everything that was built for it. The core itself
+  // survives -- the API's handle points at it, and the host may still call the accessors -- and is
+  // deleted by ofd_view_destroy.
   void on_window_destroyed() noexcept;
 
  private:
@@ -266,21 +261,19 @@ struct ViewCore {
   float page_height_dip(int index) const;
   void invalidate() const;
 
-  // Device-bound objects: created together, thrown away together, because a cached bitmap
-  // belongs to the resource domain of the device that made it.
-  void create_device_objects();
-  void release_device_objects() noexcept;
-  // The font provider and the image cache, rebuilt on the current device; both are
-  // document-scoped as well -- font registrations are append-only and image entries are keyed
-  // by resource id -- so a new document must not inherit the previous one's.
-  void create_render_objects();
+  // Device-bound objects: the backend is made once, before the window, so a machine that cannot
+  // draw at all is told about before there is a window to paint. Throws std::runtime_error when
+  // there is no backend to be had.
+  void ensure_backend();
 
-  void create_swap_chain(int width, int height);
-  HRESULT resize_swap_chain(int width, int height) noexcept;
+  // Whether `status` means the device behind the surface is gone: the backend recovers and the
+  // frame is painted again. A control with no backend has nothing to be lost from, so it answers
+  // false.
+  bool lost(std::int32_t status) const noexcept;
 
-  HRESULT paint_frame();
-  HRESULT paint_pages();
-  bool recreate_device();
+  // Collects the pages the client area shows into one frame, laying out the pages it has to, and
+  // hands it to the backend. Returns the backend's status.
+  std::int32_t paint_frame();
 };
 
 // The control object behind the opaque handle. The C API hands the core itself out, so the two
@@ -288,20 +281,5 @@ struct ViewCore {
 inline ViewCore* core_of(ofd_view* handle) noexcept {
   return reinterpret_cast<ViewCore*>(handle);
 }
-
-// Paints one page into an offscreen bitmap the CPU can read: a target bitmap on the view's own
-// device context, copied into a CPU-readable bitmap and mapped -- the path the renderer's pixel
-// tests read back through. `zoom` is the caller's, not the view's, and the view's DPI is
-// applied on top of it, so the bitmap is what the control would show at that zoom. The result
-// is `*w` by `*h` pixels, `*stride` bytes per row of a tightly packed 32bpp PBGRA buffer (the
-// byte order a 0xAARRGGBB word stores), cleared to `background_argb` first -- opaque white,
-// which is what the export API hands a host that prints.
-//
-// Returns false -- with the out parameters zeroed and the buffer empty -- when there is no
-// document, the page is out of range, or Direct2D fails. Unused by the control itself; this is
-// what the export API wraps and what the control's tests assert on.
-bool render_page_to_bitmap(ViewCore& view, int page, float zoom, int* w, int* h, int* stride,
-                           std::vector<std::uint8_t>* out,
-                           std::uint32_t background_argb = 0xFFFFFFFFu);
 
 }  // namespace ofd::ui

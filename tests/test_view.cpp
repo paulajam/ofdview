@@ -22,6 +22,7 @@
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
+#include "render/d2d_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
 
@@ -168,7 +169,7 @@ class View {
   ofd_view* view_{nullptr};
 };
 
-// One rendered page, with the same byte layout render_page_to_bitmap reports.
+// One rendered page, with the same byte layout ViewCore::render_page_bitmap reports.
 struct PageBitmap {
   int width{0};
   int height{0};
@@ -186,9 +187,26 @@ struct PageBitmap {
 
 // Renders one page of the control offscreen, reporting whether it produced a bitmap at all.
 bool render_page(const View& view, int page, float zoom, PageBitmap* out) {
-  out->pixels.clear();
-  return ofd::ui::render_page_to_bitmap(*view.core(), page, zoom, &out->width, &out->height,
-                                        &out->stride, &out->pixels);
+  ofd::render::Bitmap bitmap;
+  if (!view.core()->render_page_bitmap(page, zoom, &bitmap)) {
+    *out = PageBitmap{};
+    return false;
+  }
+  out->width = bitmap.width;
+  out->height = bitmap.height;
+  out->stride = bitmap.stride;
+  out->pixels = std::move(bitmap.pixels);
+  return true;
+}
+
+// The control's backend, as the Direct2D one it is: the control creates that kind today, and an
+// assertion about the surface or the device behind it has to say so.
+ofd::render::D2dBackend* d2d_backend_of(ofd_view* handle) {
+  ofd::render::Backend* const backend = ofd::ui::core_of(handle)->backend.get();
+  if (backend == nullptr || backend->kind() != ofd::render::BackendKind::Direct2D) {
+    return nullptr;
+  }
+  return static_cast<ofd::render::D2dBackend*>(backend);
 }
 
 }  // namespace
@@ -253,7 +271,13 @@ TEST(view_destroy_after_host_destroys_window) {
   CHECK_EQ(ofd_view_page_count(view), 0);
   CHECK_EQ(ofd_view_current_page(view), 0);
   CHECK_EQ(ofd_view_zoom(view), 1.0f);
-  CHECK(ofd::ui::core_of(view)->device == nullptr);  // nothing device-bound outlives the window
+  // Nothing device-bound outlives the window: the backend let go of the surface it presented to
+  // and of the device the pages were drawn on. The backend object itself stays, so the control can
+  // still say which one it paints with.
+  const ofd::render::D2dBackend* const backend = d2d_backend_of(view);
+  REQUIRE(backend != nullptr);
+  CHECK(!backend->has_surface_for_testing());
+  CHECK(backend->device_for_testing() == nullptr);
 
   // And destroying it now must free the core exactly once.
   ofd_view_destroy(view);
@@ -442,31 +466,33 @@ TEST(view_device_lost_recreates_target) {
   view.resize(400, 400);
   view.core()->on_dpi_changed(96, 400, 400);
 
-  // A frame that paints for real, driven the way the host drives it: WM_PAINT in, a swap chain
-  // and its target out. The relayout a resize runs has laid the page on show out already, so the
-  // cache is emptied first: a cached page after the frame proves the frame went through the
-  // pages rather than merely opening a swap chain.
+  // A frame that paints for real, driven the way the host drives it: WM_PAINT in, a surface and
+  // the device behind it out. The relayout a resize runs has laid the page on show out already, so
+  // the cache is emptied first: a cached page after the frame proves the frame went through the
+  // pages rather than merely making a surface.
   view.core()->page_cache.clear();
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   REQUIRE(view.core()->last_error.empty());
-  REQUIRE(view.core()->swap_chain != nullptr);
-  REQUIRE(view.core()->device != nullptr);
+  ofd::render::D2dBackend* const backend = d2d_backend_of(view.get());
+  REQUIRE(backend != nullptr);
+  REQUIRE(backend->has_surface_for_testing());
+  REQUIRE(backend->device_for_testing() != nullptr);
   REQUIRE(view.core()->page_cache.size() == std::size_t{1});
   CHECK_EQ(view.core()->page_cache.front().index, 0);
 
   // Holding the old context alive keeps the allocator from handing the same address to the
   // rebuilt device, so "a different context" is a real assertion and not a coincidence.
-  Microsoft::WRL::ComPtr<ID2D1DeviceContext> previous = view.core()->device->context();
+  Microsoft::WRL::ComPtr<ID2D1DeviceContext> previous = backend->device_for_testing()->context();
 
-  // A device reset ends the frame with D2DERR_RECREATE_TARGET; the control has to rebuild the
-  // device, the font provider, the image cache and the swap chain, then paint again.
+  // A device reset ends the frame with D2DERR_RECREATE_TARGET; the control has to recover the
+  // backend -- the device, the font provider, the image cache and the surface -- then paint again.
   view.core()->inject_paint_failure = D2DERR_RECREATE_TARGET;
   view.core()->on_paint();
 
   CHECK(view.core()->last_error.empty());
-  REQUIRE(view.core()->device != nullptr);
-  CHECK(view.core()->device->context() != previous.Get());
-  CHECK(view.core()->swap_chain != nullptr);
+  REQUIRE(backend->device_for_testing() != nullptr);
+  CHECK(backend->device_for_testing()->context() != previous.Get());
+  CHECK(backend->has_surface_for_testing());
 
   // The rebuilt device paints the same page, and it still matches the offscreen harness.
   // The laid-out page survives the device change: a display list holds no device resources.
@@ -632,4 +658,84 @@ TEST(view_paints_background_template_before_page_content) {
   REQUIRE(page_item != nullptr);
   CHECK_EQ(template_item->segs[0].x[1], ofd::mm_to_dip(10.0f));
   CHECK_EQ(page_item->segs[0].x[1], 0.0f);
+}
+
+TEST(view_paints_through_its_backend) {
+  // The control's paint path holds no rasteriser object of its own: the pages it shows are handed
+  // to its backend, and the ink that comes out of an export is the backend's. A frame that goes
+  // through the real backend reports nothing, and the same page rendered through it -- the two
+  // rectangles and the line the fixture draws -- carries the red and the blue the pixel tests see.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+  REQUIRE(view.core()->backend != nullptr);
+  CHECK(view.core()->backend->kind() == ofd::render::BackendKind::Direct2D);
+
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+  view.core()->on_dpi_changed(96, 400, 400);
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
+
+  // A real frame: the visible page is collected into a Frame and presented by the backend.
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+
+  ofd::render::Bitmap bitmap;
+  REQUIRE(view.core()->render_page_bitmap(0, 1.0f, &bitmap));
+  REQUIRE(bitmap.stride == bitmap.width * 4);
+  int red = 0;
+  int blue = 0;
+  int white = 0;
+  for (int y = 0; y < bitmap.height; ++y) {
+    const std::uint8_t* const row = bitmap.pixels.data() +
+                                    static_cast<std::size_t>(y) *
+                                        static_cast<std::size_t>(bitmap.stride);
+    for (int x = 0; x < bitmap.width; ++x) {
+      const std::uint8_t* const pixel = row + static_cast<std::size_t>(x) * 4;
+      if (pixel[2] > 200 && pixel[1] < 60 && pixel[0] < 60) {
+        ++red;
+      } else if (pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60) {
+        ++blue;
+      } else if (pixel[0] > 250 && pixel[1] > 250 && pixel[2] > 250) {
+        ++white;
+      }
+    }
+  }
+  // A blank page would be all white: the fixture's two filled rectangles have to be on it.
+  CHECK(red > 0);
+  CHECK(blue > 0);
+  CHECK(white > 0);
+}
+
+TEST(view_export_uses_the_same_backend) {
+  // The export API and the control's own offscreen render are one call through one backend: the
+  // same pixel size, the same stride and the same DPI. The DPI is already folded into the scale by
+  // the caller, so a 150% display exports the page at 1.5 times its DIP -- and reports 144 DPI.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+  view.core()->on_dpi_changed(144, 400, 400);
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
+  const float zoom = ofd_view_zoom(view.get());
+  CHECK_EQ(zoom, 1.0f);
+
+  ofd::render::Bitmap direct;
+  REQUIRE(view.core()->render_page_bitmap(0, zoom, &direct));
+
+  ofd_bitmap exported{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, zoom, &exported) == OFD_OK);
+  CHECK_EQ(static_cast<int>(exported.width), direct.width);
+  CHECK_EQ(static_cast<int>(exported.height), direct.height);
+  CHECK_EQ(static_cast<int>(exported.stride), direct.stride);
+  CHECK_EQ(exported.dpi, view.core()->raster_dpi(zoom));
+  CHECK_EQ(exported.dpi, 144u);
+  // The pixel count is the page's DIP multiplied by the zoom and the control's DPI scale, once.
+  CHECK_EQ(static_cast<int>(exported.width),
+           static_cast<int>(std::lround(view.core()->page_list(0).width_dip * 1.5f)));
+  ofd_view_free_bitmap(&exported);
 }

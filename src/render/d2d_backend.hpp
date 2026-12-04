@@ -56,6 +56,12 @@ class D2dBackend final : public Backend {
   // reader are never on two threads at once.
   void set_rebuild_failure_for_testing(bool fail) noexcept { rebuild_fails_for_testing_ = fail; }
 
+  // Test seams: what the backend holds right now, so a test can see that a window the host
+  // destroyed, and the device reset a control recovers from, left the surface and the device the
+  // way the control says they did. Read only by tests, and read by nothing in the backend.
+  bool has_surface_for_testing() const noexcept { return swap_chain_ != nullptr; }
+  D2dDevice* device_for_testing() const noexcept { return device_.get(); }
+
  private:
   // The context's DIP against the caller's DIP: what the control's pages, which are measured in
   // DIP, have to be scaled by to be drawn at the window's DPI.

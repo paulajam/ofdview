@@ -18,6 +18,7 @@
 
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
+#include "render/d2d_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
 
@@ -341,7 +342,7 @@ void send_key(HWND control, int virtual_key) {
   ::SendMessage(control, WM_KEYDOWN, static_cast<WPARAM>(virtual_key), 0);
 }
 
-// One rendered page, with the same byte layout render_page_to_bitmap reports.
+// One rendered page, with the same byte layout ViewCore::render_page_bitmap reports.
 struct PageBitmap {
   int width{0};
   int height{0};
@@ -351,9 +352,26 @@ struct PageBitmap {
 
 // Renders one page of the control offscreen, reporting whether it produced a bitmap at all.
 bool render_page(const View& view, int page, float zoom, PageBitmap* out) {
-  out->pixels.clear();
-  return ofd::ui::render_page_to_bitmap(*view.core(), page, zoom, &out->width, &out->height,
-                                        &out->stride, &out->pixels);
+  ofd::render::Bitmap bitmap;
+  if (!view.core()->render_page_bitmap(page, zoom, &bitmap)) {
+    *out = PageBitmap{};
+    return false;
+  }
+  out->width = bitmap.width;
+  out->height = bitmap.height;
+  out->stride = bitmap.stride;
+  out->pixels = std::move(bitmap.pixels);
+  return true;
+}
+
+// The control's backend, as the Direct2D one it is: the control creates that kind today, and an
+// assertion about the surface behind it has to say so.
+ofd::render::D2dBackend* d2d_backend_of(ofd_view* handle) {
+  ofd::render::Backend* const backend = ofd::ui::core_of(handle)->backend.get();
+  if (backend == nullptr || backend->kind() != ofd::render::BackendKind::Direct2D) {
+    return nullptr;
+  }
+  return static_cast<ofd::render::D2dBackend*>(backend);
 }
 
 }  // namespace
@@ -471,7 +489,9 @@ TEST(view_destroy_during_no_paint_is_safe) {
   REQUIRE(ofd_view_open(view, package.path()) == OFD_OK);
   ::MoveWindow(control, 0, 0, 400, 400, FALSE);
   ofd_view_set_zoom(view, 2.0f);
-  CHECK(ofd::ui::core_of(view)->swap_chain == nullptr);
+  const ofd::render::D2dBackend* const backend = d2d_backend_of(view);
+  REQUIRE(backend != nullptr);
+  CHECK(!backend->has_surface_for_testing());
 
   ofd_view_destroy(view);
   CHECK(IsWindow(control) == FALSE);
