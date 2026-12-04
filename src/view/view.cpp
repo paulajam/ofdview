@@ -403,6 +403,9 @@ void ViewCore::open(const std::wstring& path) {
   // The stamps are laid out once, from the signatures the package carries, so the page that
   // shows a seal does not pay for parsing the seal's own package on every repaint.
   load_seals();
+  // Read before the reports start being held, where the backend is fixed and non-null: a string
+  // that cannot be allocated must not leave holding_reports true and swallow later reports.
+  const std::string backend_name(render::to_string(backend->kind()));
   // Laying the page on show out to measure the fit is what finds a page whose text degraded, and
   // an OFD_EVENT_ERROR that arrived before OFD_EVENT_DOC_OPENED would describe a document the
   // host has not been told about yet. Those reports wait until the open has been announced.
@@ -421,7 +424,6 @@ void ViewCore::open(const std::wstring& path) {
   // callback once it has created the control: announcing it on every open is how a host that
   // registered late -- or that is opening its second document -- hears which rasteriser paints its
   // pages. It goes before the document because it describes the control, not the document.
-  const std::string backend_name(render::to_string(backend->kind()));
   emit(OFD_EVENT_BACKEND_SELECTED, backend_name.c_str());
   // The state is the new document's now, which is what the two events describe: there is a
   // document, and it shows its first page.

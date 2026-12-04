@@ -865,16 +865,28 @@ TEST(view_backend_event_precedes_doc_opened) {
 }
 
 TEST(view_explicit_backend_unavailable_returns_error) {
-  // A host that named GDI+ on a machine where GDI+ cannot be made is told so, rather than quietly
-  // handed Direct2D: what it named may be what it is required to run.
-  const GdiPlusRefusal refused_gdiplus;
+  // A host that named a backend on a machine where that backend cannot be made is told so, rather
+  // than quietly handed the other one: what it named may be what it is required to run. Both
+  // backends are asked, because a create() that refused one kind of explicit request and fell back
+  // for the other would pass a test that only asked the one.
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
-  ofd_view* view = nullptr;
-  const ofd_view_options options = options_for(OFD_BACKEND_GDIPLUS);
-  CHECK_EQ(static_cast<int>(ofd_view_create(host.get(), &options, &view)),
-           static_cast<int>(OFD_E_BACKEND_UNAVAILABLE));
-  CHECK(view == nullptr);
+  const auto expect_refusal = [&host](ofd_view_options options) {
+    ofd_view* view = nullptr;
+    CHECK_EQ(static_cast<int>(ofd_view_create(host.get(), &options, &view)),
+             static_cast<int>(OFD_E_BACKEND_UNAVAILABLE));
+    CHECK(view == nullptr);
+    ofd_view_destroy(view);  // does nothing unless the create wrongly succeeded
+  };
+
+  {
+    const GdiPlusRefusal refused_gdiplus;
+    expect_refusal(options_for(OFD_BACKEND_GDIPLUS));
+  }
+  {
+    const Direct2dRefusal refused_direct2d;
+    expect_refusal(options_for(OFD_BACKEND_DIRECT2D));
+  }
 }
 
 TEST(view_auto_falls_back_to_the_other_backend) {
