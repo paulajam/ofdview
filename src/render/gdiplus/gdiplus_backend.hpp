@@ -4,6 +4,7 @@
 // object drawing into it, blitted to the window's device context once the frame is done -- so a
 // frame reaches the screen whole or not at all. There is no device behind it to lose: a surface
 // that fails is one GDI+ would not make, and recover() makes it again.
+// The surface presents the frame's RGB with alpha ignored, matching the Direct2D target.
 //
 // Everything is drawn in pixels. Every canvas this backend makes works in UnitPixel, and the
 // DIP-to-pixel scale is the window's dpi / 96, which paint() applies to a page's placement: from
@@ -43,6 +44,10 @@ class GdiPlusBackend final : public Backend {
   bool resize(int width_px, int height_px, unsigned dpi) override;
 
   std::int32_t paint(const Frame& frame) override;
+  // True for every non-zero status, not only for a lost device: a GDI+ surface failure is the only
+  // kind a frame comes back with, so the control's one recover() + repaint is the right answer to
+  // all of them and a permanent failure is still reported by that repaint. A backend with a real
+  // device must not copy this: it has failures that recovering cannot fix.
   bool lost(std::int32_t status) const noexcept override;
   void recover() override;
 

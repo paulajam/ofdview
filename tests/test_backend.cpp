@@ -76,6 +76,17 @@ struct Direct2dRefusal {
   ~Direct2dRefusal() { set_backend_probe_for_testing(nullptr); }
 };
 
+// Refuses GDI+ and nothing else, for as long as it exists: the probe that tells a GdiPlus request
+// apart from a Direct2D one that fell back.
+struct GdiPlusRefusal {
+  GdiPlusRefusal() {
+    set_backend_probe_for_testing(+[](BackendKind kind) { return kind != BackendKind::GdiPlus; });
+  }
+  GdiPlusRefusal(const GdiPlusRefusal&) = delete;
+  GdiPlusRefusal& operator=(const GdiPlusRefusal&) = delete;
+  ~GdiPlusRefusal() { set_backend_probe_for_testing(nullptr); }
+};
+
 // The harness's font provider, on the device the harness draws with: the backend brings its own,
 // so a text run compared across the two is two providers and two devices drawing the same glyphs.
 ofd::render::FontProvider& harness_fonts() {
@@ -416,6 +427,23 @@ TEST(gdiplus_is_the_fallback_when_direct2d_is_refused) {
   CHECK(!refused_error.empty());
 }
 
+TEST(gdiplus_never_falls_back) {
+  // GDI+ is the end of the fallback chain: a host that names it and allows a fallback still gets
+  // GDI+ or nothing, never Direct2D. With Direct2D allowed by the probe, only the GdiPlus request
+  // can be refused here -- so nullptr is create() refusing to hand back the other backend.
+  const GdiPlusRefusal refused_gdiplus;
+  std::string error;
+  CHECK(create(BackendKind::GdiPlus, true, &error) == nullptr);
+  CHECK(!error.empty());
+
+  // The same request on the same probe, named Direct2D: the probe allows it, so the fallback the
+  // GdiPlus request must not take is reachable and works.
+  std::string direct2d_error;
+  const std::unique_ptr<Backend> direct2d = create(BackendKind::Direct2D, false, &direct2d_error);
+  REQUIRE(direct2d != nullptr);
+  CHECK(direct2d->kind() == BackendKind::Direct2D);
+}
+
 TEST(gdiplus_backend_paints_the_background) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
@@ -446,6 +474,33 @@ TEST(gdiplus_backend_paints_the_background) {
   CHECK_EQ(surface.pixels.size(),
            static_cast<std::size_t>(surface.stride) * static_cast<std::size_t>(surface.height));
   CHECK_EQ(count_pixels_of(surface, 0, 255, 0), 64 * 48);
+}
+
+TEST(gdiplus_backend_presents_an_alpha_zero_background_opaque) {
+  // A host that zeroes its options struct leaves background_argb at 0x00000000, so the frame's
+  // background arrives with no alpha. The surface is PixelFormat32bppPARGB and the window blit
+  // composites it source-over, while the Direct2D target ignores alpha outright: clearing with
+  // the alpha as given would make the two backends disagree, and alpha 0 would present nothing of
+  // the frame at all. So the background is cleared opaque and the RGB is what reaches the surface.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  REQUIRE(backend != nullptr);
+  auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
+
+  REQUIRE(backend->attach(host.get(), 32, 24, 96));
+  // 0x00123456: transparent, and a colour no default in the backend could have produced.
+  const Frame transparent_frame{std::span<const PagePlacement>(), 0x00123456u};
+  CHECK_EQ(backend->paint(transparent_frame), 0);
+
+  Bitmap surface;
+  REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 32);
+  CHECK_EQ(surface.height, 24);
+  // count_pixels_of also demands alpha 255, so this is the colour and the opacity both.
+  CHECK_EQ(count_pixels_of(surface, 0x56, 0x34, 0x12), 32 * 24);
 }
 
 TEST(gdiplus_export_empty_list_is_white) {

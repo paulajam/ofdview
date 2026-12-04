@@ -207,8 +207,11 @@ std::int32_t GdiPlusBackend::paint(const Frame& frame) {
   if (status == Gdiplus::Ok) {
     // The frame starts from its background: the pages are drawn over it in paint order, each one
     // at placement * dpi_ / 96 pixels -- a placement is DIP-to-DIP and this canvas is in pixels.
+    // The background is cleared opaque whatever alpha the frame carries, because the surface is
+    // presented with its alpha ignored (the Direct2D target ignores it too): a host that zeroed
+    // its options struct would otherwise present nothing, or blend stale content in.
     // No page of a frame is drawn on the surface yet: the background is the whole of it.
-    status = surface_->canvas->Clear(Gdiplus::Color(frame.background_bgra));
+    status = surface_->canvas->Clear(Gdiplus::Color(frame.background_bgra | 0xFF000000u));
   }
   if (status != Gdiplus::Ok) {
     return status_of(status);
