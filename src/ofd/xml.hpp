@@ -83,4 +83,11 @@ std::vector<pugi::xml_node> children(pugi::xml_node n, std::string_view ns,
 // xml:space="preserve", which descendants inherit (xml:space="default" ends it).
 std::string text(pugi::xml_node n);
 
+// The same character data exactly as written, whitespace included. This is for elements whose
+// content is a string in the schema's own sense -- `xs:string` preserves whitespace -- and where a
+// leading or trailing space carries meaning. OFD's `TextCode` is the one that matters: a run
+// written as " AI " uses the spaces to set the Latin apart from the CJK, and its `DeltaX` list has
+// an advance for every one of them, so trimming the text shifts every advance by a character.
+std::string text_exact(pugi::xml_node n);
+
 }  // namespace ofd::xml

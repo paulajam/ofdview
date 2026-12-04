@@ -243,6 +243,14 @@ std::vector<pugi::xml_node> children(pugi::xml_node n, std::string_view ns,
 }
 
 std::string text(pugi::xml_node n) {
+  std::string value = text_exact(n);
+  if (!preserves_space(n)) {
+    trim(value);
+  }
+  return value;
+}
+
+std::string text_exact(pugi::xml_node n) {
   std::string value;
   for (pugi::xml_node candidate = n.first_child(); candidate;
        candidate = candidate.next_sibling()) {
@@ -251,9 +259,6 @@ std::string text(pugi::xml_node n) {
     if (candidate.type() == pugi::node_pcdata || candidate.type() == pugi::node_cdata) {
       value += candidate.value();
     }
-  }
-  if (!preserves_space(n)) {
-    trim(value);
   }
   return value;
 }

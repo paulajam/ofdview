@@ -1428,3 +1428,21 @@ TEST(content_parses_template_references) {
   CHECK_EQ(page.templates[3].id, std::string("5"));
   CHECK(page.templates[3].order == ofd::PaintOrder::Body);
 }
+
+TEST(content_keeps_the_spaces_around_a_text_code) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\">"
+      "<ofd:TextCode> AI </ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  REQUIRE(text->codes.size() == std::size_t{1});
+  CHECK_EQ(text->codes[0].text, std::string(" AI "));
+}

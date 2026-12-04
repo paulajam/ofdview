@@ -313,7 +313,10 @@ Paint text_fill(pugi::xml_node n, const DrawParamRes* draw_param, const Resource
 
 TextCode parse_text_code(pugi::xml_node n) {
   TextCode code;
-  code.text = xml::text(n);
+  // Whitespace is part of the run: OFD's TextCode is `xs:string`, which preserves it, and a run
+  // written as " AI " has an advance for the leading and trailing space in `DeltaX`. Trimming it
+  // would apply the space's advance to the first real character, shifting the whole run.
+  code.text = xml::text_exact(n);
   read_real_attr(n, "X", code.x);
   read_real_attr(n, "Y", code.y);
   // A list with one dropped entry would shift every later glyph, so an unusable DeltaX is

@@ -516,3 +516,20 @@ TEST(layout_background_template_paints_first) {
   CHECK_EQ(list.width_dip, ofd::mm_to_dip(210.0f));
   CHECK_EQ(list.height_dip, ofd::mm_to_dip(140.0f));
 }
+
+TEST(layout_keeps_the_spaces_a_text_code_is_written_with) {
+  // " AI " as a producer writes it: the leading space has its own advance in DeltaX, and the run
+  // must lay out four characters so the Latin starts where the space ends. Trimming the text
+  // would apply the space's advance to 'A' and put 'I' inside it.
+  TextCode text_code = code(" AI ");
+  text_code.delta_x_mm = {0.3f, 0.6f, 0.2f};
+  const DisplayList list = layout_text(text_object({text_code}));
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->utf8, std::string(" AI "));
+  REQUIRE(run->advances_dip.size() == std::size_t{4});
+  CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(0.3f));
+  CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(0.6f));
+  CHECK_EQ(run->advances_dip[2], ofd::mm_to_dip(0.2f));
+  CHECK_EQ(run->advances_dip[3], 0.0f);
+}

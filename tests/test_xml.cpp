@@ -273,3 +273,24 @@ TEST(xml_text_preserves_space_under_xml_space) {
   // concatenated in document order.
   CHECK_EQ(ofd::xml::text(ofd::xml::child(root, std::string_view{}, "e")), std::string("abcd"));
 }
+
+TEST(xml_text_exact_keeps_the_whitespace_text_trims) {
+  // OFD's TextCode is xs:string, which preserves whitespace: a run written as " AI " relies on
+  // those spaces, and its DeltaX list has an advance for each of them. text_exact is what the
+  // content layer reads such an element with; text() keeps trimming for the entry names and IDs
+  // that made trimming the rule.
+  pugi::xml_document doc;
+  load_ok(doc, "<Root><a>  pad  </a><b xml:space=\"default\">  pad  </b></Root>");
+
+  const pugi::xml_node root = ofd::xml::child(doc, std::string_view{}, "Root");
+  REQUIRE(root);
+  const pugi::xml_node a = ofd::xml::child(root, std::string_view{}, "a");
+  const pugi::xml_node b = ofd::xml::child(root, std::string_view{}, "b");
+  REQUIRE(a);
+  REQUIRE(b);
+
+  CHECK_EQ(ofd::xml::text(a), std::string("pad"));
+  CHECK_EQ(ofd::xml::text_exact(a), std::string("  pad  "));
+  // An explicit xml:space changes nothing for the exact reader: it never trims.
+  CHECK_EQ(ofd::xml::text_exact(b), std::string("  pad  "));
+}
