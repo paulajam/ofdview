@@ -34,6 +34,8 @@ namespace {
 
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
+using ofd::ImageItem;
+using ofd::ImageRequest;
 using ofd::PathItem;
 using ofd::PathSeg;
 using ofd::render::Backend;
@@ -138,6 +140,25 @@ DisplayList ink_page() {
   return list;
 }
 
+// One page with a path, an image and a line of text on it: one item of each kind the two backends
+// rasterise differently, so comparing what each drew is comparing all three.
+DisplayList mixed_page() {
+  DisplayList list;
+  list.width_dip = 200.0f;
+  list.height_dip = 200.0f;
+  list.items.push_back(filled_rect(10.0f, 10.0f, 70.0f, 50.0f, kRed));
+  list.images.push_back(ImageRequest{"Image_0", ofd::test::encode_png_red_4x4()});
+  ImageItem image;
+  image.image_index = 0;
+  image.dest_x = 100.0f;
+  image.dest_y = 10.0f;
+  image.dest_w = 64.0f;
+  image.dest_h = 64.0f;
+  list.items.push_back(image);
+  list.items.push_back(text_run("Page", 24.0f, 12.0f, 160.0f));
+  return list;
+}
+
 // The four bytes of pixel (x, y) in a backend bitmap, whose rows are `stride` bytes apart.
 const std::uint8_t* pixel_at(const Bitmap& bitmap, int x, int y) {
   if (x < 0 || y < 0 || x >= bitmap.width || y >= bitmap.height || bitmap.stride <= 0) {
@@ -186,6 +207,38 @@ int count_ink(const Bitmap& bitmap) {
     }
   }
   return count;
+}
+
+// Where a page's contents ended up: the box around everything that is not the white canvas. Colour
+// is not part of it -- a red path and a blue one are both ink on a page -- because the question is
+// where the contents are, which is what two rasterisers have to agree about.
+struct InkBounds {
+  int left{0};
+  int top{0};
+  int right{-1};
+  int bottom{-1};
+  bool empty() const { return right < left || bottom < top; }
+};
+
+InkBounds ink_bounds(const ofd::test::Bitmap& bitmap) {
+  InkBounds box;
+  for (int y = 0; y < bitmap.h; ++y) {
+    for (int x = 0; x < bitmap.w; ++x) {
+      const std::uint8_t* const pixel = bitmap.at(x, y);
+      if (pixel == nullptr || (pixel[0] >= 250 && pixel[1] >= 250 && pixel[2] >= 250)) {
+        continue;
+      }
+      if (box.empty()) {
+        box = InkBounds{x, y, x, y};
+      } else {
+        box.left = x < box.left ? x : box.left;
+        box.top = y < box.top ? y : box.top;
+        box.right = x > box.right ? x : box.right;
+        box.bottom = y > box.bottom ? y : box.bottom;
+      }
+    }
+  }
+  return box;
 }
 
 // The pixels of a backend bitmap whose blue, green, red and alpha bytes are all exactly the given
@@ -409,6 +462,37 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_a_device_without_render_ob
 
   backend.set_rebuild_failure_for_testing(false);
   CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_draw_the_same_page) {
+  // The claim the two backends make for each other (README, "Render backends"): they do not paint
+  // identical pixels, but they put the same document in the same place. One list carrying a path,
+  // an image and a text run is exported at the same scale through each backend; both have to draw
+  // something, and what they drew has to sit in the same box on the page. It needs both backends,
+  // so it carries the marker of the one the GDI+ entry skips.
+  constexpr float kScale = 1.0f;
+  const DisplayList list = mixed_page();
+  const ofd::test::Bitmap direct2d =
+      ofd::test::render_page_with(BackendKind::Direct2D, list, kScale);
+  const ofd::test::Bitmap gdiplus =
+      ofd::test::render_page_with(BackendKind::GdiPlus, list, kScale);
+  REQUIRE(direct2d.w == gdiplus.w);
+  REQUIRE(direct2d.h == gdiplus.h);
+
+  const InkBounds direct2d_box = ink_bounds(direct2d);
+  const InkBounds gdiplus_box = ink_bounds(gdiplus);
+  // Two blank canvases would agree on everything: the page has to carry what it was given.
+  CHECK(!direct2d_box.empty());
+  CHECK(!gdiplus_box.empty());
+
+  // 5% of the page extent: two rasterisers can hide a pixel or two of antialiasing inside an edge,
+  // while a scale, an origin or an item's placement they disagree about is many times that.
+  const float extent_dip = list.width_dip > list.height_dip ? list.width_dip : list.height_dip;
+  const int tolerance = static_cast<int>(std::lround(extent_dip * kScale * 0.05f));
+  CHECK(std::abs(direct2d_box.left - gdiplus_box.left) <= tolerance);
+  CHECK(std::abs(direct2d_box.top - gdiplus_box.top) <= tolerance);
+  CHECK(std::abs(direct2d_box.right - gdiplus_box.right) <= tolerance);
+  CHECK(std::abs(direct2d_box.bottom - gdiplus_box.bottom) <= tolerance);
 }
 
 // ---------------------------------------------------------------------------------------------
