@@ -323,7 +323,7 @@ TEST(view_create_child_of_message_window) {
   CHECK(second == nullptr);
 }
 
-TEST(view_destroy_after_host_destroys_window) {
+TEST_REQUIRES_BACKEND(Direct2D, view_destroy_after_host_destroys_window) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
@@ -418,7 +418,7 @@ TEST(view_zoom_clamped) {
   CHECK_EQ(ofd_view_zoom(view.get()), 2.0f);
 }
 
-TEST(view_render_matches_offscreen_render) {
+TEST_REQUIRES_BACKEND(Direct2D, view_render_matches_offscreen_render) {
   MessageWindow host;
   ofd_view_options options{};
   options.struct_size = static_cast<std::uint32_t>(sizeof options);
@@ -529,7 +529,7 @@ TEST(view_forwarded_dpi_change_moves_no_window) {
   CHECK_EQ(view.core()->dpi_scale(), 1.5f);
 }
 
-TEST(view_device_lost_recreates_target) {
+TEST_REQUIRES_BACKEND(Direct2D, view_device_lost_recreates_target) {
   MessageWindow host;
   View view(host.get());
   REQUIRE(view.get() != nullptr);
@@ -630,7 +630,7 @@ TEST(view_device_loss_codes) {
   CHECK(!ofd::ui::is_device_lost(D2DERR_UNSUPPORTED_OPERATION));
 }
 
-TEST(view_failed_paint_asks_for_another_frame) {
+TEST_REQUIRES_BACKEND(Direct2D, view_failed_paint_asks_for_another_frame) {
   // A visible host, because an update region exists only while the window is visible and the
   // retry is exactly that: a region the control asked for again.
   MessageWindow host(true);
@@ -733,7 +733,7 @@ TEST(view_paints_background_template_before_page_content) {
   CHECK_EQ(page_item->segs[0].x[1], 0.0f);
 }
 
-TEST(view_paints_through_its_backend) {
+TEST_REQUIRES_BACKEND(Direct2D, view_paints_through_its_backend) {
   // The control's paint path holds no rasteriser object of its own: the pages it shows are handed
   // to its backend, and the ink that comes out of an export is the backend's. A frame that goes
   // through the real backend reports nothing, and the same page rendered through it -- the two

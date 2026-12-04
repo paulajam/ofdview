@@ -78,4 +78,12 @@ if(MSVC)
 endif()
 
 enable_testing()
-add_test(NAME ofdview_tests COMMAND ofdview_tests)
+# The same cases under both backends, over one executable: the control's semantics -- pages, paging,
+# zoom, export, events -- have to hold whichever rasteriser is behind them. OFDVIEW_BACKEND is what a
+# control created with OFD_BACKEND_AUTO resolves to, so every test that does not name a backend
+# itself paints through the backend of the entry it is in. The cases that assert on Direct2D's own
+# objects carry a Direct2D marker and are skipped in the GDI+ entry, which prints how many.
+add_test(NAME ofdview_tests_direct2d COMMAND ofdview_tests)
+set_tests_properties(ofdview_tests_direct2d PROPERTIES ENVIRONMENT "OFDVIEW_BACKEND=direct2d")
+add_test(NAME ofdview_tests_gdiplus COMMAND ofdview_tests --skip-backend direct2d)
+set_tests_properties(ofdview_tests_gdiplus PROPERTIES ENVIRONMENT "OFDVIEW_BACKEND=gdiplus")

@@ -772,7 +772,7 @@ TEST(view_create_with_the_gdiplus_backend) {
   CHECK(exported_ink(view) > 0);
 }
 
-TEST(view_create_with_the_direct2d_backend) {
+TEST_REQUIRES_BACKEND(Direct2D, view_create_with_the_direct2d_backend) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
   const ofd_view_options options = options_for(OFD_BACKEND_DIRECT2D);
@@ -783,7 +783,7 @@ TEST(view_create_with_the_direct2d_backend) {
   CHECK(exported_ink(view) > 0);
 }
 
-TEST(view_backend_reports_the_selection) {
+TEST_REQUIRES_BACKEND(Direct2D, view_backend_reports_the_selection) {
   // AUTO is resolved when the control is created, so the query answers with the backend that was
   // chosen and never with AUTO; a request that names one is answered with that one.
   MessageWindow automatic_host;
@@ -874,23 +874,23 @@ TEST(view_auto_falls_back_to_the_other_backend) {
 
 TEST(view_old_options_struct_means_auto) {
   // A caller built against a header that predates `backend` allocates a structure that ends before
-  // it, so the field past struct_size must not be read. Refusing GDI+ is what makes the difference
-  // visible: were the field read, the request would be an explicit GDI+ one and come back
-  // OFD_E_BACKEND_UNAVAILABLE; it is not read, so the control decides for itself and Direct2D is
-  // what it gets.
-  const GdiPlusRefusal refused_gdiplus;
+  // it, so the field past struct_size must not be read -- the memory there holds whatever the caller
+  // happens to have. Refusing Direct2D is what makes the difference visible, whichever backend this
+  // run calls its own: were the field read, the request would name Direct2D explicitly and come back
+  // OFD_E_BACKEND_UNAVAILABLE; unread, it is AUTO, which takes the fallback GDI+ offers.
+  const Direct2dRefusal refused_direct2d;
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
   ofd_view_options old{};
   old.struct_size = static_cast<std::uint32_t>(offsetof(ofd_view_options, backend));
   old.background_argb = 0xFFFFFFFFu;
   old.page_gap_dip = 12;
-  // Written all the same, because the caller's allocation may hold anything past its struct_size.
-  old.backend = static_cast<std::uint32_t>(OFD_BACKEND_GDIPLUS);
+  // Written all the same, the way a field past a caller's struct_size holds something.
+  old.backend = static_cast<std::uint32_t>(OFD_BACKEND_DIRECT2D);
   View view(host.get(), &old);
   REQUIRE(view.status() == OFD_OK);
   REQUIRE(view.get() != nullptr);
-  CHECK_EQ(backend_text(ofd_view_backend(view.get())), "direct2d");
+  CHECK_EQ(backend_text(ofd_view_backend(view.get())), "gdiplus");
 }
 
 TEST(view_semantics_hold_on_gdiplus) {

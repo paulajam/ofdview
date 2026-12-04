@@ -433,7 +433,7 @@ TEST(view_degraded_fonts_are_reported_per_page) {
   CHECK(view.core()->page_list(1).degraded_font_count > 0);
 }
 
-TEST(view_destroy_during_no_paint_is_safe) {
+TEST_REQUIRES_BACKEND(Direct2D, view_destroy_during_no_paint_is_safe) {
   // A control that was created, opened and sized but never painted: no swap chain, no target and
   // no laid-out frame behind it, and destroying it has to be as safe as destroying one that has
   // been on screen.

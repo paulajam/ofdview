@@ -71,7 +71,7 @@ void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 }  // namespace
 
-TEST(font_provider_loads_embedded_ttf_from_memory) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_loads_embedded_ttf_from_memory) {
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
@@ -94,7 +94,7 @@ TEST(font_provider_loads_embedded_ttf_from_memory) {
   CHECK(draws_something(provider, choice));
 }
 
-TEST(font_provider_falls_back_to_system_family) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_falls_back_to_system_family) {
   FontProvider provider(shared_device());
   const FontChoice choice = provider.choose("Segoe UI", false, false);
   if (!choice.family.empty() && choice.family != "Segoe UI") {
@@ -109,7 +109,7 @@ TEST(font_provider_falls_back_to_system_family) {
   CHECK(draws_something(provider, choice));
 }
 
-TEST(font_provider_unknown_family_marks_fallback) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_unknown_family_marks_fallback) {
   FontProvider provider(shared_device());
 
   // A family no document can be asking for: the provider has to name something drawable
@@ -127,7 +127,7 @@ TEST(font_provider_unknown_family_marks_fallback) {
   CHECK(!again.family.empty());
 }
 
-TEST(font_provider_embedded_without_cmap_degrades) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_degrades) {
   FontProvider provider(shared_device());
   provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap());
 
@@ -142,7 +142,7 @@ TEST(font_provider_embedded_without_cmap_degrades) {
   CHECK(draws_something(provider, choice));
 }
 
-TEST(font_provider_remembers_a_font_it_refused) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_remembers_a_font_it_refused) {
   FontProvider provider(shared_device());
   const std::vector<std::byte> broken = ofd::test::make_minimal_ttf_without_cmap();
 
@@ -157,7 +157,7 @@ TEST(font_provider_remembers_a_font_it_refused) {
   CHECK_EQ(provider.degraded_count(), after_first);
 }
 
-TEST(font_provider_missing_glyphs_use_the_fallback_chain) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_glyphs_use_the_fallback_chain) {
   // A font that loads but cannot draw the run's characters -- the usual state of an embedded
   // subset -- has to be rescued per run, not just per family: the run asks for the embedded
   // font by name, so choose() has no reason to leave it.
@@ -189,7 +189,7 @@ TEST(font_provider_missing_glyphs_use_the_fallback_chain) {
   }
 }
 
-TEST(font_provider_missing_font_file_keeps_going) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_font_file_keeps_going) {
   FontProvider provider(shared_device());
 
   // The package named a font but shipped nothing, and what it shipped is not a font at all.
@@ -210,7 +210,7 @@ TEST(font_provider_missing_font_file_keeps_going) {
   CHECK(draws_something(provider, garbage));
 }
 
-TEST(font_provider_offsets_y_move_glyphs) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_offsets_y_move_glyphs) {
   // The item's per-character downward offsets become DWRITE_GLYPH_OFFSET ascender offsets,
   // which run the other way: a glyph moved 10 DIP down carries -10.
   FontProvider provider(shared_device());
@@ -229,7 +229,7 @@ TEST(font_provider_offsets_y_move_glyphs) {
   CHECK_EQ(shaped.glyph_offsets[2].ascenderOffset, -25.0f);
 }
 
-TEST(font_provider_keeps_a_negative_advance) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
   // OFD clears a password row with a negative advance, so a zero advance may mean "ask the
   // font" but a negative one is a real movement back to the left margin.
   FontProvider provider(shared_device());

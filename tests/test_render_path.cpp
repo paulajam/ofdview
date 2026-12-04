@@ -117,7 +117,7 @@ Bounds bounds_of(const Bitmap& b, int r, int g, int bl) {
 
 }  // namespace
 
-TEST(render_device_creates) {
+TEST_REQUIRES_BACKEND(Direct2D, render_device_creates) {
   ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
   CHECK(device.factory() != nullptr);
   CHECK(device.context() != nullptr);
@@ -126,7 +126,7 @@ TEST(render_device_creates) {
   device.end_draw();
 }
 
-TEST(render_device_exposes_what_it_was_built_from) {
+TEST_REQUIRES_BACKEND(Direct2D, render_device_exposes_what_it_was_built_from) {
   // A window is painted through the context, but its swap chain and back-buffer target have
   // to be made from the same device objects: IDXGIFactory2::CreateSwapChainForHwnd refuses
   // a swap chain built from another DXGI device, and a target on another ID2D1Device is a
@@ -165,7 +165,7 @@ TEST(render_device_exposes_what_it_was_built_from) {
   CHECK(from_d3d.Get() == device.dxgi_device());
 }
 
-TEST(render_null_target_throws_render_error) {
+TEST_REQUIRES_BACKEND(Direct2D, render_null_target_throws_render_error) {
   ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
   ofd::render::D2dRenderer renderer(device);
   bool thrown = false;
@@ -177,7 +177,7 @@ TEST(render_null_target_throws_render_error) {
   CHECK(thrown);
 }
 
-TEST(render_filled_rect_center_pixel) {
+TEST_REQUIRES_BACKEND(Direct2D, render_filled_rect_center_pixel) {
   DisplayList list = canvas();
   list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
 
@@ -194,7 +194,7 @@ TEST(render_filled_rect_center_pixel) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
 }
 
-TEST(render_outside_clip_is_white) {
+TEST_REQUIRES_BACKEND(Direct2D, render_outside_clip_is_white) {
   DisplayList list = canvas();
   ClipItem clip;
   clip.segs = rect_segs(20, 20, 60, 60);
@@ -216,7 +216,7 @@ TEST(render_outside_clip_is_white) {
   CHECK_EQ(count_pixels_near(doubled, 255, 0, 0, kTol), 80 * 80);
 }
 
-TEST(render_stroke_width_one_pixel_line) {
+TEST_REQUIRES_BACKEND(Direct2D, render_stroke_width_one_pixel_line) {
   DisplayList list = canvas();
   PathItem line;
   // Half-pixel centre so a one-DIP stroke covers exactly one row of pixels.
@@ -233,7 +233,7 @@ TEST(render_stroke_width_one_pixel_line) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 80);
 }
 
-TEST(render_even_odd_fill_rule) {
+TEST_REQUIRES_BACKEND(Direct2D, render_even_odd_fill_rule) {
   // One path with two clockwise subpaths: nonzero winds up solid, alternate leaves the
   // middle of the inner rectangle empty.
   PathItem path;
@@ -256,7 +256,7 @@ TEST(render_even_odd_fill_rule) {
   CHECK(is_white(holed, 5, 50));
 }
 
-TEST(render_dash_pattern_produces_gaps) {
+TEST_REQUIRES_BACKEND(Direct2D, render_dash_pattern_produces_gaps) {
   DisplayList list = canvas();
   PathItem line;
   line.segs = line_segs(10, 50.5f, 90);
@@ -285,7 +285,7 @@ TEST(render_dash_pattern_produces_gaps) {
   CHECK(is_white(bitmap, 86, 50));
 }
 
-TEST(render_path_ctm_scales_dash_lengths) {
+TEST_REQUIRES_BACKEND(Direct2D, render_path_ctm_scales_dash_lengths) {
   // The CTM scales the dash lengths with the geometry: the same one-DIP 4-on/4-off line
   // under a 2x CTM has to show eight painted and eight bare DIP per period, not four.
   DisplayList list = canvas();
@@ -321,7 +321,7 @@ TEST(render_path_ctm_scales_dash_lengths) {
   CHECK_EQ(flips, 9);
 }
 
-TEST(render_odd_dash_array_repeats_the_whole_array) {
+TEST_REQUIRES_BACKEND(Direct2D, render_odd_dash_array_repeats_the_whole_array) {
   // A three-length dash list alternates dash and gap, so the whole array repeating is what makes
   // the picture: on 4, off 2, on 1, off 4, on 2, off 1 -- the array's seven DIP -- and then from
   // the top again. That is how SVG, PDF and OFD read the list; pairing the dangling length with
@@ -373,7 +373,7 @@ TEST(render_odd_dash_array_repeats_the_whole_array) {
   CHECK_EQ(flips, 33);
 }
 
-TEST(render_one_component_fill_is_gray) {
+TEST_REQUIRES_BACKEND(Direct2D, render_one_component_fill_is_gray) {
   // OFD writes a gray colour as one component; the content layer reads it as Gray and the layout
   // packs it with the component on all three channels, so the page shows mid-grey ink. Reading
   // the single number as an RGB triple would leave every channel at 0 and paint opaque black.
@@ -399,7 +399,7 @@ TEST(render_one_component_fill_is_gray) {
   CHECK(count_pixels_near(bitmap, 128, 128, 128, kTol) > 0);
 }
 
-TEST(render_non_finite_ctm_paints_nothing) {
+TEST_REQUIRES_BACKEND(Direct2D, render_non_finite_ctm_paints_nothing) {
   // A CTM that is not finite cannot place the path anywhere, so the item is dropped just
   // like one with a non-finite coordinate -- no NaN reaches the rasteriser. Every slot of
   // the SVG matrix, with both ways a value stops being finite.
@@ -420,7 +420,7 @@ TEST(render_non_finite_ctm_paints_nothing) {
   }
 }
 
-TEST(render_empty_clip_masks_everything) {
+TEST_REQUIRES_BACKEND(Direct2D, render_empty_clip_masks_everything) {
   // A clip with no geometry is a boundary nothing can be inside: it masks the whole page
   // out instead of turning into an unmasked layer that shows everything.
   DisplayList list = canvas();
@@ -434,7 +434,7 @@ TEST(render_empty_clip_masks_everything) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
 }
 
-TEST(render_non_finite_clip_masks_everything) {
+TEST_REQUIRES_BACKEND(Direct2D, render_non_finite_clip_masks_everything) {
   // A clip no rasteriser can trust must never reveal content outside it, so an unrepairable
   // one masks everything out as well.
   DisplayList list = canvas();
@@ -451,7 +451,7 @@ TEST(render_non_finite_clip_masks_everything) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
 }
 
-TEST(render_scale_2x_doubles_geometry) {
+TEST_REQUIRES_BACKEND(Direct2D, render_scale_2x_doubles_geometry) {
   DisplayList list = canvas();
   list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
 
@@ -472,14 +472,14 @@ TEST(render_scale_2x_doubles_geometry) {
   CHECK(std::abs(doubled.top - 2 * unit_scale.top) <= kTol);
 }
 
-TEST(render_empty_display_list_is_blank) {
+TEST_REQUIRES_BACKEND(Direct2D, render_empty_display_list_is_blank) {
   const Bitmap bitmap = render_display_list(canvas(), 1.0f);
 
   CHECK_EQ(bitmap.w, 100);
   CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
 }
 
-TEST(render_path_ctm_scales_geometry) {
+TEST_REQUIRES_BACKEND(Direct2D, render_path_ctm_scales_geometry) {
   DisplayList list = canvas();
   PathItem path = filled_rect(5, 5, 25, 25, kRed);
   path.transform[0] = 2.0f;
@@ -497,7 +497,7 @@ TEST(render_path_ctm_scales_geometry) {
   CHECK(is_white(bitmap, 5, 5));
 }
 
-TEST(render_path_ctm_scales_stroke_width) {
+TEST_REQUIRES_BACKEND(Direct2D, render_path_ctm_scales_stroke_width) {
   DisplayList list = canvas();
   PathItem line;
   line.segs = line_segs(5, 25, 35);
@@ -518,7 +518,7 @@ TEST(render_path_ctm_scales_stroke_width) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 60 * 2);
 }
 
-TEST(render_clip_pop_without_push_is_ignored) {
+TEST_REQUIRES_BACKEND(Direct2D, render_clip_pop_without_push_is_ignored) {
   DisplayList list = canvas();
   list.items.push_back(ClipPopItem{});
   list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
@@ -529,7 +529,7 @@ TEST(render_clip_pop_without_push_is_ignored) {
   CHECK(is_white(bitmap, 5, 5));
 }
 
-TEST(render_unclosed_clip_is_popped_at_end) {
+TEST_REQUIRES_BACKEND(Direct2D, render_unclosed_clip_is_popped_at_end) {
   DisplayList list = canvas();
   ClipItem clip;
   clip.segs = rect_segs(20, 20, 60, 60);
@@ -545,7 +545,7 @@ TEST(render_unclosed_clip_is_popped_at_end) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
 }
 
-TEST(render_draw_composes_caller_translate) {
+TEST_REQUIRES_BACKEND(Direct2D, render_draw_composes_caller_translate) {
   // A control paints one page after another by pre-translating the target and asking the
   // renderer for that page. The renderer's DIP-to-pixel scale has to compose with the
   // caller's transform rather than replace it, or every page lands on the first one.

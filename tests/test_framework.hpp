@@ -7,6 +7,10 @@
 // the process exit code. A failed assertion is recorded and reported, it never
 // aborts the whole run; REQUIRE only skips the rest of the current case.
 //
+// A case may also say which render backend it needs (TEST_REQUIRES_BACKEND): a run told to skip
+// that backend -- `--skip-backend direct2d` -- reports the case as skipped instead of running it,
+// and says at the end how many it skipped. That is how the same binary covers both backends.
+//
 // Header-only on purpose: every test translation unit links the same registry
 // instance through Registry::instance(), so adding tests needs no build glue.
 
@@ -21,9 +25,26 @@ namespace ofd::test {
 
 using TestFn = void (*)();
 
+// The backend a case needs, spelled the way ofd::render::to_string() spells it: one word per
+// backend, so a marker and the --skip-backend that answers it cannot disagree. The harness names the
+// two itself instead of including the render layer's header, which would put windows.h in every
+// test translation unit.
+enum class Backend { Direct2D, GdiPlus };
+
+inline const char* backend_name(Backend backend) noexcept {
+  return backend == Backend::Direct2D ? "direct2d" : "gdiplus";
+}
+
+// Whether `name` is a backend --skip-backend may take.
+inline bool is_backend_name(const char* name) noexcept {
+  return name != nullptr && (std::strcmp(name, "direct2d") == 0 || std::strcmp(name, "gdiplus") == 0);
+}
+
 struct Case {
   const char* name;
   TestFn fn;
+  // The backend the case needs, or null for one that runs under any of them.
+  const char* backend;
 };
 
 // Thrown by REQUIRE so the remainder of the current case is skipped.
@@ -33,8 +54,10 @@ class Registry {
  public:
   static Registry& instance();
 
-  void add(const char* name, TestFn fn);
-  int run_all(const char* filter);
+  void add(const char* name, TestFn fn, const char* backend);
+  // Runs the cases whose name contains `filter` -- every case when it is null or empty -- except
+  // the ones that need `skip_backend`, which are reported and counted as skipped.
+  int run_all(const char* filter, const char* skip_backend);
 
   void record_failure(const std::string& message, const char* file, int line);
 
@@ -46,10 +69,13 @@ class Registry {
   int case_failures_ = 0;
   int total_failures_ = 0;
   int run_count_ = 0;
+  int skipped_count_ = 0;
 };
 
 struct Registrar {
-  Registrar(const char* name, TestFn fn) { Registry::instance().add(name, fn); }
+  Registrar(const char* name, TestFn fn, const char* backend) {
+    Registry::instance().add(name, fn, backend);
+  }
 };
 
 inline Registry& Registry::instance() {
@@ -57,7 +83,9 @@ inline Registry& Registry::instance() {
   return registry;
 }
 
-inline void Registry::add(const char* name, TestFn fn) { cases_.push_back(Case{name, fn}); }
+inline void Registry::add(const char* name, TestFn fn, const char* backend) {
+  cases_.push_back(Case{name, fn, backend});
+}
 
 inline void Registry::begin_case() { case_failures_ = 0; }
 
@@ -68,10 +96,16 @@ inline void Registry::record_failure(const std::string& message, const char* fil
   std::printf("  FAIL %s:%d: %s\n", file, line, message.c_str());
 }
 
-inline int Registry::run_all(const char* filter) {
+inline int Registry::run_all(const char* filter, const char* skip_backend) {
   const bool filter_active = filter != nullptr && filter[0] != '\0';
   for (const Case& test_case : cases_) {
     if (filter_active && std::strstr(test_case.name, filter) == nullptr) {
+      continue;
+    }
+    if (test_case.backend != nullptr && skip_backend != nullptr &&
+        std::strcmp(test_case.backend, skip_backend) == 0) {
+      ++skipped_count_;
+      std::printf("[ SKIP ] %s (requires the %s backend)\n", test_case.name, test_case.backend);
       continue;
     }
     ++run_count_;
@@ -93,6 +127,9 @@ inline int Registry::run_all(const char* filter) {
     }
   }
   std::printf("%d tests, %d failures\n", run_count_, total_failures_);
+  if (skipped_count_ > 0) {
+    std::printf("%d tests skipped: this run is not the %s backend's\n", skipped_count_, skip_backend);
+  }
   return total_failures_ == 0 ? 0 : 1;
 }
 
@@ -186,8 +223,19 @@ void check_eq(const Actual& actual, const Expected& expected, const char* expres
 #define TEST(case_name)                                                              \
   static void case_name();                                                           \
   namespace {                                                                        \
-  const ::ofd::test::Registrar ofd_test_registrar_##case_name(#case_name, &case_name); \
+  const ::ofd::test::Registrar ofd_test_registrar_##case_name(#case_name, &case_name, nullptr); \
   }                                                                                  \
+  static void case_name()
+
+// A case that asserts something about `backend` -- Direct2D or GdiPlus -- itself, which the
+// Backend interface does not expose, so it runs in that backend's own ctest entry and is skipped in
+// the other one.
+#define TEST_REQUIRES_BACKEND(backend, case_name)                                        \
+  static void case_name();                                                               \
+  namespace {                                                                            \
+  const ::ofd::test::Registrar ofd_test_registrar_##case_name(                             \
+      #case_name, &case_name, ::ofd::test::backend_name(::ofd::test::Backend::backend));   \
+  }                                                                                      \
   static void case_name()
 
 #define CHECK(expression) \

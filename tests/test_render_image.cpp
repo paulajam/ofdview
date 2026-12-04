@@ -86,7 +86,7 @@ bool is_blend(const Bitmap& bitmap, int x, int y) {
 
 }  // namespace
 
-TEST(render_image_placed_at_boundary) {
+TEST_REQUIRES_BACKEND(Direct2D, render_image_placed_at_boundary) {
   // An 8 x 8 picture stretched over the 40 x 20 DIP boundary at (10, 10): each of its
   // quadrants lands in one corner of the rectangle. The sides of the rectangle are
   // deliberately different, because swapping the two scale factors moves the quadrants --
@@ -123,7 +123,7 @@ TEST(render_image_placed_at_boundary) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 2), 100 * 100 - 40 * 20);
 }
 
-TEST(render_image_respects_ctm_rotation) {
+TEST_REQUIRES_BACKEND(Direct2D, render_image_respects_ctm_rotation) {
   // The picture is written in a boundary at (10, 10) to (30, 30), but the object CTM turns
   // it a quarter turn about (40, 40):
   //   (x, y) -> (-y + 80, x)
@@ -153,7 +153,7 @@ TEST(render_image_respects_ctm_rotation) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 2), 100 * 100 - 20 * 20);
 }
 
-TEST(render_image_unit_square_under_ctm) {
+TEST_REQUIRES_BACKEND(Direct2D, render_image_unit_square_under_ctm) {
   // The layout pass draws a scaled image as the object's unit square, so the item's
   // destination is mm_to_dip(1) and the CTM scales it. A 5x CTM is an 18.9 DIP square, and
   // the translation places it. The quadrants prove the picture is stretched over exactly

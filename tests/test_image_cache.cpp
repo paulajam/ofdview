@@ -32,7 +32,7 @@ constexpr std::size_t jpeg_bytes = 8u * 8u * 4u;
 
 }  // namespace
 
-TEST(image_cache_decodes_png) {
+TEST_REQUIRES_BACKEND(Direct2D, image_cache_decodes_png) {
   ImageCache cache(shared_device());
   const std::vector<std::byte> png = encode_png_red_4x4();
 
@@ -46,7 +46,7 @@ TEST(image_cache_decodes_png) {
   CHECK_EQ(cache.used_bytes(), png_bytes);
 }
 
-TEST(image_cache_decodes_jpeg) {
+TEST_REQUIRES_BACKEND(Direct2D, image_cache_decodes_jpeg) {
   ImageCache cache(shared_device());
   const std::vector<std::byte> jpeg = encode_jpeg_red_8x8();
 
@@ -58,7 +58,7 @@ TEST(image_cache_decodes_jpeg) {
   CHECK_EQ(cache.used_bytes(), jpeg_bytes);
 }
 
-TEST(image_cache_hits_do_not_redecode) {
+TEST_REQUIRES_BACKEND(Direct2D, image_cache_hits_do_not_redecode) {
   ImageCache cache(shared_device());
   const std::vector<std::byte> png = encode_png_red_4x4();
 
@@ -78,7 +78,7 @@ TEST(image_cache_hits_do_not_redecode) {
   CHECK_EQ(cache.used_bytes(), after_first + jpeg_bytes);
 }
 
-TEST(image_cache_evicts_over_budget) {
+TEST_REQUIRES_BACKEND(Direct2D, image_cache_evicts_over_budget) {
   // The cap is soft: the entry a caller is about to draw is never the one thrown away, so a
   // budget smaller than one image still draws that image, and only the older entries go.
   ImageCache cache(shared_device(), 1);
@@ -99,7 +99,7 @@ TEST(image_cache_evicts_over_budget) {
   CHECK_EQ(cache.used_bytes(), png_bytes);
 }
 
-TEST(image_cache_invalid_bytes_returns_null) {
+TEST_REQUIRES_BACKEND(Direct2D, image_cache_invalid_bytes_returns_null) {
   ImageCache cache(shared_device());
 
   // Bytes that are not an image at all are a miss, not a throw: a page whose image file is
