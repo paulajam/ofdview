@@ -28,7 +28,9 @@ namespace ofd::render {
 class D2dBackend final : public Backend {
  public:
   // `device` is the device the context, the fonts and the images are all built from, and it is
-  // the backend's from here on.
+  // the backend's from here on. Its context is put on the 96 DPI every path through the backend
+  // paints at on the way in, so a backend straight from here is configured like one that has
+  // been attached, or recovered onto a new device.
   explicit D2dBackend(std::unique_ptr<D2dDevice> device);
 
   BackendKind kind() const noexcept override;
@@ -46,13 +48,23 @@ class D2dBackend final : public Backend {
   bool render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
                    std::string* error) override;
 
+  // Test seam: while this is set, building what sits on the device -- the font provider, the
+  // image cache, the renderer -- throws, which is what a rebuild failing part-way looks like: the
+  // device made and nothing built on it. It is what provokes the state a failed recover() leaves
+  // behind, so a test can see what the paint after it reports. Read unsynchronised and set only
+  // by a test: the control is single-threaded, like the window it paints, so the seam and its
+  // reader are never on two threads at once.
+  void set_rebuild_failure_for_testing(bool fail) noexcept { rebuild_fails_for_testing_ = fail; }
+
  private:
   // The context's DIP against the caller's DIP: what the control's pages, which are measured in
   // DIP, have to be scaled by to be drawn at the window's DPI.
   float dpi_scale() const noexcept;
 
   // The device and the render targets made from it, created together and thrown away together:
-  // a target built from one device refuses the images cached on another.
+  // a target built from one device refuses the images cached on another. A build that fails part
+  // way leaves a device with nothing built on it, which paint() repairs or reports, and which a
+  // caller that has to give up answers with release_device_objects().
   void create_device_objects();
   void release_device_objects() noexcept;
   // The font provider and the image cache, rebuilt on the current device. Both are document-
@@ -81,6 +93,8 @@ class D2dBackend final : public Backend {
   int buffer_width_{0};
   int buffer_height_{0};
   unsigned dpi_{96};
+  // The test seam above; false is the production behaviour.
+  bool rebuild_fails_for_testing_{false};
 };
 
 }  // namespace ofd::render

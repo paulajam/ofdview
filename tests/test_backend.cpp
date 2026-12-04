@@ -1,21 +1,55 @@
-// Tests for backend selection: which backend create() hands back for which request, and what a
-// request it cannot satisfy reports. Nothing here paints; what a backend puts on a surface is
-// what the pixel tests and the control's own tests assert on.
+// Tests for backend selection -- which backend create() hands back for which request, and what a
+// request it cannot satisfy reports -- and for the Direct2D backend's port of the control's
+// painting, attaching and export code. Everything here runs headless: the page renders go to
+// bitmaps, and the window the surface tests attach to is a WS_POPUP that is never shown.
 
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 
+#include "ofd/display_list.hpp"
+#include "pixel.hpp"
 #include "render/backend.hpp"
+#include "render/d2d_backend.hpp"
+#include "render/d2d_device.hpp"
+#include "render/font_provider.hpp"
 #include "test_framework.hpp"
 
 namespace {
 
+using ofd::DisplayList;
+using ofd::GlyphRunItem;
+using ofd::PathItem;
+using ofd::PathSeg;
 using ofd::render::Backend;
 using ofd::render::BackendKind;
+using ofd::render::Bitmap;
+using ofd::render::D2dBackend;
+using ofd::render::D2dDevice;
+using ofd::render::Frame;
+using ofd::render::PagePlacement;
 using ofd::render::create;
 using ofd::render::set_backend_probe_for_testing;
 using ofd::render::to_string;
+using ofd::test::render_display_list;
+
+// 0xAARRGGBB, the order the display list carries.
+constexpr std::uint32_t kRed = 0xFFFF0000;
+constexpr std::uint32_t kBlue = 0xFF0000FF;
+constexpr std::uint32_t kBlack = 0xFF000000;
+
+// What the harness allows a channel to differ by: two devices drawing the same list have to
+// agree to the last bit or two of antialiasing, and a real difference in geometry is far bigger.
+constexpr int kTolerance = 2;
+
+// A pixel is ink when it is clearly darker than the white canvas: antialiased edges are neither.
+constexpr int kInkThreshold = 128;
 
 // Refuses every backend for as long as it exists, and clears the probe however the test ends: a
 // probe left in place would make every later create() in the run fail.
@@ -25,6 +59,148 @@ struct ProbeRefusal {
   ProbeRefusal& operator=(const ProbeRefusal&) = delete;
   ~ProbeRefusal() { set_backend_probe_for_testing(nullptr); }
 };
+
+// The harness's font provider, on the device the harness draws with: the backend brings its own,
+// so a text run compared across the two is two providers and two devices drawing the same glyphs.
+ofd::render::FontProvider& harness_fonts() {
+  static ofd::render::FontProvider provider(ofd::test::render_device());
+  return provider;
+}
+
+// An axis-aligned rectangle as one closed subpath: move, three lines, close.
+PathItem filled_rect(float left, float top, float right, float bottom, std::uint32_t colour) {
+  PathItem path;
+  path.segs = {
+      PathSeg{PathSeg::Kind::MoveTo, {left, top}},
+      PathSeg{PathSeg::Kind::LineTo, {right, top}},
+      PathSeg{PathSeg::Kind::LineTo, {right, bottom}},
+      PathSeg{PathSeg::Kind::LineTo, {left, bottom}},
+      PathSeg{PathSeg::Kind::Close, {}},
+  };
+  path.fill = colour;
+  return path;
+}
+
+GlyphRunItem text_run(std::string utf8, float size_dip, float origin_x, float origin_y) {
+  GlyphRunItem run;
+  run.font_family = "Segoe UI";
+  run.size_dip = size_dip;
+  run.utf8 = std::move(utf8);
+  run.origin_x = origin_x;
+  run.origin_y = origin_y;
+  run.color_bgra = kBlack;
+  return run;
+}
+
+// One page with two filled paths and a line of text on it: the two renders then have to agree
+// about geometry and glyphs, not merely about the white background they both start from.
+DisplayList ink_page() {
+  DisplayList list;
+  list.width_dip = 160.0f;
+  list.height_dip = 120.0f;
+  list.items.push_back(filled_rect(10.0f, 10.0f, 60.0f, 50.0f, kRed));
+  list.items.push_back(filled_rect(70.0f, 20.0f, 150.0f, 40.0f, kBlue));
+  list.items.push_back(text_run("Page", 24.0f, 12.0f, 90.0f));
+  return list;
+}
+
+// The four bytes of pixel (x, y) in a backend bitmap, whose rows are `stride` bytes apart.
+const std::uint8_t* pixel_at(const Bitmap& bitmap, int x, int y) {
+  if (x < 0 || y < 0 || x >= bitmap.width || y >= bitmap.height || bitmap.stride <= 0) {
+    return nullptr;
+  }
+  return bitmap.pixels.data() +
+         static_cast<std::size_t>(y) * static_cast<std::size_t>(bitmap.stride) +
+         static_cast<std::size_t>(x) * 4;
+}
+
+// Pixels whose four channels are not all within kTolerance of the reference: two blank canvases
+// would match perfectly, so every test that compares also asserts the ink below.
+int mismatched_pixels(const Bitmap& actual, const ofd::test::Bitmap& expected) {
+  int mismatched = 0;
+  for (int y = 0; y < expected.h; ++y) {
+    for (int x = 0; x < expected.w; ++x) {
+      const std::uint8_t* const drawn = pixel_at(actual, x, y);
+      const std::uint8_t* const reference = expected.at(x, y);
+      if (drawn == nullptr || reference == nullptr) {
+        ++mismatched;
+        continue;
+      }
+      for (int channel = 0; channel < 4; ++channel) {
+        if (std::abs(static_cast<int>(drawn[channel]) - static_cast<int>(reference[channel])) >
+            kTolerance) {
+          ++mismatched;
+          break;
+        }
+      }
+    }
+  }
+  return mismatched;
+}
+
+// The pixels clearly darker than the white canvas: proof that a page was drawn rather than left
+// blank.
+int count_ink(const Bitmap& bitmap) {
+  int count = 0;
+  for (int y = 0; y < bitmap.height; ++y) {
+    for (int x = 0; x < bitmap.width; ++x) {
+      const std::uint8_t* const pixel = pixel_at(bitmap, x, y);
+      if (pixel != nullptr && pixel[2] < kInkThreshold && pixel[1] < kInkThreshold &&
+          pixel[0] < kInkThreshold) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+// A hidden WS_POPUP window: a swap chain is created for a window handle, and a window that is
+// never shown needs no desktop to be on. The class is the process's, registered once.
+class HiddenWindow {
+ public:
+  HiddenWindow() {
+    if (!register_class()) {
+      return;
+    }
+    hwnd_ = ::CreateWindowExW(0, kClassName, L"", WS_POPUP, 0, 0, 320, 240, nullptr, nullptr,
+                              ::GetModuleHandleW(nullptr), nullptr);
+  }
+
+  ~HiddenWindow() {
+    if (hwnd_ != nullptr) {
+      ::DestroyWindow(hwnd_);
+    }
+  }
+
+  HiddenWindow(const HiddenWindow&) = delete;
+  HiddenWindow& operator=(const HiddenWindow&) = delete;
+
+  HWND get() const noexcept { return hwnd_; }
+
+ private:
+  static bool register_class() {
+    static const bool registered = [] {
+      WNDCLASSEXW window_class{};
+      window_class.cbSize = sizeof window_class;
+      window_class.lpfnWndProc = ::DefWindowProcW;
+      window_class.hInstance = ::GetModuleHandleW(nullptr);
+      window_class.lpszClassName = kClassName;
+      return ::RegisterClassExW(&window_class) != 0 ||
+             ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    return registered;
+  }
+
+  static constexpr wchar_t kClassName[] = L"OfdBackendTestHost";
+
+  HWND hwnd_{nullptr};
+};
+
+// The frame the surface tests present: one page at the window's top-left, at 1:1.
+Frame one_page_frame(const DisplayList& list, PagePlacement* placement) {
+  *placement = PagePlacement{&list, 0.0f, 0.0f, 1.0f};
+  return Frame{std::span<const PagePlacement>(placement, 1), 0xFFFFFFFFu};
+}
 
 }  // namespace
 
@@ -56,4 +232,177 @@ TEST(backend_probe_can_refuse_direct2d) {
 TEST(backend_to_string_names_the_kinds) {
   CHECK_EQ(to_string(BackendKind::Direct2D), std::string_view{"direct2d"});
   CHECK_EQ(to_string(BackendKind::GdiPlus), std::string_view{"gdiplus"});
+}
+
+TEST(backend_render_page_matches_the_renderer) {
+  // The port has to render what the control's renderer renders: the same display list through the
+  // backend and through the offscreen harness, pixel for pixel, on two devices.
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  REQUIRE(backend != nullptr);
+
+  const DisplayList list = ink_page();
+  Bitmap rendered;
+  REQUIRE(backend->render_page(list, 1.0f, 96, &rendered, &error));
+  CHECK(error.empty());
+
+  const ofd::test::Bitmap reference = render_display_list(list, 1.0f, &harness_fonts());
+  REQUIRE(rendered.width == reference.w);
+  REQUIRE(rendered.height == reference.h);
+  CHECK_EQ(mismatched_pixels(rendered, reference), 0);
+
+  // Two blank images would also match: the page has to carry the ink it puts on itself.
+  CHECK(count_ink(rendered) > 0);
+  CHECK(ofd::test::count_pixels_near(reference, 255, 0, 0, kTolerance) > 0);
+  CHECK(ofd::test::count_pixels_near(reference, 255, 255, 255, 0) > 0);
+}
+
+TEST(backend_render_page_reports_size_stride_and_dpi) {
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  REQUIRE(backend != nullptr);
+
+  const DisplayList list = ink_page();
+  const float scale = 1.5f;
+  Bitmap rendered;
+  // The DPI is informational -- the caller has already folded it into the scale -- so a render at
+  // 144 DPI is the page at 1.5 times its DIP, and nothing gets scaled twice.
+  REQUIRE(backend->render_page(list, scale, 144, &rendered, &error));
+  CHECK(error.empty());
+
+  CHECK_EQ(rendered.width, static_cast<int>(std::lround(list.width_dip * scale)));
+  CHECK_EQ(rendered.height, static_cast<int>(std::lround(list.height_dip * scale)));
+  CHECK_EQ(rendered.stride, rendered.width * 4);
+  CHECK_EQ(rendered.pixels.size(),
+           static_cast<std::size_t>(rendered.stride) * static_cast<std::size_t>(rendered.height));
+
+  // The canvas starts opaque white and every draw is over it, so nothing in the export is
+  // translucent: an export is a page, not a layer to be composited later.
+  int translucent = 0;
+  for (int y = 0; y < rendered.height; ++y) {
+    for (int x = 0; x < rendered.width; ++x) {
+      const std::uint8_t* const pixel = pixel_at(rendered, x, y);
+      if (pixel == nullptr || pixel[3] != 255) {
+        ++translucent;
+      }
+    }
+  }
+  CHECK_EQ(translucent, 0);
+  CHECK(count_ink(rendered) > 0);
+}
+
+TEST(backend_attach_paint_present_resize_and_detach) {
+  HiddenWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  REQUIRE(backend != nullptr);
+
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+
+  REQUIRE(backend->attach(host.get(), 320, 240, 96));
+  const std::int32_t painted = backend->paint(frame);
+  CHECK_EQ(painted, S_OK);
+  CHECK(!backend->lost(painted));
+
+  // A resize takes the surface with it, and the frame after it presents again.
+  REQUIRE(backend->resize(400, 300, 96));
+  const std::int32_t resized = backend->paint(frame);
+  CHECK_EQ(resized, S_OK);
+  CHECK(!backend->lost(resized));
+
+  backend->detach();
+  // A detached backend has no window to present to: the frame goes nowhere, which is not a
+  // failure to report, and the window handle it was given is not reached for again.
+  const std::int32_t detached = backend->paint(frame);
+  CHECK_EQ(detached, S_OK);
+  CHECK(!backend->lost(detached));
+}
+
+TEST(backend_lost_and_recover_rebuild_the_device) {
+  HiddenWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  REQUIRE(backend.attach(host.get(), 320, 240, 96));
+  CHECK_EQ(backend.paint(frame), S_OK);
+
+  // The three results a disappearing device comes back with, and the failures that are not one:
+  // the caller recovers on the first kind and reports the second.
+  CHECK(backend.lost(D2DERR_RECREATE_TARGET));
+  CHECK(backend.lost(DXGI_ERROR_DEVICE_REMOVED));
+  CHECK(backend.lost(DXGI_ERROR_DEVICE_RESET));
+  CHECK(!backend.lost(S_OK));
+  CHECK(!backend.lost(E_FAIL));
+
+  // recover() is what the caller does when lost() says so: device, render objects and surface are
+  // built again, and the frame after it paints on the new device.
+  backend.recover();
+  CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+TEST(backend_failed_recover_leaves_no_device_to_paint_on) {
+  HiddenWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  REQUIRE(backend.attach(host.get(), 320, 240, 96));
+  REQUIRE(backend.paint(frame) == S_OK);
+
+  // A rebuild that fails part-way -- the device made, the font provider not -- is what the seam
+  // stands in for. It lasts until it is cleared, so the paint after the failed recovery is the
+  // paint under test: it must report that it has nothing to draw with, not present a white frame
+  // and call it a success.
+  backend.set_rebuild_failure_for_testing(true);
+  backend.recover();
+  const std::int32_t after_failed_recover = backend.paint(frame);
+  CHECK(after_failed_recover != S_OK);
+  // Nothing was presented, so there is no device to have been lost either.
+  CHECK(!backend.lost(after_failed_recover));
+
+  // The failure is not sticky: once the device can be built again, a single paint recovers the
+  // surface by itself.
+  backend.set_rebuild_failure_for_testing(false);
+  CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+TEST(backend_paint_repairs_a_device_without_render_objects) {
+  HiddenWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  REQUIRE(backend.attach(host.get(), 320, 240, 96));
+  REQUIRE(backend.paint(frame) == S_OK);
+
+  // The other half-built shape: a device with nothing built on it. reset_document() builds the
+  // font provider, the image cache and the renderer in place -- it keeps the device -- so a build
+  // that fails part-way leaves exactly that. A frame drawn on it would be blank, and it must say
+  // so rather than present the empty surface.
+  backend.set_rebuild_failure_for_testing(true);
+  bool threw = false;
+  try {
+    backend.reset_document();
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  const std::int32_t after_failed_reset = backend.paint(frame);
+  CHECK(after_failed_reset != S_OK);
+  CHECK(!backend.lost(after_failed_reset));
+
+  backend.set_rebuild_failure_for_testing(false);
+  CHECK_EQ(backend.paint(frame), S_OK);
 }

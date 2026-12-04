@@ -42,9 +42,10 @@ struct PagePlacement {
   // The laid-out page. A null list paints nothing, so a caller may keep a slot for a page it
   // failed to lay out and still paint the pages around it.
   const ofd::DisplayList* list{nullptr};
-  // Where the page's top-left goes, in the surface's DIP. A backend whose surface works in
-  // pixels at 96 DPI -- Direct2D's, because the control scales DPI itself -- puts it at that
-  // many pixels, so a caller placing a page from a document measured in DIP stays in DIP.
+  // Where the page's top-left goes, in the target's DIP and nothing else: it is not multiplied by
+  // the surface's dpi / 96. The control places pages in document DIP and has a page land on the
+  // same pixels at every DPI, so an offset means what it means today; a backend that scaled it
+  // would move the second page at 150% and nothing would show it until someone looked.
   float x_dip{0.0f};
   float y_dip{0.0f};
   // The page's zoom in DIP-to-DIP terms. The backend multiplies it by the surface's DPI scale,
@@ -73,7 +74,9 @@ struct Bitmap {
 
 // Test seam: return false to make create() treat `kind` as unavailable, which is the only way
 // to see the fallback on a machine that can create both backends. Null clears it; unset is the
-// production behaviour, and the seam is only ever set by a test.
+// production behaviour, and the seam is only ever set by a test. It and its reader are
+// unsynchronised, which is enough because the control is single-threaded: the seam is set on the
+// thread that creates the backend, like every other call into it.
 using BackendProbe = bool (*)(BackendKind);
 void set_backend_probe_for_testing(BackendProbe probe) noexcept;
 
@@ -114,10 +117,11 @@ class Backend {
   virtual void reset_document() = 0;
 
   // Rasterises one page offscreen at `scale` DIP-to-pixel on a white background, for the export
-  // API and for the pixel tests. `dpi` is the DPI the caller measured that scale at, for a
-  // backend whose rasteriser works in DIP and must be told what the caller already folded into
-  // the scale. On failure `out` is zeroed and empty, `*error` carries the reason when it is not
-  // null, and the result is false.
+  // API and for the pixel tests. `dpi` is informational: the caller has already folded the DPI
+  // into `scale`, so a backend must not apply it a second time. It is there for a backend whose
+  // rasteriser works in DIP and has to be told what the caller measured the scale at, and so
+  // that the export says which DPI it rendered for. On failure `out` is zeroed and empty, `*error`
+  // carries the reason when it is not null, and the result is false.
   virtual bool render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
                            std::string* error) = 0;
 };

@@ -57,6 +57,14 @@ int canvas_pixels(float dip, float scale) noexcept {
   return pixels > 0 ? pixels : 1;
 }
 
+// The context works in pixels at 96 DPI whatever the monitor is: the control scales DPI itself --
+// every page is asked for at zoom times dpi / 96 -- so one DIP on a target built from the context
+// is one pixel. Every device the backend holds goes through this, however it was made, so a
+// create(), an attach() and a recovery all hand out the same context configuration.
+void configure_context(D2dDevice& device) {
+  device.context()->SetDpi(static_cast<float>(kBaseDpi), static_cast<float>(kBaseDpi));
+}
+
 D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options,
                                          D2D1_ALPHA_MODE alpha_mode) noexcept {
   return D2D1::BitmapProperties1(
@@ -83,6 +91,9 @@ std::string_view to_string(BackendKind kind) noexcept {
 void set_backend_probe_for_testing(BackendProbe probe) noexcept { backend_probe = probe; }
 
 D2dBackend::D2dBackend(std::unique_ptr<D2dDevice> device) : device_(std::move(device)) {
+  if (device_ != nullptr) {
+    configure_context(*device_);
+  }
   create_render_objects();
 }
 
@@ -93,11 +104,13 @@ float D2dBackend::dpi_scale() const noexcept {
 }
 
 void D2dBackend::create_device_objects() {
+  // Whatever is standing goes first, the surface included: the chain was made from the device that
+  // is going, so "a device without a chain" is the state this starts from and the only one it
+  // leaves behind if it fails, whichever path brought it here.
+  release_swap_chain();
   release_device_objects();
   auto created = std::make_unique<D2dDevice>(D2dDevice::create());
-  // The control scales DPI itself, so the context works in pixels and one DIP on its targets is
-  // one pixel.
-  created->context()->SetDpi(static_cast<float>(kBaseDpi), static_cast<float>(kBaseDpi));
+  configure_context(*created);
   device_ = std::move(created);
   create_render_objects();
 }
@@ -109,6 +122,12 @@ void D2dBackend::create_render_objects() {
   fonts_.reset();
   if (!device_) {
     return;
+  }
+  if (rebuild_fails_for_testing_) {
+    // The device was made and the font provider -- the first thing built on it -- could not be,
+    // which is the shape of every real rebuild failure, from DirectWrite running out of memory to
+    // a font collection that cannot be read. See set_rebuild_failure_for_testing.
+    throw RenderError("the font provider could not be created");
   }
   fonts_ = std::make_unique<FontProvider>(*device_);
   images_ = std::make_unique<ImageCache>(*device_);
@@ -231,7 +250,10 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
     // frame to present and says so the way a frame with nothing on it does.
     return status_of(S_OK);
   }
-  if (!device_) {
+  if (!device_ || renderer_ == nullptr) {
+    // No device, or a device with nothing built on it: either way there is nothing to draw the
+    // pages with, so the frame builds what is missing. A build that fails is a failed frame, never
+    // a blank one presented as success -- that would leave the window white for every frame after.
     try {
       create_device_objects();
     } catch (const std::exception&) {
@@ -317,7 +339,10 @@ void D2dBackend::recover() {
     create_device_objects();
   } catch (const std::exception&) {
     // Nothing here can report it: the backend holds no device, and the next paint says so with a
-    // failure of its own, which is the path the caller already reports.
+    // failure of its own, which is the path the caller already reports. A device with nothing
+    // built on it is not a state paint() could tell from a working one, so the half-built objects
+    // go too: no device is the only thing a failed recovery may leave behind.
+    release_device_objects();
     return;
   }
   if (hwnd_ != nullptr && width_ > 0 && height_ > 0) {
