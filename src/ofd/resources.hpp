@@ -28,9 +28,9 @@ class Package;
 enum class ColorSpaceType { Gray, Rgb, Cmyk };
 
 // One `ofd:Font` entry. `base_loc` is the package-relative entry name of the embedded
-// font file, resolved against the directory of the Res document that declares it; empty
-// when the font is not embedded and `font_name`/`family_name` must be resolved through
-// the system instead.
+// font file, resolved against the BaseLoc directory of the Res document that declares it;
+// empty when the font is not embedded and `font_name`/`family_name` must be resolved
+// through the system instead.
 struct FontRes {
   std::string id;
   std::string font_name;
@@ -54,8 +54,9 @@ struct DrawParamRes {
 };
 
 // One `ofd:MultiMedia` entry. `media_file` is the package-relative entry name of the file
-// the entry names, resolved against the directory of the Res document that declares it,
-// exactly as FontRes::base_loc is; empty when the document leaves MediaFile out.
+// the entry names, resolved against the BaseLoc directory of the Res document that
+// declares it, exactly as FontRes::base_loc is; empty when the document leaves MediaFile
+// out.
 struct MultimediaRes {
   std::string id;
   std::string media_file;
@@ -82,9 +83,10 @@ struct ResourceSet {
 // empty set.
 //
 // A Res document's BaseLocs -- a font's and a multimedia's alike -- are relative to the
-// file that declares them, which a node alone cannot know: parse_resources() therefore
-// treats them as relative to the package root. Use load_resources() to read a package,
-// where both directories are known.
+// directory its own `BaseLoc` attribute names, which is itself relative to the file that
+// declares it: a node alone cannot know either. parse_resources() therefore treats the
+// Res root's BaseLoc as relative to the package root; load_resources() reads a package,
+// where that directory is known.
 ResourceSet parse_resources(pugi::xml_node res_root);
 
 // The merged tables of `pkg`: PublicRes first, then DocumentRes, whose entries replace

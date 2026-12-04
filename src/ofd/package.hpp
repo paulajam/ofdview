@@ -3,9 +3,10 @@
 // The OFD package layer: the ZIP container, its entry list and the page list.
 //
 // open() reads OFD.xml, follows the first DocBody to its Document.xml and exposes the
-// pages with the size declared in the document's PageArea. Nothing deeper is read up
-// front: the declared PublicRes and DocumentRes are only resolved to their entry names,
-// and both resource documents and the page contents are parsed on first use.
+// pages with the size declared in the document's PageArea, together with the template pages
+// the document declares by ID. Nothing deeper is read up front: the declared PublicRes and
+// DocumentRes are only resolved to their entry names, and both resource documents and the
+// page contents are parsed on first use.
 //
 // Every parsed pugi::xml_document is owned by the Package, and only the last few page
 // documents stay parsed, so a returned pugi::xml_node is valid until that page's entry is
@@ -84,6 +85,18 @@ class Package {
   // holding the node across another page's read.
   pugi::xml_node page_content_xml(std::size_t page0) const;
 
+  // Entry name of the template page Document.xml declares with ID `id`, resolved against
+  // the document directory; empty when the document declares no such template. The lookup
+  // builds the string key the map is ordered by, so it is not noexcept.
+  std::string_view template_page_entry(std::string_view id) const;
+
+  // The `ofd:Page` root of template page `id` -- a page a page's `ofd:Template` reference
+  // points at. Empty when Document.xml declares no such ID, or when the entry it names is
+  // missing or does not hold an `ofd:Page`. Shares the bounded page-document cache with
+  // page_content_xml(), and its node has the same lifetime. Throws PackageError only when
+  // the entry cannot be read at all.
+  pugi::xml_node template_page_xml(std::string_view id) const;
+
   // How many page content documents stay parsed at once: the pages a reader is moving
   // between, without every page of a long document costing its XML for as long as the file
   // is open. The page that falls out is read and parsed again when it comes back.
@@ -124,6 +137,10 @@ class Package {
   void load();
   void load_xml(pugi::xml_document& out, std::string_view entry_name) const;
   void load_public_res() const noexcept;
+  // The content document held for `entry_name`, parsed into the bounded cache on first use.
+  // The reference is valid until that entry is evicted, exactly like page_content_xml()'s
+  // node; the caller reads its root while it is there.
+  pugi::xml_document& content_document(std::string_view entry_name) const;
 
   // One decompressed entry kept for the next read, with the tick it was last asked for: the
   // least recently used one is what makes room when the budget is full.
@@ -138,6 +155,9 @@ class Package {
   std::unique_ptr<std::vector<std::byte>> bytes_;
   ZipArchive archive_;
   std::vector<PageInfo> pages_;
+  // The template pages Document.xml declares, keyed by ID: entry names already resolved
+  // against the document directory.
+  std::map<std::string, std::string> template_entries_;
   pugi::xml_document document_;
   // The PublicRes and DocumentRes entries named by Document.xml, already resolved
   // against the document directory; empty when the document declares none.
@@ -146,7 +166,8 @@ class Package {
   mutable std::optional<pugi::xml_document> public_res_;
   mutable bool public_res_tried_{false};
   // The page content documents parsed so far, and their entries in the order they were parsed,
-  // oldest first: the one kPageDocCacheLimit pushes out is dropped from both.
+  // oldest first: the one kPageDocCacheLimit pushes out is dropped from both. Template pages
+  // share this cache, because a template is a content document like a page.
   mutable std::map<std::string, pugi::xml_document> page_docs_;
   mutable std::vector<std::string> page_doc_order_;
   // The decompressed entries kept for the next read.

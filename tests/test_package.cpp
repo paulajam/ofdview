@@ -365,3 +365,61 @@ TEST(package_public_res_xml_resolves_against_document) {
   REQUIRE(res);
   CHECK_EQ(std::string(ofd::xml::local_name(res)), std::string("Res"));
 }
+
+TEST(package_reads_template_pages) {
+  // Document.xml declares a template page by ID; the archive entry's directory is spelled
+  // differently from the BaseLoc, exactly as a real e-invoice writes it.
+  const std::vector<std::byte> zip = make_zip({
+      {"OFD.xml", ofd_xml("Doc_0/Document.xml")},
+      {"Doc_0/Document.xml",
+       declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:CommonData>"
+           "<ofd:TemplatePage ID=\"2\" BaseLoc=\"TPLS/Tpl_0/Content.xml\"/>"
+           "<ofd:PageArea><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:PageArea>"
+           "</ofd:CommonData><ofd:Pages>"
+           "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/></ofd:Pages></ofd:Document>"},
+      {"Doc_0/Pages/Page_0/Content.xml", page_xml()},
+      {"Doc_0/Tpls/Tpl_0/Content.xml",
+       declaration() + "<ofd:Page xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>"},
+  });
+  const ofd::Package package = ofd::Package::open_bytes(zip);
+
+  CHECK_EQ(std::string(package.template_page_entry("2")),
+           std::string("Doc_0/TPLS/Tpl_0/Content.xml"));
+  CHECK(package.template_page_entry("missing").empty());
+
+  const pugi::xml_node root = package.template_page_xml("2");
+  REQUIRE(root);
+  CHECK_EQ(std::string(ofd::xml::local_name(root)), std::string("Page"));
+  CHECK(package.template_page_xml("missing").empty());
+}
+
+TEST(package_resource_reference_without_baseloc_uses_document_dir) {
+  // A real e-invoice writes `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` with no
+  // BaseLoc: the entry is then relative to the document directory, not the package root.
+  const std::vector<std::byte> zip = make_zip({
+      {"OFD.xml", ofd_xml("Doc_0/Document.xml")},
+      {"Doc_0/Document.xml",
+       declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 140"
+           "</ofd:PhysicalBox></ofd:PageArea>"
+           "<ofd:PublicRes>PublicRes.xml</ofd:PublicRes>"
+           "<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes></ofd:CommonData>"
+           "<ofd:Pages><ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/></ofd:Pages>"
+           "</ofd:Document>"},
+      {"Doc_0/Pages/Page_0/Content.xml", page_xml()},
+      {"Doc_0/PublicRes.xml",
+       declaration() + "<ofd:Res xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:Fonts><ofd:Font ID=\"9\" FontName=\"f\" FamilyName=\"f\"/></ofd:Fonts>"
+           "</ofd:Res>"},
+      {"Doc_0/DocumentRes.xml",
+       declaration() + "<ofd:Res xmlns:ofd=\"" + kOfdNs + "\"/>"},
+  });
+  const ofd::Package package = ofd::Package::open_bytes(zip);
+
+  CHECK_EQ(std::string(package.public_res_entry()), std::string("Doc_0/PublicRes.xml"));
+  CHECK_EQ(std::string(package.document_res_entry()), std::string("Doc_0/DocumentRes.xml"));
+  REQUIRE(package.public_res_xml());
+  CHECK_EQ(std::string(ofd::xml::local_name(package.public_res_xml())), std::string("Res"));
+}

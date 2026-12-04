@@ -65,7 +65,13 @@ std::string res_entry(pugi::xml_node common_data, std::string_view element,
   if (name.empty()) {
     return {};
   }
-  return package_path(package_path(doc_dir, xml::attr(res, "BaseLoc").value_or("")), name);
+  // The entry name is relative to the resource's own BaseLoc, which is itself relative to
+  // the document directory. A document is free to leave the BaseLoc out -- a real
+  // e-invoice writes `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` -- and then the
+  // name is relative to the document directory directly.
+  const std::string base_loc(xml::attr(res, "BaseLoc").value_or(""));
+  const std::string dir = base_loc.empty() ? std::string(doc_dir) : package_path(doc_dir, base_loc);
+  return package_path(dir, name);
 }
 
 // The `ofd:Page` root of a page content document, which is the only shape the later
@@ -156,23 +162,44 @@ pugi::xml_node Package::page_content_xml(std::size_t page0) const {
                        std::to_string(pages_.size()) + " pages)");
   }
   const std::string& entry_name = pages_[page0].base_loc;
-  const std::map<std::string, pugi::xml_document>::iterator cached = page_docs_.find(entry_name);
+  return page_root(content_document(entry_name), entry_name);
+}
+
+std::string_view Package::template_page_entry(std::string_view id) const {
+  const auto found = template_entries_.find(std::string(id));
+  return found == template_entries_.end() ? std::string_view{} : std::string_view(found->second);
+}
+
+pugi::xml_node Package::template_page_xml(std::string_view id) const {
+  const std::string entry(template_page_entry(id));
+  if (entry.empty()) {
+    return pugi::xml_node();
+  }
+  // A template entry that is not an ofd:Page document paints nothing; parsing it is the
+  // caller's job only when it is one, so the shape is checked here.
+  return xml::child(content_document(entry), xml::kOfdNs, "Page");
+}
+
+pugi::xml_document& Package::content_document(std::string_view entry_name) const {
+  const std::string name(entry_name);
+  const std::map<std::string, pugi::xml_document>::iterator cached = page_docs_.find(name);
   if (cached != page_docs_.end()) {
-    return page_root(cached->second, entry_name);
+    return cached->second;
   }
 
   pugi::xml_document doc;
-  load_xml(doc, entry_name);
-  // The oldest page document makes room for this one. The node handed back points into the
-  // document kept here, so a caller holding one across another page's read may be holding a
+  load_xml(doc, name);
+  // The oldest document makes room for this one. The node handed back points into the
+  // document kept here, so a caller holding one across another read may be holding a
   // document that has just been evicted: what is needed has to be copied while it is there.
   if (page_docs_.size() >= kPageDocCacheLimit) {
     page_docs_.erase(page_doc_order_.front());
     page_doc_order_.erase(page_doc_order_.begin());
   }
-  page_docs_.emplace(entry_name, std::move(doc));
-  page_doc_order_.push_back(entry_name);
-  return page_root(page_docs_.at(entry_name), entry_name);
+  const std::map<std::string, pugi::xml_document>::iterator inserted =
+      page_docs_.emplace(name, std::move(doc)).first;
+  page_doc_order_.push_back(name);
+  return inserted->second;
 }
 
 std::vector<std::byte> Package::read_entry(std::string_view name) const {
@@ -273,6 +300,19 @@ void Package::load() {
   }
 
   const std::string doc_dir = parent_dir(document_entry);
+  // Template pages are named by ID from a page's ofd:Template, and their BaseLoc is resolved
+  // against the document directory exactly like a page's. A declaration without an ID or a
+  // BaseLoc names nothing a page can reference, so it is skipped rather than made fatal.
+  for (const pugi::xml_node template_page :
+       xml::children(common_data, xml::kOfdNs, "TemplatePage")) {
+    const std::string id(xml::attr(template_page, "ID").value_or(""));
+    const std::string base_loc(xml::attr(template_page, "BaseLoc").value_or(""));
+    if (id.empty() || base_loc.empty()) {
+      continue;
+    }
+    template_entries_.insert_or_assign(id, package_path(doc_dir, base_loc));
+  }
+
   const pugi::xml_node pages = xml::child(document_root, xml::kOfdNs, "Pages");
   for (const pugi::xml_node page : xml::children(pages, xml::kOfdNs, "Page")) {
     // BaseLoc is the only thing that locates a page's content, so a page without one

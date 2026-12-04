@@ -337,3 +337,24 @@ TEST(resources_unknown_props_tolerated) {
   CHECK(empty.draw_params.empty());
   CHECK(empty.multimedias.empty());
 }
+
+TEST(resources_res_baseloc_prefixes_entries) {
+  // The Res document's own BaseLoc names the directory its entries live in: BaseLoc="Res"
+  // beside DocumentRes.xml makes qr.png resolve to Doc_0/Res/qr.png. A real e-invoice also
+  // writes MediaFile as an element rather than an attribute.
+  const std::vector<std::byte> zip = make_resource_ofd(
+      {}, "DocumentRes.xml",
+      {{"Doc_0/DocumentRes.xml",
+        kXml + "<ofd:Res xmlns:ofd=\"" + kOfdNs + "\" BaseLoc=\"Res\">"
+               "<ofd:Fonts><ofd:Font ID=\"9\" FontName=\"f\" FamilyName=\"f\" "
+               "BaseLoc=\"Fonts/f.ttf\"/></ofd:Fonts>"
+               "<ofd:MultiMedias><ofd:MultiMedia ID=\"106\" Type=\"Image\" Format=\"PNG\">"
+               "<ofd:MediaFile>qr.png</ofd:MediaFile></ofd:MultiMedia></ofd:MultiMedias>"
+               "</ofd:Res>"}});
+  const ofd::ResourceSet resources = load(zip);
+
+  REQUIRE(resources.multimedia("106") != nullptr);
+  CHECK_EQ(resources.multimedia("106")->media_file, std::string("Doc_0/Res/qr.png"));
+  REQUIRE(resources.font("9") != nullptr);
+  CHECK_EQ(resources.font("9")->base_loc, std::string("Doc_0/Res/Fonts/f.ttf"));
+}

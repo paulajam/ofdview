@@ -125,9 +125,13 @@ void parse_multimedias(pugi::xml_node res_root, std::string_view res_dir, Resour
     if (media.id.empty()) {
       continue;
     }
-    // MediaFile is relative to the Res document that declares it, like Font@BaseLoc, and
-    // the entry it resolves to is what the layout pass reads the picture from.
-    const std::string media_file = attr_string(node, "MediaFile");
+    // MediaFile is relative to the Res directory, like Font@BaseLoc, and the entry it
+    // resolves to is what the layout pass reads the picture from. OFD writes it as a child
+    // element; some generators write the same name as an attribute.
+    std::string media_file = attr_string(node, "MediaFile");
+    if (media_file.empty()) {
+      media_file = xml::text(xml::child(node, xml::kOfdNs, "MediaFile"));
+    }
     if (!media_file.empty()) {
       media.media_file = package_path(res_dir, media_file);
     }
@@ -140,10 +144,16 @@ ResourceSet parse_res(pugi::xml_node res_root, std::string_view res_dir) {
   if (!res_root) {
     return out;
   }
-  parse_fonts(res_root, res_dir, out);
+  // The Res document's own BaseLoc names the directory its entries' BaseLocs are relative
+  // to, and is itself relative to the file that declares the document. A real e-invoice
+  // writes BaseLoc="Res" beside DocumentRes.xml, so qr.png resolves to
+  // Doc_0/Res/qr.png instead of Doc_0/qr.png.
+  const std::string base_loc = attr_string(res_root, "BaseLoc");
+  const std::string dir = base_loc.empty() ? std::string(res_dir) : package_path(res_dir, base_loc);
+  parse_fonts(res_root, dir, out);
   parse_color_spaces(res_root, out);
   parse_draw_params(res_root, out);
-  parse_multimedias(res_root, res_dir, out);
+  parse_multimedias(res_root, dir, out);
   return out;
 }
 
