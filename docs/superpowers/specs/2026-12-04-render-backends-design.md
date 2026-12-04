@@ -17,8 +17,10 @@
 
 ### 目标
 - 一个 API 之后有两套光栅化实现，选择权在宿主：`AUTO`（默认）/ `DIRECT2D` / `GDIPLUS`。
-- `AUTO` = 先试 D2D（含 WARP）；D2D 在**创建时**建不起来，或在**运行中**连续三次报告"不可恢复"的失败，
-  就退到 GDI+ 并**告知宿主**（查询 + 事件）。显式指定的后端永不切换，失败就报错。
+- `AUTO` = **只在创建时**决定：先试 D2D（含 WARP），建不起来才退 GDI+，并告知宿主（查询 + 事件）。
+  控件运行期间**不切换后端**（用户明确不要运行时切换）：D2D 之后若永久失败，只报 `OFD_EVENT_ERROR`，
+  宿主若想要 GDI+ 就销毁并按显式后端重建控件。显式指定的后端失败则 `ofd_view_create` 直接报
+  `OFD_E_BACKEND_UNAVAILABLE`，不偷偷替换。
 - 两后端共享同一 `DisplayList`、同一控件语义：滚动、缩放、翻页、键盘、事件、DPI、设备丢失恢复、离屏导出（尺寸/DPI/字节序相同）。
 - 现有 232 个测试在**两个后端下都必须通过**；像素测试按后端各自的容差。
 - C ABI 只增不改：`ofd_view_options` 追加 `backend` 字段（`struct_size` 协议已允许这样做）。
@@ -106,8 +108,7 @@ class Backend {
   // Paints one frame into the window surface and presents it. Returns the backend's own
   // failure code; `lost()` says whether it means "rebuild everything and try again".
   virtual std::int32_t paint(const Frame& frame) = 0;
-  virtual bool lost(std::int32_t status) const noexcept = 0;      // recoverable: rebuild and retry
-  virtual bool fatal(std::int32_t status) const noexcept = 0;      // not recoverable in this backend
+  virtual bool lost(std::int32_t status) const noexcept = 0;   // recoverable: rebuild and retry
   virtual void recover() = 0;   // drop the device, rebuild on the next paint/attach
 
   // Drops per-document state -- registered embedded fonts, cached images -- while keeping the
@@ -130,10 +131,12 @@ class Backend {
 ## 6. 选择与告知
 
 - `ofd_view_options` 追加 `uint32_t backend;`（0 = AUTO，1 = D2D，2 = GDI+），新枚举 `ofd_backend { OFD_BACKEND_AUTO, OFD_BACKEND_DIRECT2D, OFD_BACKEND_GDIPLUS }`。老宿主传较小的 `struct_size` ⇒ 按 AUTO 处理。
-- 新增 `ofd_backend ofd_view_backend(ofd_view*)`：返回**实际**使用的后端。
+- 新增 `ofd_backend ofd_view_backend(ofd_view*)`：返回**实际**使用的后端（控件生命周期内不变）。
+- 不提供 `ofd_view_set_backend()`：后端在创建时定下，之后不可变。
 - 新增事件 `OFD_EVENT_BACKEND_SELECTED`：在**每一次 `ofd_view_open` 里、`OFD_EVENT_DOC_OPENED` 之前**发出
-  （控件创建时宿主还没有回调，那里发等于丢），并在 AUTO 中途切换后端后再发一次。`message` 是
-  `"direct2d"` / `"gdiplus"`，`page_index` 为 -1；结构体不动。
+  （控件创建时宿主还没有回调，那里发等于丢）。后端在控件生命周期内不变，所以重复发只是让每次打开都
+  能拿到当前后端，不表示切换。`message` 是 `"direct2d"` / `"gdiplus"`，`page_index` 为 -1；结构体不动。
+- **没有 `ofd_view_set_backend()`**：后端在 `ofd_view_create` 时定下，之后不可变（用户决定）。
 - 显式请求失败：`ofd_view_create` 返回 `OFD_E_STATUS` 中新增的 `OFD_E_BACKEND_UNAVAILABLE`（枚举尾部追加，二进制兼容）。
 - 测试/无 API 路径：环境变量 `OFDVIEW_BACKEND=gdiplus|direct2d`，仅当 `options.backend == AUTO` 时生效。
 
@@ -183,7 +186,7 @@ tests/test_backend.cpp               选择、回退、查询、事件、每后�
 - **像素测试按后端**：`tests/pixel.*` 改为 `render_page(backend, list, scale)`。容差：D2D ±2/通道（现状），GDI+ ±6/通道（AA 与 gamma 不同）；断言从"精确像素值"放宽为"该有色/无色 + 区域墨迹占比"，仅对结构断言（几何、裁剪、层序）保持严格。
 - **注入缝**：`backend.hpp` 暴露 `void set_backend_probe_for_testing(bool (*)(BackendKind))`（仅测试用，
   与现有 `inject_paint_failure` 同一性质），否则"CI 机器上 D2D 永远建得起来"就意味着回退路径无法被测。
-- **新增测试**：后端选择（AUTO 成功 / AUTO 回退 / AUTO 中途切换 / 显式 D2D 失败返回 `OFD_E_BACKEND_UNAVAILABLE`）、`ofd_view_backend()` 返回值、`OFD_EVENT_BACKEND_SELECTED` 在 `DOC_OPENED` 之前、同一 `DisplayList` 在两个后端下都产出非空墨迹且边界框接近（±5%）。
+- **新增测试**：后端选择（AUTO 成功 / AUTO 回退 / 显式 D2D 失败返回 `OFD_E_BACKEND_UNAVAILABLE` / 显式 GDI+ 成功）、`ofd_view_backend()` 返回值、`OFD_EVENT_BACKEND_SELECTED` 在 `DOC_OPENED` 之前、同一 `DisplayList` 在两个后端下都产出非空墨迹且边界框接近（±5%）。
 - **不测**：跨后端逐像素一致；GDI+ 的绝对耗时（只记录，不设门槛）。
 - 真实样张（发票 `fapiao.ofd`、Foxit 手册 `2.ofd`）在两个后端下各导出一次，人工比对，作为验收的一部分（不入库）。
 
@@ -217,10 +220,10 @@ tests/test_backend.cpp               选择、回退、查询、事件、每后�
 
 一位不了解本项目的人拿到本文件后被要求"据此做计划"，提出六个会改变计划的问题。逐条裁定如下（前五条是我的决定，第六条已在 §9 落地）：
 
-1. **AUTO 何时回退，能不能在运行中回退？** 创建时决定，但允许 AUTO 在运行中切一次：D2D 连续三次报告
-   `fatal()`（例如 `CreateSwapChainForHwnd`/`Present` 永久失败、设备重建失败）时，AUTO 销毁 D2D 后端、
-   建 GDI+、重新 `attach`、重发 `BACKEND_SELECTED`，然后重画。显式后端不做这件事，只持续报 `ERROR`。
-   代价：`ViewCore` 需要一条"换后端"的路径（约 40 行），换来 AUTO 的承诺在真实故障下成立。
+1. **AUTO 何时回退，能不能在运行中回退？** 只在**创建时**回退一次（`D3D11CreateDevice`、交换链首次
+   创建、或 GDI+ 的 `GdiplusStartup` 失败 ⇒ 试另一个）。运行中不切换后端：用户明确不要运行时切换，
+   所以控件不做"换装"逻辑，`paint()` 只有 `lost()`（可恢复：重建后重画）一种失败语义；永久失败只报
+   `OFD_EVENT_ERROR`。代价：宿主若遇到驱动级永久故障，需要按显式后端重建控件——这一条写进 README。
 2. **后端跨文档的生命周期？** 后端与表面**跨文档存活**（避免每次 open 重建 D3D 设备/交换链），
    新增第 9 个方法 `reset_document()` 在 open/close 时清掉字体注册与图片缓存。接口因此比 §5 初稿多一个方法，
    这是复核推翻"8 个方法"的地方，记录在此。
