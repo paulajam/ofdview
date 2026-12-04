@@ -60,6 +60,8 @@ class Error : public std::runtime_error {
         return "out of memory";
       case OFD_E_RENDER_FAILED:
         return "the page could not be rendered";
+      case OFD_E_BACKEND_UNAVAILABLE:
+        return "the graphics backend asked for is not available";
     }
     return "unknown error";
   }

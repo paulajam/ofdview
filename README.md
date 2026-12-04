@@ -1,10 +1,11 @@
 # ofdview
 
 An embeddable OFD document viewer control for Windows (C++20): a platform-independent
-parsing/layout static library, a Direct2D/DirectWrite renderer, a Win32 child-window
-control, and a small C API with a header-only C++ wrapper on top. A host creates the
-control as a child of its own window, hands it an OFD package and gets a scrolling,
-zoomable, DPI-aware page view; printing or saving a page is one more call.
+parsing/layout static library, a render backend of your choice (Direct2D/DirectWrite or
+GDI+), a Win32 child-window control, and a small C API with a header-only C++ wrapper on
+top. A host creates the control as a child of its own window, hands it an OFD package and
+gets a scrolling, zoomable, DPI-aware page view; printing or saving a page is one more
+call.
 
 ## Requirements
 
@@ -42,16 +43,24 @@ The preset configures a multi-config Visual Studio build in `./build`; artifacts
 `ofdview_demo.exe`. Nothing is installed and no DLL is produced: the static library, the
 two vendored libraries and the headers are the whole deliverable.
 
+`ctest` runs the test suite twice, once under each render backend: `ofdview_tests_direct2d`
+and `ofdview_tests_gdiplus` are the same executable with `OFDVIEW_BACKEND` naming the
+backend, and both have to pass. The cases that assert on Direct2D's own objects are marked
+as needing it and are skipped in the GDI+ run, which ends with how many it skipped.
+
 Run the test executable directly to see individual cases, and use `--filter <substring>`
-to run only the cases whose name contains the substring:
+to run only the cases whose name contains the substring, or `--skip-backend <direct2d|gdiplus>`
+to run the suite the way one of the two entries does:
 
 ```bash
 ./build/Debug/ofdview_tests.exe
 ./build/Debug/ofdview_tests.exe --filter export_
+./build/Debug/ofdview_tests.exe --skip-backend direct2d
 ```
 
 The last line of the output is always `N tests, M failures`; the process exit code is
-non-zero if any check failed (2 if the command line itself was invalid).
+non-zero if any check failed (2 if the command line itself was invalid). A run that skipped
+the cases of another backend adds a line after it saying how many.
 
 ## Integrating the control
 
@@ -100,6 +109,51 @@ density into the PNG's `pHYs` chunk, so a page exported on a 150% display prints
 and not at 150% of it. A host that prints the C bitmap itself should hand `dpi` to the
 print API the same way.
 
+### Render backends
+
+The pages are painted by one of two rasterisers: Direct2D (with DirectWrite for text) or GDI+.
+Which one is settled when the control is created and never changes, because the fonts, the decoded
+images and the window surface all belong to the backend that made them.
+
+```c
+ofd_view_options options = {0};
+options.struct_size = sizeof options;
+options.backend = OFD_BACKEND_AUTO;            // the default, and what a zeroed struct means
+ofd_view_create(hwnd, &options, &view);
+ofd_backend selected = ofd_view_backend(view); // OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS
+```
+
+`OFD_BACKEND_AUTO` lets the control choose: Direct2D where it can be made, GDI+ otherwise. It is
+also what a host that zeroes the structure, passes no options at all, or was built against an
+`ofd_view_options` that predates the field asks for. `OFD_BACKEND_DIRECT2D` and
+`OFD_BACKEND_GDIPLUS` name one backend and get exactly that one: `ofd_view_create` answers
+`OFD_E_BACKEND_UNAVAILABLE` rather than handing back the other backend, because a host that named
+one may be required to run it.
+
+`ofd_view_backend()` never fails and never answers `OFD_BACKEND_AUTO`: the control resolved the
+choice when it was made. `ofd_view_open()` raises `OFD_EVENT_BACKEND_SELECTED` before
+`OFD_EVENT_DOC_OPENED` on every open -- `message` is `"direct2d"` or `"gdiplus"` and `page_index`
+is -1 -- so a host that registers its callback after creating the control still hears which backend
+paints its pages. The OFDVIEW_BACKEND environment variable (`direct2d` or `gdiplus`) replaces the
+choice for AUTO only, for a test run or a diagnosis in the field; it is not a switch either, since
+it is read when the control is created.
+
+A backend that fails for good -- the device is gone and cannot be rebuilt, or the surface cannot be
+made again -- is reported like any other failure that has no status to return it from: an
+`OFD_EVENT_ERROR`. There is no way to move a control to the other backend, and that is deliberate:
+the answer is to destroy the control and create another one that names the backend to use instead.
+
+```c
+// The frames keep failing on the backend this control was made with.
+ofd_view_destroy(view);
+options.backend = OFD_BACKEND_GDIPLUS;
+ofd_view_create(hwnd, &options, &view);   // reopened from there
+```
+
+Both backends draw the same document, but not the same pixels: GDI+ assembles text one character at
+a time and its antialiasing differs from Direct2D's, so the two agree on geometry and layout, not on
+every pixel value.
+
 ### The API at a glance
 
 | Function | What it does |
@@ -107,12 +161,13 @@ print API the same way.
 | `ofd_view_create` | creates the control as a child of the caller's window; the options struct is optional and versioned by its `struct_size` |
 | `ofd_view_destroy` | destroys the control and its window; the handle survives a window the host destroyed first, and must still be freed here |
 | `ofd_view_hwnd` | the control's window, for sizing, placing and showing |
+| `ofd_view_backend` | the backend the control paints with, fixed since it was created |
 | `ofd_view_open` / `ofd_view_close` | opens an OFD package from a UTF-16 path, or closes the open one |
 | `ofd_view_page_count` / `ofd_view_current_page` / `ofd_view_go_to_page` | the pages, counted from 0 |
 | `ofd_view_set_zoom` / `ofd_view_zoom` | the zoom, 1.0 meaning 100%, clamped to 0.1 through 8.0 |
 | `ofd_view_fit` | fits the width, fits the page, or returns to actual size |
 | `ofd_view_last_error` | the text of the most recent failure, in UTF-8 |
-| `ofd_view_set_event_callback` | document opened, page changed, zoom changed, error - synchronous, on the thread that raised it |
+| `ofd_view_set_event_callback` | the backend selected, document opened, page changed, zoom changed, error - synchronous, on the thread that raised it |
 | `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | renders one page offscreen into a premultiplied 32bpp BGRA buffer over white, reporting the DPI it was rasterised at; the buffer is freed with `CoTaskMemFree` underneath |
 | `ofd::View` / `ofd::Error` | the RAII wrapper and its exception, in `ofdview.hpp`; `render_to_png` is the WIC PNG encoder over the export |
 
@@ -158,6 +213,9 @@ These are deliberate for this version, not gaps to be discovered later:
   template is not painted: no document has needed one yet.
 - Windows only, x64, and the control is single-threaded: every call belongs to the thread
   that owns its window.
+- The backend is fixed when the control is created: there is no switching one for another
+  afterwards, and the two do not paint identical pixels (see "Render backends"). A GDI+ page is
+  assembled from one `DrawString` per character, which is exact and more calls than DirectWrite.
 - The control has no UI of its own beyond the pages: no toolbar, menu or scrollbars; the
   wheel, the page keys and the host's own controls are the navigation.
 - A `PathObject` that names no colour is stroked in the default black ink, which is what
@@ -177,7 +235,7 @@ These are deliberate for this version, not gaps to be discovered later:
 ```
 include/ofdview/    the public C API (ofdview.h) and the C++ wrapper (ofdview.hpp)
 src/ofd/            platform-independent OFD model, ZIP/DEFLATE, XML, layout
-src/render/         Direct2D device, renderer, font provider, image cache
+src/render/         the backends: Direct2D (device, renderer, fonts, images) and GDI+
 src/view/           the control: window, input, scrolling, painting
 src/api/            the C API implementation: the exception-free boundary
 demo/               the Win32 demo host
@@ -196,6 +254,12 @@ TEST(my_case) {
   CHECK_EQ(actual, expected);
 }
 ```
+
+A case that asserts on Direct2D's own device, swap chain or font provider -- things the `Backend`
+interface deliberately does not expose -- is declared with `TEST_REQUIRES_BACKEND(Direct2D, name)`
+instead: it runs in the Direct2D entry and is skipped, and counted, in the GDI+ one. Everything
+else runs under both, so a new case should reach the control through the `Backend` interface unless
+it is genuinely about what lies behind it.
 
 ## Conventions
 

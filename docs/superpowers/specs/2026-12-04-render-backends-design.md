@@ -232,3 +232,42 @@ tests/test_backend.cpp               选择、回退、查询、事件、每后�
 5. **那 ~45 个 D2D 内部测试怎么办？** 保留，标记为需要 Direct2D，GDI+ 那一遍跳过；共享语义测试与
    后端无关的像素测试双跑。不为了"双跑"去削弱 D2D 的契约测试。
 6. **GDI+ 的失败粒度？** 单 item 失败丢该项，表面级失败才 `recover()`（已在 §8 写明）。
+
+## 14. 实现状态（2026-12-04）
+
+设计已全部实现，七个任务完成于分支 `feat/render-backends`；`src/ofd/**` 未改动。
+
+**与本文一致的落地**
+- `src/render/backend.hpp`：`Backend` 接口、`create(requested, allow_fallback, error)`、`BackendProbe`
+  测试缝（与 `inject_paint_failure` 同一性质）。`ViewCore` 只持有 `std::unique_ptr<render::Backend>`，
+  源码中没有任何 `if (kind == ...)` 分支；`kind()` 只供事件与查询。
+- 两个后端：Direct2D（`D2dBackend` 包住原 device/renderer/font provider/image cache，行为零变化）与
+  GDI+（后备表面 + 双缓冲、路径/裁剪/虚线、图片与预算缓存、逐字符文字 + 选面链 + 嵌入字体 +
+  `reset_document`）。
+- C API：`ofd_backend`、`ofd_view_options.backend`、`OFD_E_BACKEND_UNAVAILABLE`、`ofd_view_backend()`、
+  `OFD_EVENT_BACKEND_SELECTED`（每次 `open()` 内、`DOC_OPENED` 之前；`message` = `to_string(kind)`，
+  `page_index` = -1；走既有 `emit` 与 held-report 顺序）。
+- `OFDVIEW_BACKEND=gdiplus|direct2d` 仅在请求为 AUTO 时生效；AUTO 的解析结果在创建时固定，无运行时切换。
+- 测试双跑：`ofdview_tests_direct2d` 与 `ofdview_tests_gdiplus` 两个 ctest 项跑同一个可执行文件；
+  D2D 内部用例用 `TEST_REQUIRES_BACKEND(Direct2D, ...)` 标记，GDI+ 项以 `--skip-backend direct2d`
+  跳过并打印跳过数。
+
+**实现时才定下的细节（本文未写死，记录以免日后反复）**
+1. `ofd_view_options.backend` 若是本版本不认识的枚举值，按 AUTO 处理：比新头文件旧的库不会因此拒绝
+   宿主，公开头注释已写明。
+2. `ofd_view_backend(nullptr)` 回答 `OFD_BACKEND_AUTO`：没有控件就没有后端可报，查询本身不失败；
+   活着的控件永远不回 AUTO。
+3. 后端建不起来统一映射为 `OFD_E_BACKEND_UNAVAILABLE`（AUTO 两个都建不起来时也是它）；窗口、类注册、
+   attach 失败仍是 `OFD_E_RENDER_FAILED`。内部以 `ofd::ui::BackendUnavailable` 区分两者。
+4. `OFDVIEW_BACKEND` 在 API 层解析，`ViewOptions` 只携带解析后的 `backend_kind` +
+   `allow_backend_fallback`，所以 `view.cpp` 不含任何后端策略。
+5. §9 预估的"~45 个 D2D 内部用例"实测 51 个：`test_font_provider` 9、`test_render_path` 21、
+   `test_render_text` 7、`test_image_cache` 5、`test_render_image` 3、`test_view` 5、`test_view_input` 1
+   （`test_view_input` 里那个同样读 `D2dBackend` 的用例计划文本漏掉了）；加上新增的两个显式请求
+   Direct2D 的用例，GDI+ 项共跳过 53 个。
+6. `OFD_EVENT_BACKEND_SELECTED` 追加在 `ofd_event_type` 尾部；`ofd_event.message` 除
+   `OFD_EVENT_ERROR` 外也承载该事件的 backend 名（ABI 只增不改）。
+7. 未提供 `ofd_view_set_backend()`，也没有运行时切换（§13.1）；永久故障由宿主销毁控件、按显式后端
+   重建来处理（README 已写）。
+
+**验收结果**：Direct2D 项 294/294 通过；GDI+ 项 241 通过、53 跳过，均绿。
