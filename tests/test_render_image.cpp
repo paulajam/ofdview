@@ -8,6 +8,7 @@
 #include <cstdlib>
 
 #include "ofd/display_list.hpp"
+#include "ofd/units.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/d2d_device.hpp"
@@ -150,4 +151,30 @@ TEST(render_image_respects_ctm_rotation) {
   CHECK(is_white(bitmap, 60, 40));
   CHECK(is_white(bitmap, 45, 15));
   CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 2), 100 * 100 - 20 * 20);
+}
+
+TEST(render_image_unit_square_under_ctm) {
+  // The layout pass draws a scaled image as the object's unit square, so the item's
+  // destination is mm_to_dip(1) and the CTM scales it. A 5x CTM is an 18.9 DIP square, and
+  // the translation places it. The quadrants prove the picture is stretched over exactly
+  // that square and not over the page.
+  ofd::render::ImageCache cache(render_device());
+  DisplayList list = canvas();
+  const float unit = ofd::mm_to_dip(1.0f);
+  const float five = 5.0f;
+  const float ctm[6] = {five, 0.0f, 0.0f, five, 10.0f, 10.0f};
+  add_image(list, 0.0f, 0.0f, unit, unit, ctm);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f, nullptr, &cache);
+
+  const int last = static_cast<int>(10.0f + unit * five) - 1;
+  CHECK(matches(bitmap, 10, 10, 255, 0, 0));     // top left: red
+  CHECK(matches(bitmap, last, 10, 0, 255, 0));   // top right: green
+  CHECK(matches(bitmap, 10, last, 0, 0, 255));   // bottom left: blue
+  CHECK(matches(bitmap, last, last, kHalfGreyOverWhite, kHalfGreyOverWhite, kHalfGreyOverWhite));
+
+  // Nothing outside the placed square is touched.
+  CHECK(is_white(bitmap, 5, 5));
+  CHECK(is_white(bitmap, last + 2, 20));
+  CHECK(is_white(bitmap, 20, last + 2));
 }

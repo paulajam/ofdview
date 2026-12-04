@@ -202,11 +202,49 @@ std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_
   return writer.finish();
 }
 
+std::vector<std::byte> make_template_ofd(std::string_view page_children,
+                                         std::string_view template_children,
+                                         std::string_view z_order, float w_mm, float h_mm) {
+  const std::string box = "0 0 " + format_real(w_mm) + " " + format_real(h_mm);
+  const std::string z_order_attribute =
+      z_order.empty() ? std::string() : " ZOrder=\"" + std::string(z_order) + "\"";
+
+  ZipWriter writer;
+  writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " +
+                             std::string(kOfdNsDeclaration) +
+                             " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody><ofd:DocRoot>"
+                             "Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             std::string(kXmlDeclaration) + "<ofd:Document " +
+                 std::string(kOfdNsDeclaration) +
+                 "><ofd:CommonData>"
+                 "<ofd:TemplatePage ID=\"2\" BaseLoc=\"TPLS/Tpl_0/Content.xml\"/>"
+                 "<ofd:PageArea><ofd:PhysicalBox>" +
+                 box +
+                 "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+                 "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+                 "</ofd:Pages></ofd:Document>");
+  writer.add("Doc_0/Pages/Page_0/Content.xml",
+             std::string(kXmlDeclaration) + "<ofd:Page " +
+                 std::string(kOfdNsDeclaration) +
+                 "><ofd:Area><ofd:PhysicalBox>" + box +
+                 "</ofd:PhysicalBox></ofd:Area>"
+                 "<ofd:Template TemplateID=\"2\"" +
+                 z_order_attribute +
+                 "/><ofd:Content>" + std::string(page_children) +
+                 "</ofd:Content></ofd:Page>");
+  // The archive spells the directory "Tpls", the BaseLoc "TPLS".
+  writer.add("Doc_0/Tpls/Tpl_0/Content.xml",
+             std::string(kXmlDeclaration) + "<ofd:Page " +
+                 std::string(kOfdNsDeclaration) + "><ofd:Content>" +
+                 std::string(template_children) + "</ofd:Content></ofd:Page>");
+  return writer.finish();
+}
+
 std::string ofd_res_xml(std::string_view children) {
   return std::string(kXmlDeclaration) + "<ofd:Res " + std::string(kOfdNsDeclaration) + ">" +
          std::string(children) + "</ofd:Res>";
 }
-
 pugi::xml_node parse_res_root(pugi::xml_document& doc, std::string_view children) {
   const std::string text = ofd_res_xml(children);
   if (!ofd::xml::load(doc, as_bytes(text), nullptr)) {

@@ -13,10 +13,12 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <variant>
 #include <vector>
 
 #include <wrl/client.h>
 
+#include "ofd/units.hpp"
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
@@ -566,4 +568,30 @@ TEST(view_failed_paint_asks_for_another_frame) {
   CHECK(!view.core()->paint_retry_pending);
   CHECK(!view.core()->paint_retry_requested);
   CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) == FALSE);
+}
+
+TEST(view_paints_background_template_before_page_content) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  // The page references template "2" without a ZOrder, which OFD reads as Background. The
+  // template draws the horizontal line at y = 10 mm and the page's own content the one at
+  // y = 0 mm, so the paint order the control lays out is readable from the two items.
+  const TemporaryPackage package(ofd::test::make_template_ofd(
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 10 0\" "
+      "StrokeColor=\"#FF0000\"/></ofd:Layer>",
+      "<ofd:Layer><ofd:PathObject ID=\"2\" Data=\"M 0 10 L 10 10\" "
+      "StrokeColor=\"#0000FF\"/></ofd:Layer>",
+      ""));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  const ofd::DisplayList& list = view.core()->page_list(0);
+  REQUIRE(list.items.size() == std::size_t{2});
+  const ofd::PathItem* template_item = std::get_if<ofd::PathItem>(&list.items[0]);
+  const ofd::PathItem* page_item = std::get_if<ofd::PathItem>(&list.items[1]);
+  REQUIRE(template_item != nullptr);
+  REQUIRE(page_item != nullptr);
+  CHECK_EQ(template_item->segs[0].x[1], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(page_item->segs[0].x[1], 0.0f);
 }

@@ -86,6 +86,16 @@ std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm);
 std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_mm = 210.0f,
                                      float h_mm = 297.0f);
 
+// One page of w_mm x h_mm that references template page "2" as its Background (or `z_order`)
+// layer, plus that template page's own content. Document.xml declares the TemplatePage with a
+// BaseLoc spelled differently from the archive entry -- "TPLS" against "Tpls" -- which is
+// how a real invoice writes it and what the case-insensitive entry lookup has to absorb.
+// `z_order` empty leaves the ZOrder attribute out, so the Background default is what applies.
+std::vector<std::byte> make_template_ofd(std::string_view page_children,
+                                         std::string_view template_children,
+                                         std::string_view z_order = "Background",
+                                         float w_mm = 210.0f, float h_mm = 140.0f);
+
 // Wraps `children` in an `ofd:Res` root, the shape of both a PublicRes and a
 // DocumentRes document.
 std::string ofd_res_xml(std::string_view children);
