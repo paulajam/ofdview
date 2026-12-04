@@ -200,7 +200,115 @@ bool decode_png(const std::filesystem::path& path, DecodedImage* out) {
   return true;
 }
 
+// One run of the demo with `arguments`, with its stderr captured. The demo is a separate process,
+// so the only way to see which backend it picked is what it says on stderr.
+struct DemoRun {
+  DWORD exit_code{1};
+  std::wstring error_output;
+};
+
+DemoRun run_demo(const std::filesystem::path& demo, const std::wstring& arguments,
+                 const std::filesystem::path& error_file) {
+  DemoRun result;
+  std::error_code ignored;
+  std::filesystem::remove(error_file, ignored);
+
+  SECURITY_ATTRIBUTES inheritable{};
+  inheritable.nLength = sizeof inheritable;
+  inheritable.bInheritHandle = TRUE;
+  HANDLE error_handle = ::CreateFileW(error_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                      &inheritable, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (error_handle == INVALID_HANDLE_VALUE) {
+    return result;
+  }
+
+  std::wstring command = L"\"" + demo.wstring() + L"\" " + arguments;
+  STARTUPINFOW startup{};
+  startup.cb = sizeof startup;
+  startup.dwFlags = STARTF_USESTDHANDLES;
+  startup.hStdError = error_handle;
+  startup.hStdOutput = error_handle;
+  startup.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION process{};
+  const BOOL started = ::CreateProcessW(demo.c_str(), command.data(), nullptr, nullptr, TRUE,
+                                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+  ::CloseHandle(error_handle);
+  if (started == FALSE) {
+    return result;
+  }
+  ::CloseHandle(process.hThread);
+
+  // A demo that hangs is a test that never finishes: the wait is the guard.
+  const DWORD waited = ::WaitForSingleObject(process.hProcess, 60000);
+  if (waited != WAIT_OBJECT_0) {
+    ::TerminateProcess(process.hProcess, 1);
+  }
+  if (waited == WAIT_OBJECT_0) {
+    ::GetExitCodeProcess(process.hProcess, &result.exit_code);
+  }
+  ::CloseHandle(process.hProcess);
+
+  std::ifstream file(error_file, std::ios::binary);
+  if (file.is_open()) {
+    const std::string text((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    const int length = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (length > 1) {
+      result.error_output.assign(static_cast<std::size_t>(length - 1), L'\0');
+      ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, result.error_output.data(), length);
+    }
+  }
+  return result;
+}
+
 }  // namespace
+
+TEST(demo_backend_flag_picks_the_backend) {
+  // The demo has to be able to run a document through either backend: it is the only place a
+  // person can see what the two actually paint. The choice is a command-line flag, and the run
+  // says on stderr which backend it ended up with, so a wrapped or refused request is visible.
+  const std::filesystem::path demo = demo_binary();
+  REQUIRE(!demo.empty());
+  TemporaryFile package(L".ofd");
+  package.write(ofd::test::make_page_ofd(kBlueRectPage));
+  const std::filesystem::path here = std::filesystem::temp_directory_path();
+
+  struct Case {
+    const wchar_t* flag;
+    const wchar_t* expected;
+  };
+  const Case cases[] = {{L"--backend gdiplus", L"gdiplus"},
+                        {L"--backend direct2d", L"direct2d"}};
+  int index = 0;
+  for (const Case& one : cases) {
+    ++index;
+    TemporaryFile png(L".png");
+    std::error_code ignored;
+    std::filesystem::remove(png.path(), ignored);
+    const std::wstring arguments = std::wstring(one.flag) + L" --export-png \"" +
+                                   package.path().wstring() + L"\" \"" +
+                                   png.path().wstring() + L"\"";
+    const DemoRun run = run_demo(demo, arguments, here / "ofdview_demo_backend.err");
+    CHECK_EQ(run.exit_code, 0u);
+    CHECK(std::filesystem::exists(png.path()));
+    // "ofdview_demo: backend gdiplus", on the run that asked for it.
+    const std::wstring wanted = std::wstring(L"backend ") + one.expected;
+    CHECK(run.error_output.find(wanted) != std::wstring::npos);
+  }
+}
+
+TEST(demo_unknown_backend_is_a_usage_error) {
+  // A name the demo does not know is a mistake the command line should report, not a quiet
+  // fallback to AUTO: a run that asked for one rasteriser and got another is the one thing the
+  // backend choice must never do.
+  const std::filesystem::path demo = demo_binary();
+  REQUIRE(!demo.empty());
+  const std::filesystem::path here = std::filesystem::temp_directory_path();
+  const DemoRun run = run_demo(demo, L"--backend metal --export-png nowhere.ofd nowhere.png",
+                               here / "ofdview_demo_backend.err");
+  CHECK_EQ(run.exit_code, 2u);
+  CHECK(run.error_output.find(L"--backend") != std::wstring::npos);
+}
 
 TEST(demo_binary_exists) {
   const std::filesystem::path demo = demo_binary();

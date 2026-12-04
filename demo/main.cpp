@@ -5,8 +5,9 @@
 //
 // The export mode is what the smoke test drives:
 //
-//   ofdview_demo.exe --export-png <in.ofd> <out.png> [page]
-//   (page is 1-based; without it the first page is exported)
+//   ofdview_demo.exe [--backend auto|direct2d|gdiplus] [<file.ofd>]
+//   ofdview_demo.exe [--backend ...] --export-png <in.ofd> <out.png> [page]
+//   (page is 1-based; without it the first page is exported; the run prints the backend it used)
 //
 // opens the package, renders its first page to a PNG and exits without showing a window or a
 // message box. That runs the whole chain -- the control's window and device, the package, the
@@ -79,6 +80,45 @@ constexpr ZoomChoice kZoomChoices[] = {
 
 // "Fit width", which is the mode a freshly opened document starts in.
 constexpr WPARAM kInitialZoomChoice = 5;
+
+// The backend a run asks for. AUTO -- the default -- lets the control choose; the two named ones
+// are exactly what the run gets or the control refuses to be made.
+std::optional<ofd_backend> parse_backend(std::wstring_view name) {
+  if (name == L"auto") {
+    return OFD_BACKEND_AUTO;
+  }
+  if (name == L"direct2d" || name == L"d2d") {
+    return OFD_BACKEND_DIRECT2D;
+  }
+  if (name == L"gdiplus" || name == L"gdi+") {
+    return OFD_BACKEND_GDIPLUS;
+  }
+  return std::nullopt;
+}
+
+// How the backend is named on screen and in a run's report.
+const wchar_t* backend_label(ofd_backend backend) {
+  switch (backend) {
+    case OFD_BACKEND_DIRECT2D:
+      return L"Direct2D";
+    case OFD_BACKEND_GDIPLUS:
+      return L"GDI+";
+    default:
+      return L"auto";
+  }
+}
+
+// The same names the API's event carries, so a script can match the run's report.
+const char* backend_name(ofd_backend backend) {
+  switch (backend) {
+    case OFD_BACKEND_DIRECT2D:
+      return "direct2d";
+    case OFD_BACKEND_GDIPLUS:
+      return "gdiplus";
+    default:
+      return "auto";
+  }
+}
 
 // UTF-8 -- the encoding of everything the API says about a failure -- to the UTF-16 Win32 wants.
 std::wstring widen(const char* utf8) {
@@ -177,7 +217,8 @@ class MessageHost {
 // itself.
 class DemoApp {
  public:
-  explicit DemoApp(HINSTANCE instance) : instance_(instance) {}
+  explicit DemoApp(HINSTANCE instance, ofd_backend backend)
+      : instance_(instance), requested_backend_(backend) {}
 
   DemoApp(const DemoApp&) = delete;
   DemoApp& operator=(const DemoApp&) = delete;
@@ -209,6 +250,8 @@ class DemoApp {
   void show_error(const wchar_t* what, const ofd::Error& error);
 
   HINSTANCE instance_{nullptr};
+  // What the command line asked for; the control resolves AUTO when it is made.
+  ofd_backend requested_backend_{OFD_BACKEND_AUTO};
   HWND frame_{nullptr};
   HWND open_button_{nullptr};
   HWND prev_button_{nullptr};
@@ -330,7 +373,10 @@ bool DemoApp::create_children(HWND frame) {
   ::DragAcceptFiles(frame, TRUE);
 
   try {
-    view_.emplace(frame);
+    ofd_view_options options{};
+    options.struct_size = sizeof options;
+    options.backend = static_cast<std::uint32_t>(requested_backend_);
+    view_.emplace(frame, &options);
   } catch (const ofd::Error& error) {
     show_error(L"The viewer control could not be created.", error);
     return false;
@@ -497,7 +543,8 @@ void DemoApp::update_page_text() {
   }
   const int percent = static_cast<int>(std::lround(view_->zoom() * 100.0f));
   set_page_text(L"Page " + std::to_wstring(view_->current_page() + 1) + L" of " +
-                std::to_wstring(pages) + L"    " + std::to_wstring(percent) + L"%");
+                std::to_wstring(pages) + L"    " + backend_label(view_->backend()) + L"    " +
+                std::to_wstring(percent) + L"%");
 }
 
 void DemoApp::set_page_text(const std::wstring& text) {
@@ -527,13 +574,20 @@ int DemoApp::run() {
 // Opens `input`, renders its first page to `output` as a PNG and says whether it worked. Nothing
 // is shown and nothing is asked: this is the mode a script drives, and a modal box here would be
 // a process that never exits.
-int export_png(const std::wstring& input, const std::wstring& output, int page0) {
+int export_png(const std::wstring& input, const std::wstring& output, int page0,
+               ofd_backend requested) {
   MessageHost host;
   if (host.get() == nullptr) {
     return 1;
   }
   try {
-    ofd::View view(host.get());
+    ofd_view_options options{};
+    options.struct_size = sizeof options;
+    options.backend = static_cast<std::uint32_t>(requested);
+    ofd::View view(host.get(), &options);
+    // Which rasteriser drew the file, on the run's own report: a flag that asked for one backend
+    // and got another is the thing this mode exists to show.
+    ::fwprintf(stderr, L"ofdview_demo: backend %hs\n", backend_name(view.backend()));
     view.open(input.c_str());
     if (page0 > 0) {
       view.go_to_page(page0);
@@ -568,8 +622,21 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
   std::wstring output;
   int export_page = 0;
   bool export_mode = false;
+  ofd_backend requested = OFD_BACKEND_AUTO;
   for (std::size_t index = 1; index < arguments.size(); ++index) {
-    if (arguments[index] == L"--export-png") {
+    if (arguments[index] == L"--backend") {
+      if (index + 1 >= arguments.size()) {
+        ::fwprintf(stderr, L"ofdview_demo: --backend takes auto, direct2d or gdiplus\n");
+        return 2;
+      }
+      const std::optional<ofd_backend> parsed = parse_backend(arguments[index + 1]);
+      if (!parsed) {
+        ::fwprintf(stderr, L"ofdview_demo: --backend takes auto, direct2d or gdiplus\n");
+        return 2;
+      }
+      requested = *parsed;
+      ++index;
+    } else if (arguments[index] == L"--export-png") {
       if (index + 2 >= arguments.size()) {
         return 2;
       }
@@ -591,10 +658,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
     if (input.empty() || output.empty()) {
       return 2;
     }
-    return export_png(input, output, export_page - 1);
+    return export_png(input, output, export_page - 1, requested);
   }
 
-  DemoApp app(instance);
+  DemoApp app(instance, requested);
   if (!app.create(show_command)) {
     return 1;
   }

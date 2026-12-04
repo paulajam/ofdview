@@ -194,6 +194,10 @@ class View {
   // The control's window, for the host to size and place like any other child.
   HWND hwnd() const noexcept { return ofd_view_hwnd(view_); }
 
+  // The backend the control ended up with: the one asked for, or the one AUTO settled on. It is
+  // fixed for the life of the view, so this is worth reading once and keeping.
+  ofd_backend backend() const noexcept { return ofd_view_backend(view_); }
+
   // Opens `utf16_path`, replacing the open document. Throws Error carrying the status of the
   // failure class ofd_view_open() documents and the control's text for it.
   void open(const wchar_t* utf16_path) { check(ofd_view_open(view_, utf16_path)); }

@@ -184,19 +184,30 @@ The header documents each call's contract in full, including which failure class
 ## The demo
 
 `build/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
-zoom combo (50/75/100/150/200%, fit width, fit page) and a page indicator, with the
-control filling the rest of the window. It opens a package from the file dialog, from a
-path on its command line, or from a file dropped on the window, and it is per-monitor DPI
-aware.
+zoom combo (50/75/100/150/200%, fit width, fit page) and a page indicator that names the
+backend doing the painting, with the control filling the rest of the window. It opens a
+package from the file dialog, from a path on its command line, or from a file dropped on
+the window, and it is per-monitor DPI aware.
+
+`--backend auto|direct2d|gdiplus` picks the rasteriser for the run (`auto`, the default,
+lets the control choose). The choice is made once, when the control is created -- there is
+no switching one for another afterwards -- so comparing the two is two runs:
+
+```bash
+./build/Debug/ofdview_demo.exe --backend direct2d sample.ofd
+./build/Debug/ofdview_demo.exe --backend gdiplus  sample.ofd
+```
 
 It also runs headless, which is what the smoke test drives:
 
 ```bash
-./build/Debug/ofdview_demo.exe --export-png sample.ofd page-1.png
+./build/Debug/ofdview_demo.exe --backend gdiplus --export-png sample.ofd page-1.png
 ```
 
 That opens the package, renders its first page to a PNG and exits with 0 (1 when the page
-cannot be opened or written), without showing a window or a message box.
+cannot be opened or written, 2 for a command line it cannot read), without showing a window
+or a message box. It reports the backend it ended up with on stderr -- `ofdview_demo:
+backend gdiplus` -- so a wrapped or refused request is visible rather than silent.
 
 ## Known limitations
 
