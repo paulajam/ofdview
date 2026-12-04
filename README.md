@@ -123,6 +123,11 @@ ofd_view_create(hwnd, &options, &view);
 ofd_backend selected = ofd_view_backend(view); // OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS
 ```
 
+That `{0}` leaves `background_argb` at 0, which is not a colour the control can paint -- the
+surface is opaque, so alpha 0 has nothing to mean -- and 0 therefore asks for the default, opaque
+white; black is `0xFF000000`. `page_gap_dip` is not like that: 0 is the pages touching, so a zeroed
+structure asks for that rather than for the default 12.
+
 `OFD_BACKEND_AUTO` lets the control choose: Direct2D where it can be made, GDI+ otherwise. It is
 also what a host that zeroes the structure, passes no options at all, or was built against an
 `ofd_view_options` that predates the field asks for. `OFD_BACKEND_DIRECT2D` and

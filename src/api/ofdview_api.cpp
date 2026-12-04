@@ -58,7 +58,12 @@ ofd::ui::ViewOptions resolve_options(const ofd_view_options* options) {
   std::uint32_t requested_backend = static_cast<std::uint32_t>(OFD_BACKEND_AUTO);
   if (options != nullptr) {
     const std::size_t known = options->struct_size;
-    if (known >= offsetof(ofd_view_options, background_argb) + sizeof(std::uint32_t)) {
+    if (known >= offsetof(ofd_view_options, background_argb) + sizeof(std::uint32_t) &&
+        options->background_argb != 0) {
+      // 0 is not a colour a host can mean: the surface is opaque, so the only thing alpha 0 could
+      // ask for is a frame that shows nothing, and the RGB half of it -- black -- is spelled
+      // 0xFF000000. What it does mean in practice is the zero-filled structure, which is how a
+      // host asks for the defaults; taken literally it would paint every page black.
       resolved.background_argb = options->background_argb;
     }
     if (known >= offsetof(ofd_view_options, page_gap_dip) + sizeof(std::uint32_t)) {

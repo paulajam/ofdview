@@ -579,8 +579,9 @@ TEST(gdiplus_backend_paints_the_background) {
 }
 
 TEST(gdiplus_backend_presents_an_alpha_zero_background_opaque) {
-  // A host that zeroes its options struct leaves background_argb at 0x00000000, so the frame's
-  // background arrives with no alpha. The surface is PixelFormat32bppPARGB and the window blit
+  // A frame's background can arrive with no alpha: the control resolves an unset colour to white,
+  // but the backend is a boundary of its own, and it must present whatever it is handed rather
+  // than paint nothing. The surface is PixelFormat32bppPARGB and the window blit
   // composites it source-over, while the Direct2D target ignores alpha outright: clearing with
   // the alpha as given would make the two backends disagree, and alpha 0 would present nothing of
   // the frame at all. So the background is cleared opaque and the RGB is what reaches the surface.

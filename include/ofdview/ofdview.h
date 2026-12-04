@@ -88,9 +88,12 @@ typedef enum ofd_backend {
 // an older header stays compatible, and a newer one may append fields.
 //
 // `background_argb` is the colour behind the pages, 0xAARRGGBB; the default is opaque white. Its
-// alpha is not used -- both backends present an opaque surface -- so a caller that zeroes it still
-// gets the colour and not an invisible frame.
-// `page_gap_dip` is the space between two pages, in DIP; the default is 12.
+// alpha is not used -- both backends present an opaque surface -- and 0 is therefore not a colour
+// a caller can mean: 0 asks for the default, which is what a zeroed structure gets. Black is
+// 0xFF000000.
+// `page_gap_dip` is the space between two pages, in DIP; the default is 12. Unlike the colour, 0
+// is a value a caller can mean -- the pages touching -- so it is taken as given, and a zeroed
+// structure asks for that rather than for 12.
 //
 // `backend` is an ofd_backend, and 0 -- the default a caller that zeroes the structure gets -- is
 // OFD_BACKEND_AUTO. A value this build does not know behaves as AUTO too: a caller built against a

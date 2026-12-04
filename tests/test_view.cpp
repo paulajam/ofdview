@@ -249,6 +249,7 @@ class RecordingBackend final : public ofd::render::Backend {
   bool resize(int, int, unsigned) override { return true; }
   std::int32_t paint(const ofd::render::Frame& frame) override {
     painted.clear();
+    background = frame.background_bgra;
     for (const ofd::render::PagePlacement& page : frame.pages) {
       painted.push_back(PaintedPage{page.list,
                                     page.list != nullptr ? page.list->items.size() : 0,
@@ -270,6 +271,8 @@ class RecordingBackend final : public ofd::render::Backend {
 
   // The pages of the last frame the control asked for, in paint order.
   std::vector<PaintedPage> painted;
+  // The colour behind them, which the control resolves from the host's options.
+  std::uint32_t background{0};
 };
 
 // The control's backend as the Direct2D one it is, or null when it is not. The cases that call this
@@ -284,6 +287,53 @@ ofd::render::D2dBackend* d2d_backend_of(ofd_view* handle) {
 }
 
 }  // namespace
+
+TEST(view_a_zeroed_options_struct_paints_on_white) {
+  // `ofd_view_options options{}` is the idiom the header invites, and it leaves background_argb at
+  // 0x00000000. Alpha is not used -- the surface is opaque -- so taken literally that is black:
+  // every page of every document a host opens that way would be unreadable. 0 is not a colour a
+  // host can mean, so it means the default.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  ofd_view_options options{};
+  options.struct_size = static_cast<std::uint32_t>(sizeof options);
+
+  View view(host.get(), &options);
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(200, 200);
+
+  view.core()->backend = std::make_unique<RecordingBackend>();
+  auto* const recorder = static_cast<RecordingBackend*>(view.core()->backend.get());
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+  CHECK_EQ(recorder->background, 0xFFFFFFFFu);
+}
+
+TEST(view_a_background_color_is_taken_as_given) {
+  // The default is what an unset colour resolves to, not what a colour becomes: a host that names
+  // one gets it, alpha and all, which is the other half of the rule above being safe.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  ofd_view_options options{};
+  options.struct_size = static_cast<std::uint32_t>(sizeof options);
+  options.background_argb = 0xFF102030u;
+
+  View view(host.get(), &options);
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(200, 200);
+
+  view.core()->backend = std::make_unique<RecordingBackend>();
+  auto* const recorder = static_cast<RecordingBackend*>(view.core()->backend.get());
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+  CHECK_EQ(recorder->background, 0xFF102030u);
+}
 
 TEST(view_create_child_of_message_window) {
   MessageWindow host;
