@@ -283,6 +283,28 @@ std::vector<std::byte> make_gdi_refused_font(const std::vector<std::byte>& font,
 
 }  // namespace
 
+TEST(gdiplus_text_hscale_narrows_the_glyph) {
+  // The same squeeze through GDI+: the glyph is narrower and starts where it did, so a title
+  // whose advances are wider than its glyphs stops overlapping itself.
+  GlyphRunItem run = text_run("W", 24.0f, 10.0f, 60.0f);
+  DisplayList plain = canvas();
+  plain.items.push_back(run);
+  run.hscale = 0.5f;
+  DisplayList squeezed = canvas();
+  squeezed.items.push_back(run);
+
+  const Bounds plain_box = ink_bounds(render_page_with(BackendKind::GdiPlus, plain, 1.0f));
+  const Bounds narrow_box = ink_bounds(render_page_with(BackendKind::GdiPlus, squeezed, 1.0f));
+  REQUIRE(!plain_box.empty());
+  REQUIRE(!narrow_box.empty());
+
+  const int plain_width = plain_box.right - plain_box.left;
+  const int narrow_width = narrow_box.right - narrow_box.left;
+  CHECK(narrow_width < plain_width * 3 / 4);
+  CHECK(narrow_width > plain_width / 4);
+  CHECK(std::abs(narrow_box.left - plain_box.left) <= 2);
+}
+
 TEST(gdiplus_text_draws_ink) {
   DisplayList list = canvas();
   list.items.push_back(text_run("WWW", 24.0f, 10.0f, 60.0f));

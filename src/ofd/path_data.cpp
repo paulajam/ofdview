@@ -39,6 +39,8 @@ int arity(char op) {
     case 'M':
     case 'L':
       return 2;
+    case 'S':
+      return 2;
     case 'H':
     case 'V':
       return 1;
@@ -310,6 +312,9 @@ std::vector<PathSeg> walk(std::string_view data) {
     }
     switch (op) {
       case 'M':
+      case 'S':
+        // `S` is the start point some generators write for `M`, the way a Founders
+        // document opens its rule lines with `S 0 0 L 156 0 C`.
         pen.move_to(values[0], values[1]);
         op = 'L';  // further pairs after a MoveTo are LineTos, as in SVG
         break;

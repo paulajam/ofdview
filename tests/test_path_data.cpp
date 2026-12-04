@@ -87,6 +87,20 @@ TEST(path_data_q_is_a_quadratic_curve) {
   CHECK_EQ(segs[1].x[5], 0.0f);
 }
 
+// `S` is the start point some generators write where others write `M`: a document's rule line
+// opens with `S 0 0 L 156 0 C`. Read as an unknown operator, the line lost its start -- and a
+// path with no MoveTo is a path a rasteriser draws nothing for.
+TEST(path_data_s_starts_a_subpath) {
+  const std::vector<PathSeg> segs = parse("S 0 0 L 156 0 C");
+  REQUIRE(segs.size() == std::size_t{3});
+  CHECK_EQ(segs[0].kind, PathSeg::Kind::MoveTo);
+  CHECK_EQ(segs[0].x[0], 0.0f);
+  CHECK_EQ(segs[0].x[1], 0.0f);
+  CHECK_EQ(segs[1].kind, PathSeg::Kind::LineTo);
+  CHECK_EQ(segs[1].x[0], 156.0f);
+  CHECK_EQ(segs[2].kind, PathSeg::Kind::Close);
+}
+
 TEST(path_data_move_line_close) {
   const std::vector<PathSeg> segs = parse("M 10 20 L 30 40 Z");
   REQUIRE(segs.size() == std::size_t{3});

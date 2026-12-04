@@ -13,6 +13,7 @@
 #include "ofd_fixture.hpp"
 #include "render/d2d_device.hpp"
 #include "render/font_provider.hpp"
+#include "render/font_style.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -226,6 +227,36 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_splits_a_run_the_requested_face_ca
   CHECK(shaped.advance_total > 0.0f);
   // Each stretch reports the advance it takes; the renderer draws the next one that far along.
   CHECK(std::abs(shaped.advance_total - total) < 1e-4f);
+}
+
+// A document names the face it was written with; the machine usually has none of them. The name
+// declares the style, and the style is what the stand-in is chosen by -- otherwise every one of
+// them becomes the same sans face.
+TEST(font_style_stand_in_reads_the_style_a_name_declares) {
+  CHECK_EQ(ofd::render::style_stand_in("\xE6\x96\xB9\xE6\xAD\xA3\xE5\xB0\x8F\xE6\xA0\x87\xE5\xAE\x8B"
+                                       "\xE4\xBD\x93"),
+           std::string("SimSun"));  // 方正小标宋体
+  CHECK_EQ(ofd::render::style_stand_in("\xE9\xBB\x91\xE4\xBD\x93"),
+           std::string("Microsoft YaHei"));  // 黑体
+  CHECK_EQ(ofd::render::style_stand_in("\xE6\xA5\xB7\xE4\xBD\x93"),
+           std::string("KaiTi"));  // 楷体
+  CHECK_EQ(ofd::render::style_stand_in("\xE4\xBB\xBF\xE5\xAE\x8B"), std::string("FangSong"));  // 仿宋
+  CHECK_EQ(ofd::render::style_stand_in("Arial"), std::string());
+  CHECK_EQ(ofd::render::style_stand_in(""), std::string());
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_prefers_the_style_a_missing_name_declares) {
+  // "方正小标宋体" is not installed on a stock Windows; the run has to come out in a Song face
+  // rather than whichever sans the system chain happens to open with.
+  FontProvider provider(shared_device());
+  if (provider.collection_for("SimSun") == nullptr) {
+    note_skip("SimSun is not installed");
+    return;
+  }
+  const ofd::render::FontChoice choice = provider.choose(
+      "\xE6\x96\xB9\xE6\xAD\xA3\xE5\xB0\x8F\xE6\xA0\x87\xE5\xAE\x8B\xE4\xBD\x93", false, false);
+  CHECK_EQ(choice.family, std::string("SimSun"));
+  CHECK(choice.fallback);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_font_file_keeps_going) {

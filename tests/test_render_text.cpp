@@ -148,6 +148,30 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_draws_glyphs) {
   CHECK(box.right > box.left + 30);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, render_text_hscale_narrows_the_glyph) {
+  // `HScale` squeezes the glyph itself and leaves the pen where the advances put it: a 24-DIP
+  // capital drawn at half scale is about half as wide, and its ink still starts at the origin.
+  GlyphRunItem run = text_run("W", 24.0f, 10.0f, 60.0f);
+  DisplayList plain = canvas();
+  plain.items.push_back(run);
+  run.hscale = 0.5f;
+  DisplayList squeezed = canvas();
+  squeezed.items.push_back(run);
+
+  const Bounds plain_box = ink_bounds(render_display_list(plain, 1.0f, &fonts()));
+  const Bounds narrow_box = ink_bounds(render_display_list(squeezed, 1.0f, &fonts()));
+  REQUIRE(!plain_box.empty());
+  REQUIRE(!narrow_box.empty());
+
+  const int plain_width = plain_box.right - plain_box.left;
+  const int narrow_width = narrow_box.right - narrow_box.left;
+  CHECK(narrow_width < plain_width * 3 / 4);
+  CHECK(narrow_width > plain_width / 4);
+  CHECK(std::abs(narrow_box.left - plain_box.left) <= 1);
+  // The height is the glyph's own, untouched by the squeeze.
+  CHECK(std::abs((narrow_box.bottom - narrow_box.top) - (plain_box.bottom - plain_box.top)) <= 2);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   // The same three capitals twice, with only the second character's advance different. The
   // second advance is what places the third glyph, so the right-hand edge of the run has to

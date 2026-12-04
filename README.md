@@ -169,7 +169,10 @@ a coverage check, then a CJK-capable fallback), while Direct2D asks
 run in stretches, one per face the chain names, so a character the document's own font lacks is
 drawn by a face that has it rather than becoming a box. Either way the glyphs are the substitute's
 while any advances and offsets the document itself wrote are still honoured, so a document that
-positions its own characters keeps its layout in either backend.
+positions its own characters keeps its layout in either backend. A family that is not installed
+and whose name declares a style gets the system face of that style first -- SimSun for a Song,
+KaiTi for a Kai, FangSong for a FangSong, Microsoft YaHei for a Hei -- because the generic chain
+answers every one of those names with the same sans face and would set a 宋体 title in a 黑体 one.
 
 ### The API at a glance
 
@@ -283,7 +286,8 @@ These are deliberate for this version, not gaps to be discovered later:
   components it is written with -- one is gray, three RGB, four CMYK -- so a document whose
   colour space names something else paints the components as if they were one of those three,
   and no ICC profile is applied. Components written on an 8-bit scale (any value above 1) are
-  divided by 255, which is how invoice writers emit them.
+  divided by 255, and a component may be written as hex instead -- `#ee #20 #25`, `#0` -- which
+  is how one generator writes its whole palette.
 
 ## Layout
 

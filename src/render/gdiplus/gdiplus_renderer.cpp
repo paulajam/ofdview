@@ -477,9 +477,16 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   if (graphics.GetTransform(&previous) != Gdiplus::Ok) {
     return;
   }
-  const float a = item.transform[0];
+  float hscale = std::isfinite(item.hscale) && item.hscale > 0.0f ? item.hscale : 1.0f;
+  if (hscale > 8.0f) {
+    hscale = 8.0f;
+  }
+  // `HScale` squeezes the glyphs and nothing else: the scale goes inside the run's own matrix,
+  // and each character is placed at the position divided back out of it, so the pen still walks
+  // the advances the document wrote.
+  const float a = item.transform[0] * hscale;
   const float b = item.transform[1];
-  const float c = item.transform[2];
+  const float c = item.transform[2] * hscale;
   const float d = item.transform[3];
   const Gdiplus::Matrix about(a, b, c, d,
                               item.origin_x - (a * item.origin_x + c * item.origin_y),
@@ -500,9 +507,9 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
                                : 0.0f;
     // A GDI+ call that refuses one character costs that character alone: the pen still moves by its
     // advance, so the rest of the run lands where it belongs.
+    const float placed_x = item.origin_x + (pen_x - inset) / hscale;
     static_cast<void>(graphics.DrawString(
-        glyph, glyph_length, font,
-        Gdiplus::PointF(item.origin_x + pen_x - inset, item.origin_y + offset_y - ascent),
+        glyph, glyph_length, font, Gdiplus::PointF(placed_x, item.origin_y + offset_y - ascent),
         &format, brush.get()));
 
     // A written advance places the next character; a zero one asks the font, unless the run is a

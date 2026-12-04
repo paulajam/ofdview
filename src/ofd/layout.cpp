@@ -269,6 +269,7 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.bold = text.weight >= 600 || font.bold;
     run.italic = text.italic || font.italic;
     run.size_dip = size_dip;
+    run.hscale = text.hscale;
     run.utf8 = code.text;
     run.advances_dip = advances(code, scale);
     // A TextCode that carries DeltaY and no DeltaX is a vertical column label: its

@@ -135,6 +135,15 @@ TEST(layout_gradient_is_placed_from_the_boundary) {
   }
 }
 
+TEST(layout_hscale_reaches_the_run) {
+  TextObject text = text_object({code("ab")});
+  text.hscale = 0.64f;
+  const DisplayList list = layout_text(text);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(std::abs(run->hscale - 0.64f) < 1e-5f);
+}
+
 TEST(layout_weight_makes_the_run_bold) {
   TextObject text = text_object({code("ab")});
   text.weight = 700;

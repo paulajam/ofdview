@@ -750,6 +750,82 @@ TEST(content_parses_object_clips) {
   CHECK_EQ(area.area_ctm->a, 0.3528f);
 }
 
+// Colour components may be written as hex instead of decimal: `#ee #20 #25` is 238, 32, 37 on the
+// 8-bit scale, and `#0` is 0. Read as an unknown colour, every one of them fell back to black --
+// which turned a document's red seal-red title, and the rule under it, black.
+TEST(content_parses_hex_component_colours) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"#ee #20 #25\" ColorSpace=\"1\"/>"
+      "<ofd:TextCode>a</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"#0 #0 #0\"/>"
+      "<ofd:TextCode>b</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"#FF0000\"/>"
+      "<ofd:TextCode>c</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"4\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"1 0 0\"/>"
+      "<ofd:TextCode>d</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* red = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(red != nullptr);
+  CHECK(std::abs(red->fill.color.c[0] - 238.0f / 255.0f) < 1e-4f);
+  CHECK(std::abs(red->fill.color.c[1] - 32.0f / 255.0f) < 1e-4f);
+  CHECK(std::abs(red->fill.color.c[2] - 37.0f / 255.0f) < 1e-4f);
+
+  const ofd::TextObject* black = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(black != nullptr);
+  CHECK_EQ(black->fill.color.c[0], 0.0f);
+  CHECK_EQ(black->fill.color.c[2], 0.0f);
+
+  // The whole-colour hex forms and decimal lists still read as they did.
+  const ofd::TextObject* whole = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(whole != nullptr);
+  CHECK_EQ(whole->fill.color.c[0], 1.0f);
+  CHECK_EQ(whole->fill.color.c[1], 0.0f);
+
+  const ofd::TextObject* decimal = object_at<ofd::TextObject>(page, 0, 3);
+  REQUIRE(decimal != nullptr);
+  CHECK_EQ(decimal->fill.color.c[0], 1.0f);
+  CHECK_EQ(decimal->fill.color.c[1], 0.0f);
+}
+
+// `HScale` is how far the glyphs are squeezed horizontally; the advances stay what the document
+// wrote, which is what sets a title's characters apart on a narrower face.
+TEST(content_reads_text_hscale) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\" HScale=\"0.64\">"
+      "<ofd:TextCode>a</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\">"
+      "<ofd:TextCode>b</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"4\" HScale=\"0\">"
+      "<ofd:TextCode>c</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* squeezed = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(squeezed != nullptr);
+  CHECK(std::abs(squeezed->hscale - 0.64f) < 1e-5f);
+  const ofd::TextObject* plain = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(plain != nullptr);
+  CHECK_EQ(plain->hscale, 1.0f);
+  // A zero would collapse the run: it keeps the default.
+  const ofd::TextObject* zero = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(zero != nullptr);
+  CHECK_EQ(zero->hscale, 1.0f);
+}
+
 TEST(content_rejects_wrong_root) {
   // A Res document is a resource document, never a page.
   pugi::xml_document res_doc;

@@ -252,14 +252,68 @@ bool parse_hex_color(std::string_view text, Color& out) {
   return true;
 }
 
+// One component written as hex, `#ee` or `#0`: some generators write every component that way
+// instead of a decimal number, and a whole colour as `#ee #20 #25`.
+bool parse_hex_component(std::string_view token, float& out) {
+  if (token.size() < std::size_t{2} || token.size() > std::size_t{3} || token.front() != '#') {
+    return false;
+  }
+  int value = 0;
+  for (std::size_t index = 1; index < token.size(); ++index) {
+    const int nibble = hex_digit(token[index]);
+    if (nibble < 0) {
+      return false;
+    }
+    value = value * 16 + nibble;
+  }
+  // `#0` is the one-digit form, repeated the way `#RGB` is: 0x0 -> 0x00, 0xF -> 0xFF.
+  out = static_cast<float>(token.size() == std::size_t{2} ? value * 17 : value);
+  return true;
+}
+
 // The OFD list form: one number is gray, `r g b` is RGB and `c m y k` is CMYK, one 0..1
-// component per number. The component count is what decides the model: the ColorSpace a colour
+// component per number. Each component may also be written as hex (`#ee`, `#0`), which is how
+// one document writes its whole palette. The component count is what decides the model: the ColorSpace a colour
 // object names is parsed into the resource tables but never consulted (see the README's known
 // limitations), so a one-component colour has to be read as the gray it is rather than as an RGB
 // triple with no components.
 bool parse_list_color(std::string_view text, Color& out) {
   std::vector<float> values;
-  if (!parse_real_list(text, values)) {
+  // Hex components come first: `parse_real_list` would reject the '#', and they carry the
+  // 8-bit scale whether or not any component is above 1.
+  bool hexed = false;
+  {
+    std::size_t index = 0;
+    while (index < text.size()) {
+      while (index < text.size() && is_space(text[index])) {
+        ++index;
+      }
+      if (index >= text.size()) {
+        break;
+      }
+      std::size_t end = index;
+      while (end < text.size() && !is_space(text[end])) {
+        ++end;
+      }
+      const std::string_view token = text.substr(index, end - index);
+      float value = 0.0f;
+      if (token.front() == '#') {
+        if (!parse_hex_component(token, value)) {
+          return false;
+        }
+        hexed = true;
+        values.push_back(value);
+      } else {
+        float number = 0.0f;
+        if (hexed || !parse_real(token, number)) {
+          return false;
+        }
+        values.push_back(number);
+      }
+      index = end;
+    }
+  }
+  if (values.empty()) {
     return false;
   }
   if (values.size() == std::size_t{1}) {
@@ -275,8 +329,8 @@ bool parse_list_color(std::string_view text, Color& out) {
   // `156 82 35` for the brown it uses. The object's ColorSpace is deliberately not
   // consulted -- the invoice references an ID its package does not even declare -- so the
   // range of the numbers is what says which of the two spellings this is.
-  const bool eight_bit = std::any_of(values.begin(), values.end(),
-                                     [](float value) { return value > 1.0f; });
+  const bool eight_bit = hexed || std::any_of(values.begin(), values.end(),
+                                              [](float value) { return value > 1.0f; });
   for (std::size_t index = 0; index < values.size(); ++index) {
     out.c[index] = eight_bit ? std::clamp(values[index] / 255.0f, 0.0f, 1.0f) : values[index];
   }
@@ -288,8 +342,10 @@ bool parse_list_color(std::string_view text, Color& out) {
 // that carries it.
 Color parse_color(std::string_view text) {
   Color color;
-  const bool parsed = !text.empty() && text.front() == '#'
-                          ? parse_hex_color(text, color)
+  // A whole colour in hex (`#RRGGBB`, `#RGB`) or a component list, whose components may each be
+  // hex too (`#ee #20 #25`). The whole-colour form is tried first; the list handles the rest.
+  const bool parsed = !text.empty() && text.front() == '#' && parse_hex_color(text, color)
+                          ? true
                           : parse_list_color(text, color);
   return parsed ? color : Color{};
 }
@@ -467,6 +523,12 @@ TextObject parse_text_object(pugi::xml_node n) {
     text.weight = weight;
   }
   text.italic = attr_is_true(n, "Italic");
+  float hscale = 0.0f;
+  const std::optional<std::string_view> hscale_attr = xml::attr(n, "HScale");
+  if (hscale_attr && parse_real(*hscale_attr, hscale) && hscale > 0.0f &&
+      hscale <= 8.0f) {
+    text.hscale = hscale;
+  }
   read_clips(n, text.clips);
   int alpha = 0;
   const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");

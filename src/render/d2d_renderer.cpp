@@ -343,17 +343,19 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
 
   const ComPtr<ID2D1Brush> brush =
       make_paint_brush(target, list, item.gradient, item.color_bgra);
-  const D2D1::Matrix3x2F about_origin =
-      D2D1::Matrix3x2F::Translation(-item.origin_x, -item.origin_y) *
-      matrix_from(item.transform) *
-      D2D1::Matrix3x2F::Translation(item.origin_x, item.origin_y);
+  const D2D1::Matrix3x2F residual = matrix_from(item.transform);
+  float hscale = std::isfinite(item.hscale) && item.hscale > 0.0f ? item.hscale : 1.0f;
+  if (hscale > 8.0f) {
+    hscale = 8.0f;
+  }
 
   D2D1_MATRIX_3X2_F page_transform = D2D1::Matrix3x2F::Identity();
   target->GetTransform(&page_transform);
-  target->SetTransform(about_origin * page_transform);
 
   // Each stretch is drawn where the ones before it left the pen, so the run reads as one line
-  // however many faces it took.
+  // however many faces it took. `HScale` squeezes the glyphs about the run's own origin: the
+  // advances handed to DirectWrite are divided by it, so after the transform the pen still
+  // moves the distance the document wrote.
   float pen_x = 0.0f;
   for (const ShapedSegment& segment : shaped.segments) {
     if (segment.face == nullptr || segment.glyph_indices.empty()) {
@@ -372,18 +374,38 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
       continue;
     }
 
+    const float origin_x = item.origin_x + pen_x;
+    const D2D1::Matrix3x2F about_origin =
+        D2D1::Matrix3x2F::Translation(-origin_x, -item.origin_y) *
+        D2D1::Matrix3x2F::Scale(hscale, 1.0f) * residual *
+        D2D1::Matrix3x2F::Translation(origin_x, item.origin_y);
+
+    // The squeezes divides the advances and the glyphs' own x offsets; the y offsets are the
+    // rows of a column label and are not touched.
+    std::vector<float> advances = segment.glyph_advances;
+    std::vector<DWRITE_GLYPH_OFFSET> offsets = segment.glyph_offsets;
+    if (hscale != 1.0f) {
+      for (float& advance : advances) {
+        advance /= hscale;
+      }
+      for (DWRITE_GLYPH_OFFSET& offset : offsets) {
+        offset.advanceOffset /= hscale;
+      }
+    }
+
     DWRITE_GLYPH_RUN glyphs{};
     glyphs.fontFace = segment.face.Get();
     glyphs.fontEmSize = segment.em_dip;
     glyphs.glyphCount = static_cast<UINT32>(segment.glyph_indices.size());
     glyphs.glyphIndices = segment.glyph_indices.data();
-    glyphs.glyphAdvances = segment.glyph_advances.data();
-    glyphs.glyphOffsets = segment.glyph_offsets.empty() ? nullptr : segment.glyph_offsets.data();
+    glyphs.glyphAdvances = advances.data();
+    glyphs.glyphOffsets = offsets.empty() ? nullptr : offsets.data();
     glyphs.isSideways = FALSE;
     glyphs.bidiLevel = 0;
 
-    target->DrawGlyphRun(D2D1::Point2F(item.origin_x + pen_x, item.origin_y), &glyphs,
-                         brush.Get(), DWRITE_MEASURING_MODE_NATURAL);
+    target->SetTransform(about_origin * page_transform);
+    target->DrawGlyphRun(D2D1::Point2F(origin_x, item.origin_y), &glyphs, brush.Get(),
+                         DWRITE_MEASURING_MODE_NATURAL);
     pen_x += segment.advance_dip;
   }
   target->SetTransform(page_transform);

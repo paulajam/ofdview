@@ -32,6 +32,11 @@ struct GlyphRunItem {
   bool italic{false};
   int embedded_font{-1};
   float size_dip{0};
+  // `HScale`: the glyphs are drawn this many times as wide, about each glyph's own origin, while
+  // the advances stay what the document wrote. The renderers divide the advances they hand the
+  // rasteriser by it and scale the run's own transform, which squeezes the glyphs and leaves the
+  // layout alone.
+  float hscale{1.0f};
 
   std::string utf8;
   // One advance per UTF-8 character -- never per byte. 0 means "let the font measure

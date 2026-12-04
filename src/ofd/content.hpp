@@ -117,6 +117,10 @@ struct TextObject {
   // slanted is what they ask for.
   int weight{400};
   bool italic{false};
+  // `HScale`: how far the glyphs are squeezed horizontally, 1.0 by default. The advances the
+  // document writes are not scaled with them, which is what makes a title whose characters sit
+  // apart render on a narrower face.
+  float hscale{1.0f};
   std::optional<Matrix> ctm;
   // The object's `ofd:Clips`: every entry restricts the object further, so they are applied in
   // order as nested clips. Empty when the object draws to its own edge.

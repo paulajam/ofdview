@@ -1,5 +1,7 @@
 #include "render/gdiplus/gdiplus_fonts.hpp"
 
+#include "render/font_style.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -320,6 +322,13 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
   const std::wstring requested = decode_run_text(run.font_family).text;
   if (!requested.empty()) {
     candidates.emplace_back(requested, true);
+  }
+  // A name that declares its style gets the installed stand-in for that style before the
+  // generics: the chain below always opens with a sans face, which would set a Song title in a
+  // Hei one.
+  const std::string stand_in = ofd::render::style_stand_in(run.font_family);
+  if (!stand_in.empty()) {
+    candidates.emplace_back(decode_run_text(stand_in).text, false);
   }
   for (const wchar_t* fallback : kFallbackFamilies) {
     candidates.emplace_back(fallback, false);

@@ -1,5 +1,7 @@
 #include "render/font_provider.hpp"
 
+#include "render/font_style.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -632,8 +634,16 @@ FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic)
     return FontChoice{std::string(family), false, false};
   }
 
-  // The document's family is not installed. choose() has no text to hand the chain, so it
-  // probes with a Latin letter -- the character a text font is expected to carry -- and
+  // The document's family is not installed. A name that declares its style -- a Song face is a
+  // serif, a Hei a sans -- gets the installed stand-in for that style first: the system chain
+  // would answer every one of those names with the same sans face and turn a 宋体 title into a
+  // 黑体 one.
+  const std::string stand_in = style_stand_in(family);
+  if (!stand_in.empty() && family_in(system_.Get(), stand_in)) {
+    return FontChoice{stand_in, false, true};
+  }
+
+  // Otherwise choose() has no text to hand the chain, so it probes with a Latin letter -- the character a text font is expected to carry -- and
   // takes whatever family the system fallback offers for it. A run whose own characters are
   // not in that family is rescued per run by shape().
   const std::wstring probe(1, L'A');
