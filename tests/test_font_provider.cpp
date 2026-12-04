@@ -87,7 +87,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_loads_embedded_ttf_from_memory) {
 
   FontProvider provider(shared_device());
   CHECK_EQ(provider.degraded_count(), 0);
-  provider.add_embedded_font("Embedded Sans", font);
+  provider.add_embedded_font("Embedded Sans", font, 0);
   // A complete font with a character map is not a degradation.
   CHECK_EQ(provider.degraded_count(), 0);
 
@@ -136,7 +136,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_unknown_family_marks_fallback) {
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_degrades) {
   FontProvider provider(shared_device());
-  provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap());
+  provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
 
   // The subset cannot map a single character, so it is dropped and counted instead of being
   // registered as a font that would draw .notdef boxes for the whole page.
@@ -153,14 +153,14 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_remembers_a_font_it_refused) {
   FontProvider provider(shared_device());
   const std::vector<std::byte> broken = ofd::test::make_minimal_ttf_without_cmap();
 
-  provider.add_embedded_font("Broken Sans", broken);
+  provider.add_embedded_font("Broken Sans", broken, 0);
   const int after_first = provider.degraded_count();
   CHECK(after_first > 0);
 
   // The renderer offers a page's fonts again on every draw. A font that cannot be used must not
   // be parsed a second time, and the count is a diagnostic of the document -- not of how often
   // the page was painted -- so it must not grow either.
-  provider.add_embedded_font("Broken Sans", broken);
+  provider.add_embedded_font("Broken Sans", broken, 1);
   CHECK_EQ(provider.degraded_count(), after_first);
 }
 
@@ -175,7 +175,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_glyphs_use_the_fallback_ch
   }
 
   FontProvider provider(shared_device());
-  provider.add_embedded_font("Embedded Sans", font);
+  provider.add_embedded_font("Embedded Sans", font, 0);
   const FontChoice embedded = provider.choose("Embedded Sans", false, false);
   REQUIRE(embedded.used_embedded);
   const int before = provider.degraded_count();
@@ -183,6 +183,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_glyphs_use_the_fallback_ch
   // U+4E2D, which Segoe UI has no glyph for. Whatever the machine installs for it, the run
   // must still map to glyphs and must be counted as degraded.
   GlyphRunItem run = letter_run(embedded.family);
+  run.embedded_font = 0;
   run.utf8 = "\xE4\xB8\xAD";
   const ofd::render::ShapedRun shaped = provider.shape(run);
 
@@ -265,8 +266,8 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_font_file_keeps_going) {
   // The package named a font but shipped nothing, and what it shipped is not a font at all.
   // Neither is allowed to throw: an embedded font that cannot be read is a degraded page, not
   // a failed one.
-  provider.add_embedded_font("Absent Sans", {});
-  provider.add_embedded_font("Garbage Sans", ofd::test::as_bytes("this is not a font"));
+  provider.add_embedded_font("Absent Sans", {}, 0);
+  provider.add_embedded_font("Garbage Sans", ofd::test::as_bytes("this is not a font"), 1);
   CHECK(provider.degraded_count() >= 2);
 
   const FontChoice absent = provider.choose("Absent Sans", false, false);
@@ -320,4 +321,34 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
   CHECK_EQ(segment->glyph_advances[1], 10.0f);
   CHECK_EQ(segment->glyph_advances[2], -15.0f);
   CHECK_EQ(segment->glyph_advances[3], 10.0f);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_uses_the_file_a_run_names_not_its_twin) {
+  // A document may ship several subsets of one face -- this deck has three files called
+  // "HelveticaNeue", each holding a different slice of the alphabet. A run names one file by its
+  // display-list index, and that file's glyphs are the only ones that are right for it: borrowing
+  // a same-named sibling draws blanks where the sibling has no outline.
+  const std::vector<std::byte> complete = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (complete.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  FontProvider provider(shared_device());
+  provider.add_embedded_font("Twin Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
+  provider.add_embedded_font("Twin Sans", complete, 1);
+
+  // Index 0 is the subset with no character map. It was refused, so the run written with it goes
+  // to the system chain instead of being drawn with index 1's file, which merely shares its name.
+  GlyphRunItem refused = letter_run("Twin Sans");
+  refused.embedded_font = 0;
+  const ofd::render::ShapedRun degraded = provider.shape(refused);
+  CHECK(!degraded.choice.used_embedded);
+
+  // Index 1 is the complete file, and it answers for a run that names it.
+  GlyphRunItem exact = letter_run("Twin Sans");
+  exact.embedded_font = 1;
+  const ofd::render::ShapedRun shaped = provider.shape(exact);
+  CHECK(shaped.choice.used_embedded);
+  REQUIRE(!shaped.segments.empty());
+  CHECK(shaped.segments.front().face != nullptr);
 }

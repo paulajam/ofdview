@@ -121,6 +121,9 @@ RunText decode_run_text(std::string_view utf8) {
 }
 
 bool GdiPlusFonts::FaceKey::operator<(const FaceKey& other) const {
+  if (embedded != other.embedded) {
+    return embedded < other.embedded;
+  }
   if (family != other.family) {
     return family < other.family;
   }
@@ -139,7 +142,8 @@ GdiPlusFonts::~GdiPlusFonts() {
   }
 }
 
-void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::byte> bytes) {
+void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::byte> bytes,
+                               std::size_t index) {
   if (family.empty() || bytes.empty() || bytes.size() > (std::numeric_limits<INT>::max)()) {
     return;
   }
@@ -149,24 +153,25 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // price of not re-parsing megabytes per frame.
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
     if (held->bytes.size() == bytes.size() && equals_icase(held->family, family)) {
+      held->indices.push_back(index);
       return;
     }
   }
 
-  if (embedded_ == nullptr) {
-    embedded_ = std::make_unique<Gdiplus::PrivateFontCollection>();
-  }
-  const INT before = embedded_->GetFamilyCount();
   auto loaded = std::make_unique<EmbeddedFont>();
+  loaded->indices.push_back(index);
   loaded->family = std::string(family);
   loaded->bytes.assign(bytes.begin(), bytes.end());
-  if (embedded_->AddMemoryFont(loaded->bytes.data(), static_cast<INT>(loaded->bytes.size())) !=
-      Gdiplus::Ok) {
+  // One collection per file: two subsets of one face report the same family name, and a face has
+  // to be built from *this* file's collection to be that file at all.
+  loaded->collection = std::make_unique<Gdiplus::PrivateFontCollection>();
+  if (loaded->collection->AddMemoryFont(loaded->bytes.data(),
+                                        static_cast<INT>(loaded->bytes.size())) != Gdiplus::Ok) {
     // A file GDI+ refuses is no registration at all: the family stays unknown, and the resolution
     // chain answers for the run the way it does for any family the document did not ship.
     return;
   }
-  const INT after = embedded_->GetFamilyCount();
+  const INT after = loaded->collection->GetFamilyCount();
   // The collection now reads the font out of `loaded->bytes`, so that copy has to stay alive for as
   // long as the collection does -- whatever is learned about the file below. It is therefore recorded
   // before anything can fail, and a file nothing could be learned about simply never answers a
@@ -192,9 +197,9 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
       ::RemoveFontMemResourceEx(mem_handle);
     }
   }
-  if (after <= before) {
-    // The file loaded but added no family -- a collection that already held it, or a file whose
-    // names are all broken. There is nothing to look up.
+  if (after <= 0) {
+    // The file loaded but added no family -- a file whose names are all broken. There is nothing
+    // to look up.
     return;
   }
 
@@ -203,10 +208,10 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // both spellings are kept: `family` is what a run asks for, `resolved` is what answers.
   std::vector<Gdiplus::FontFamily> families(static_cast<std::size_t>(after));
   INT found = 0;
-  if (embedded_->GetFamilies(after, families.data(), &found) != Gdiplus::Ok || found <= before) {
+  if (held->collection->GetFamilies(after, families.data(), &found) != Gdiplus::Ok || found <= 0) {
     return;
   }
-  const Gdiplus::FontFamily& added = families[static_cast<std::size_t>(before)];
+  const Gdiplus::FontFamily& added = families.front();
   WCHAR name[LF_FACESIZE]{};
   if (added.GetFamilyName(name) != Gdiplus::Ok) {
     return;
@@ -216,40 +221,18 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   held->cell_ascent = added.GetCellAscent(Gdiplus::FontStyleRegular);
 }
 
-const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_for(std::string_view family) const {
-  if (family.empty()) {
-    return nullptr;
-  }
-  const std::wstring wide = decode_run_text(family).text;
+const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_at(std::size_t index) const noexcept {
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
-    // The document asks with the name it wrote; the collection knows the font by the name the font
-    // itself carries. Either spelling finds it.
-    if (equals_icase(held->family, family) || equals_icase(held->resolved, wide)) {
+    if (std::find(held->indices.begin(), held->indices.end(), index) != held->indices.end()) {
       return held.get();
     }
   }
   return nullptr;
 }
 
-const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::registered(std::wstring_view family) const noexcept {
-  for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
-    // The collection may still hold the face -- GDI+ loaded a file GDI would not -- but resolution
-    // never returns it: a face no GDI call can measure is one no coverage check can vouch for, so the
-    // family is left to the chain and the run is counted degraded, the verdict Direct2D reaches on the
-    // same file. The gate is the handle, and it holds for every spelling: neither the name the file
-    // carries nor the name the document wrote resolves to a refused registration. An entry that added
-    // no family is gated the same way -- its name is empty, and a name that was never learned must not
-    // match, because the collection holds no such face and a font asked of it is a substitute.
-    if (held->mem_handle != nullptr && !held->resolved.empty() &&
-        equals_icase(held->resolved, family)) {
-      return held.get();
-    }
-  }
-  return nullptr;
-}
-
-Gdiplus::Font* GdiPlusFonts::font_for(std::wstring_view family, float size, int style) {
-  const FaceKey key{std::wstring(family), size, style};
+Gdiplus::Font* GdiPlusFonts::font_for(const EmbeddedFont* embedded, std::wstring_view family,
+                                      float size, int style) {
+  const FaceKey key{embedded, std::wstring(family), size, style};
   const std::map<FaceKey, Face>::iterator known = faces_.find(key);
   if (known != faces_.end()) {
     return known->second.font.get();
@@ -257,14 +240,13 @@ Gdiplus::Font* GdiPlusFonts::font_for(std::wstring_view family, float size, int 
 
   Face face;
   const std::wstring name(family);
-  const EmbeddedFont* const embedded = embedded_ != nullptr ? registered(family) : nullptr;
   if (embedded != nullptr) {
-    // A family the embedded collection holds is looked up there first: the document's own font must
-    // win over an installed one of the same name, which is the whole point of shipping it. Its metrics
-    // are the ones recorded with the file, because the collection's family cannot be asked of the face
-    // again.
+    // The document's own file, built from the family GDI+ made for *that* registration: two files
+    // may report the same family name, and only the one the run names holds its glyphs. Its
+    // metrics are the ones recorded with the file, because the collection's family cannot be
+    // asked of the face again.
     face.font = std::make_unique<Gdiplus::Font>(name.c_str(), size, style, Gdiplus::UnitPixel,
-                                                embedded_.get());
+                                                embedded->collection.get());
     if (face.font->GetLastStatus() != Gdiplus::Ok) {
       face.font.reset();
     } else if (embedded->em_height != 0) {
@@ -309,40 +291,56 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
   const int style = (run.bold ? Gdiplus::FontStyleBold : 0) |
                     (run.italic ? Gdiplus::FontStyleItalic : 0);
 
-  // The chain: the face the document asked for -- its embedded file under the name the file carries,
-  // or an installed family of the name it wrote -- and then the fallbacks. A candidate that is not
-  // there is not a candidate; one that is there but cannot map every character of the run is passed
-  // over, because a face without the glyphs draws boxes where the text should be. Neither is a
-  // registration GDI refused, under either spelling: resolution never answers with it.
-  std::vector<std::pair<std::wstring, bool>> candidates;  // (family, is the face the run asked for)
-  if (const EmbeddedFont* const embedded = embedded_for(run.font_family);
-      embedded != nullptr && embedded->mem_handle != nullptr && !embedded->resolved.empty()) {
-    candidates.emplace_back(embedded->resolved, true);
+  // The chain: the exact file the run names (when the document shipped one GDI+ and GDI can both
+  // read), then an installed family of the name it wrote, then the fallbacks. A candidate that is
+  // not there is not a candidate; one that is there but cannot map every character of the run is
+  // passed over, because a face without the glyphs draws boxes where the text should be.
+  //
+  // The exact file is selected by display-list index, never by family: several subsets of one face
+  // can share a name, and each holds only its own slice of the alphabet. A run whose file is not
+  // usable therefore goes to the installed family and the chain -- another file with the same name
+  // would draw blanks where its sibling has no outline.
+  struct Candidate {
+    const EmbeddedFont* embedded;
+    std::wstring family;
+    bool requested;  // the face the document asked for, so drawing with it is not a fallback
+  };
+  std::vector<Candidate> candidates;
+  const bool names_a_file = run.embedded_font >= 0;
+  if (names_a_file) {
+    if (const EmbeddedFont* const exact =
+            embedded_at(static_cast<std::size_t>(run.embedded_font));
+        exact != nullptr && exact->mem_handle != nullptr && !exact->resolved.empty()) {
+      candidates.push_back(Candidate{exact, exact->resolved, true});
+    }
   }
   const std::wstring requested = decode_run_text(run.font_family).text;
   if (!requested.empty()) {
-    candidates.emplace_back(requested, true);
+    // With no embedded file named, the installed family of the written name is the document's own
+    // request; with a file named but unusable, it is only a stand-in.
+    candidates.push_back(Candidate{nullptr, requested, !names_a_file});
   }
   // A name that declares its style gets the installed stand-in for that style before the
   // generics: the chain below always opens with a sans face, which would set a Song title in a
   // Hei one.
   const std::string stand_in = ofd::render::style_stand_in(run.font_family);
   if (!stand_in.empty()) {
-    candidates.emplace_back(decode_run_text(stand_in).text, false);
+    candidates.push_back(Candidate{nullptr, decode_run_text(stand_in).text, false});
   }
   for (const wchar_t* fallback : kFallbackFamilies) {
-    candidates.emplace_back(fallback, false);
+    candidates.push_back(Candidate{nullptr, fallback, false});
   }
 
   Gdiplus::Font* last = nullptr;
-  for (const std::pair<std::wstring, bool>& candidate : candidates) {
-    Gdiplus::Font* const face = font_for(candidate.first, run.size_dip, style);
+  for (const Candidate& candidate : candidates) {
+    Gdiplus::Font* const face =
+        font_for(candidate.embedded, candidate.family, run.size_dip, style);
     if (face == nullptr) {
       continue;
     }
     last = face;
-    if (covers(candidate.first, text)) {
-      if (!candidate.second) {
+    if (covers(candidate.family, text)) {
+      if (!candidate.requested) {
         if (fell_back != nullptr) {
           *fell_back = true;
         }
@@ -441,7 +439,6 @@ void GdiPlusFonts::reset() {
       held->mem_handle = nullptr;
     }
   }
-  embedded_.reset();
   embedded_fonts_.clear();
   degraded_count_ = 0;
 }

@@ -69,7 +69,12 @@ class GdiPlusFonts {
   // load is not registered at all; one that loads but adds no family to the collection is held and
   // never resolved, as is one GDI+ loads but GDI refuses, because a face no GDI call can see is one
   // no coverage check can vouch for -- the chain answers for the family, and the run is counted.
-  void add_embedded(std::string_view family, std::span<const std::byte> bytes);
+  // `index` is the file's position in the display list's embedded fonts. A document may ship
+  // several subsets of one face, and they all report the same family; the index is what lets a
+  // run be drawn with the file it names rather than with a same-named sibling whose glyphs are a
+  // different slice of the alphabet.
+  void add_embedded(std::string_view family, std::span<const std::byte> bytes,
+                    std::size_t index);
 
   // The face `run` is drawn with, resolving its family through the chain, and nullptr only when the
   // run asks for nothing drawable -- no text, or a size no font has. The face belongs to this store
@@ -95,6 +100,9 @@ class GdiPlusFonts {
 
  private:
   struct EmbeddedFont {
+    // Every display-list position the file was offered at: the same file may be listed twice, and
+    // both indices must find this one registration.
+    std::vector<std::size_t> indices;
     std::string family;     // the name the document gave the file
     std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
     std::vector<std::byte> bytes;  // pinned: the collection and GDI read the font out of this
@@ -109,11 +117,15 @@ class GdiPlusFonts {
     // copy of it, and freeing that one leaves the collection holding a dangling family.
     UINT16 em_height{0};
     UINT16 cell_ascent{0};
+    // The one-file collection this registration lives in, so a face can be built from *this*
+    // file even when another file reports the same family name.
+    std::unique_ptr<Gdiplus::PrivateFontCollection> collection;
   };
 
   // One face: a family, an em size and a weight/slant. A display list names a family and a size per
   // run, so this is what makes a page's text cost a lookup rather than a font per character.
   struct FaceKey {
+    const EmbeddedFont* embedded{nullptr};  // which file answered, null for an installed family
     std::wstring family;
     float size{0.0f};
     int style{0};
@@ -129,15 +141,14 @@ class GdiPlusFonts {
 
   // Not noexcept: it decodes the family's UTF-8 name, and a std::wstring per run in the paint path
   // is an allocation that can fail.
-  const EmbeddedFont* embedded_for(std::string_view family) const;
-  const EmbeddedFont* registered(std::wstring_view family) const noexcept;
-  Gdiplus::Font* font_for(std::wstring_view family, float size, int style);
+  const EmbeddedFont* embedded_at(std::size_t index) const noexcept;
+  Gdiplus::Font* font_for(const EmbeddedFont* embedded, std::wstring_view family, float size,
+                          int style);
   bool covers(std::wstring_view family, std::string_view text);
   bool check_coverage(std::wstring_view family, std::string_view text);
 
-  // A collection GDI+ has no way to take a font back out of, so a new document gets a new one -- and
-  // it is made on first use rather than in the constructor, which may run before GDI+ is started.
-  std::unique_ptr<Gdiplus::PrivateFontCollection> embedded_;
+  // One collection per embedded file, each made together with its registration: GDI+ has no way to
+  // take a font back out of a collection, so a new document drops them all.
   std::vector<std::unique_ptr<EmbeddedFont>> embedded_fonts_;
   std::map<FaceKey, Face> faces_;
   // What each face answered when asked whether it maps a run's characters: a repaint of the same page

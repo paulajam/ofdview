@@ -526,14 +526,15 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
   }
 
   // The page's own fonts go in before any of its text: a run that names an embedded font has
-  // to find it ahead of whatever the system happens to have. GlyphRunItem::embedded_font
-  // indexes these entries, and a run shares the family name its entry carries, so the name is
-  // all a lookup needs; a family named twice keeps the first file. add_embedded_font()
+  // to find it ahead of whatever the system happens to have. GlyphRunItem::embedded_font is the
+  // position in this list, so the index is passed along: a document can ship several subsets of
+  // one family, and only the file a run names holds the glyphs it needs. add_embedded_font()
   // recognises a font it already has by family name and file size, so repainting the same page
   // pays a comparison rather than a re-parse.
   if (fonts_ != nullptr) {
-    for (const EmbeddedFont& font : list.embedded_fonts) {
-      fonts_->add_embedded_font(font.family_name, font.bytes);
+    for (std::size_t index = 0; index < list.embedded_fonts.size(); ++index) {
+      const EmbeddedFont& font = list.embedded_fonts[index];
+      fonts_->add_embedded_font(font.family_name, font.bytes, index);
     }
   }
 

@@ -453,7 +453,7 @@ TEST(gdiplus_text_embedded_font_renders) {
   // degradation, is what proves the font was registered and used.
   ensure_gdiplus_started();
   GdiPlusFonts store;
-  store.add_embedded(family, font);
+  store.add_embedded(family, font, 0);
   bool fell_back = true;
   Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
   REQUIRE(face != nullptr);
@@ -487,7 +487,7 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
   run.embedded_font = 0;
 
   GdiPlusFonts store;
-  store.add_embedded(family, font);
+  store.add_embedded(family, font, 0);
   bool fell_back = true;
   Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
   REQUIRE(face != nullptr);
@@ -534,7 +534,7 @@ TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
     run.embedded_font = 0;
 
     GdiPlusFonts store;
-    store.add_embedded(family, bytes);
+    store.add_embedded(family, bytes, 0);
     bool fell_back = false;
     Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
 
@@ -685,7 +685,7 @@ TEST(gdiplus_text_survives_reset_document) {
 
   {
     GdiPlusFonts store;
-    store.add_embedded(store_family, store_font);
+    store.add_embedded(store_family, store_font, 0);
     bool fell_back = true;
     REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
     // The document's face when GDI+ takes the bytes, the chain's face when it does not; the count says
@@ -704,7 +704,7 @@ TEST(gdiplus_text_survives_reset_document) {
 
     // The next document's font registers like the first one did, with nothing left of the first.
     store.reset();
-    store.add_embedded(next_family, next_font);
+    store.add_embedded(next_family, next_font, 0);
     fell_back = true;
     REQUIRE(store.face_for(run_of(next_family), "WWW", &fell_back) != nullptr);
     CHECK_EQ(fell_back, store.degraded_count() > 0);
@@ -715,9 +715,9 @@ TEST(gdiplus_text_survives_reset_document) {
   // its own, so its page says nothing about this store's state.
   {
     GdiPlusFonts store;
-    store.add_embedded(store_family, store_font);
+    store.add_embedded(store_family, store_font, 0);
     store.reset();
-    store.add_embedded(store_family, store_font);
+    store.add_embedded(store_family, store_font, 0);
     bool fell_back = true;
     REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
     // The document's face when GDI+ takes the bytes a second time, the chain's when it does not; the

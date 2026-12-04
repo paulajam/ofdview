@@ -17,6 +17,8 @@
 namespace ofd::render {
 namespace {
 
+
+
 using Microsoft::WRL::ComPtr;
 
 [[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
@@ -509,22 +511,35 @@ void FontProvider::reject(std::string_view family_name, std::size_t byte_size) {
   rejected_.push_back(RejectedFont{std::string(family_name), byte_size});
 }
 
-void FontProvider::add_embedded_font(std::string family_name, std::span<const std::byte> ttf) {
+void FontProvider::add_embedded_font(std::string family_name, std::span<const std::byte> ttf,
+                                     std::size_t index) {
+  const int slot = load_embedded(std::move(family_name), ttf);
+  // The slot is what a run's `embedded_font` names: the display list lists its files in order and
+  // the renderer offers them in that order, so index i here is index i there. A file this provider
+  // refused keeps its slot as -1, which is what stops a run written with it from being drawn with
+  // a *different* file that happens to share its family name.
+  if (index >= embedded_slots_.size()) {
+    embedded_slots_.resize(index + 1, -1);
+  }
+  embedded_slots_[index] = slot;
+}
+
+int FontProvider::load_embedded(std::string family_name, std::span<const std::byte> ttf) {
   // A renderer hands a page's fonts over on every draw, so one this provider has already refused
   // is refused from memory: re-parsing a corrupt or `cmap`-less font every frame would cost more
   // than the drawing, and the refusal would be counted again each time.
   for (const RejectedFont& rejected : rejected_) {
     if (rejected.byte_size == ttf.size() && equals_icase(rejected.requested, family_name)) {
-      return;
+      return -1;
     }
   }
 
   // Every way this can go wrong ends the same way: the font is counted, remembered and dropped,
-  // so choose() falls through to the system chain and the page still draws.
+  // so a run that names it falls through to the system chain and the page still draws.
   if (family_name.empty() || ttf.empty() || ttf.size() > (std::numeric_limits<UINT32>::max)() ||
       factory_ == nullptr || loader_ == nullptr) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
 
   // A renderer hands a page's fonts over on every draw, so the same font offered again has to
@@ -536,7 +551,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
         return loaded.byte_size == ttf.size() && equals_icase(loaded.requested, family_name);
       });
   if (known != embedded_.end()) {
-    return;
+    return static_cast<int>(known - embedded_.begin());
   }
 
   ComPtr<IDWriteFontFile> file;
@@ -544,7 +559,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
           factory_.Get(), ttf.data(), static_cast<UINT32>(ttf.size()), nullptr,
           file.GetAddressOf()))) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
 
   // One collection per embedded font: a document's fonts are looked up by family name, and a
@@ -553,18 +568,18 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   if (FAILED(factory_->CreateFontSetBuilder(builder.GetAddressOf())) ||
       FAILED(builder->AddFontFile(file.Get()))) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
   ComPtr<IDWriteFontSet> set;
   if (FAILED(builder->CreateFontSet(set.GetAddressOf()))) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
   ComPtr<IDWriteFontCollection1> collection;
   if (FAILED(factory_->CreateFontCollectionFromFontSet(set.Get(), collection.GetAddressOf())) ||
       collection->GetFontFamilyCount() == 0) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
 
   ComPtr<IDWriteFontFamily> family;
@@ -574,13 +589,14 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
       FAILED(family->GetFont(0, font.GetAddressOf())) ||
       FAILED(font->CreateFontFace(face.GetAddressOf()))) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
 
   // A subset that lost its `cmap` table still loads -- DirectWrite only refuses a font whose
   // tables are malformed -- but without a character map every character maps to .notdef, so
   // the font can draw nothing but boxes. Registering it would hide a usable system font
-  // behind it for every run, so it is dropped and counted here instead.
+  // behind it for every run, so it is dropped and counted here instead. (A run that names the
+  // file's glyph indices through CGTransform is the case that will lift this.)
   const void* cmap = nullptr;
   UINT32 cmap_size = 0;
   void* table_context = nullptr;
@@ -593,7 +609,7 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   }
   if (FAILED(cmap_hr) || !has_cmap) {
     reject(family_name, ttf.size());
-    return;
+    return -1;
   }
 
   LoadedFont loaded;
@@ -605,6 +621,18 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
   loaded.byte_size = ttf.size();
   loaded.collection = std::move(collection);
   embedded_.push_back(std::move(loaded));
+  return static_cast<int>(embedded_.size()) - 1;
+}
+
+const FontProvider::LoadedFont* FontProvider::loaded_font_at(std::size_t index) const noexcept {
+  if (index >= embedded_slots_.size()) {
+    return nullptr;
+  }
+  const int slot = embedded_slots_[index];
+  if (slot < 0 || static_cast<std::size_t>(slot) >= embedded_.size()) {
+    return nullptr;
+  }
+  return &embedded_[static_cast<std::size_t>(slot)];
 }
 
 const FontProvider::LoadedFont* FontProvider::loaded_font_for(
@@ -626,9 +654,12 @@ IDWriteFontCollection* FontProvider::collection_for(std::string_view family) con
   return system_.Get();
 }
 
-FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic) const {
-  if (const LoadedFont* loaded = loaded_font_for(family)) {
-    return FontChoice{loaded->family, true, false};
+FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic,
+                               bool allow_embedded) const {
+  if (allow_embedded) {
+    if (const LoadedFont* loaded = loaded_font_for(family)) {
+      return FontChoice{loaded->family, true, false, loaded->collection.Get()};
+    }
   }
   if (family_in(system_.Get(), family)) {
     return FontChoice{std::string(family), false, false};
@@ -659,7 +690,8 @@ ComPtr<IDWriteFontFace> FontProvider::face_for(const FontChoice& choice, bool bo
   if (choice.family.empty()) {
     return nullptr;
   }
-  IDWriteFontCollection* collection = collection_for(choice.family);
+  IDWriteFontCollection* collection =
+      choice.collection != nullptr ? choice.collection : system_.Get();
   ComPtr<IDWriteFontFace> face = find_face(collection, choice.family, bold, italic);
   if (face == nullptr && collection != system_.Get()) {
     // The embedded font is registered under a name of its own; the choice may have been made
@@ -795,7 +827,24 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
     return shaped;
   }
 
-  FontChoice choice = choose(run.font_family, run.bold, run.italic);
+  // The run names the file it was written with, and a document may ship several subsets of one
+  // face (this deck has three "HelveticaNeue" files, each holding a different slice of the
+  // alphabet). Family alone cannot tell them apart, so the display list's index does: the exact
+  // file or the system chain, never another subset of the same name. A file this provider
+  // refused -- a subset with no `cmap`, say -- therefore falls back instead of borrowing a
+  // sibling's glyphs, which are not the ones the document wrote.
+  FontChoice choice;
+  if (run.embedded_font >= 0) {
+    if (const LoadedFont* const exact =
+            loaded_font_at(static_cast<std::size_t>(run.embedded_font));
+        exact != nullptr) {
+      choice = FontChoice{exact->family, true, false, exact->collection.Get()};
+    } else {
+      choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false);
+    }
+  } else {
+    choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false);
+  }
   const ComPtr<IDWriteFontFace> requested = face_for(choice, run.bold, run.italic);
   bool degraded = false;
 
@@ -833,9 +882,10 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
   // the page is worth more than the glyph.
   std::size_t position = 0;
   while (position < decoded.text.size()) {
-    const FallbackFont mapped = fallback_font(decoded.text, choice.family,
-                                              collection_for(choice.family), run.bold,
-                                              run.italic, position);
+    const FallbackFont mapped = fallback_font(
+        decoded.text, choice.family,
+        choice.collection != nullptr ? choice.collection : system_.Get(), run.bold, run.italic,
+        position);
     const std::size_t remaining = decoded.text.size() - position;
     const std::size_t length =
         mapped.length > 0 ? std::min<std::size_t>(mapped.length, remaining) : std::size_t{1};

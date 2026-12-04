@@ -176,7 +176,11 @@ cannot draw its characters: GDI+ walks its own chain (embedded file, installed f
 a coverage check, then a CJK-capable fallback), while Direct2D asks
 `IDWriteFontFallback::MapCharacters`. GDI+ settles on one face per character; Direct2D shapes the
 run in stretches, one per face the chain names, so a character the document's own font lacks is
-drawn by a face that has it rather than becoming a box. Either way the glyphs are the substitute's
+drawn by a face that has it rather than becoming a box. An embedded face is identified by the file
+a run names, never by its family name: a document may ship several subsets of one face, each holding
+a different slice of the alphabet, and a subset that cannot be used is replaced by a system face
+rather than by a same-named sibling that would draw blanks where it has no outline. Either way the
+glyphs are the substitute's
 while any advances and offsets the document itself wrote are still honoured, so a document that
 positions its own characters keeps its layout in either backend. A family that is not installed
 and whose name declares a style gets the system face of that style first -- SimSun for a Song,

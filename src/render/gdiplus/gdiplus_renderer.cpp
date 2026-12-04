@@ -594,8 +594,9 @@ void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float 
   // entries, and a run shares the family name its entry carries, so the name is all a lookup needs.
   // add_embedded() recognises a font it already holds by family name and file size, so repainting the
   // same page pays a comparison rather than a re-parse.
-  for (const EmbeddedFont& font : list.embedded_fonts) {
-    fonts.add_embedded(font.family_name, font.bytes);
+  for (std::size_t index = 0; index < list.embedded_fonts.size(); ++index) {
+    const EmbeddedFont& font = list.embedded_fonts[index];
+    fonts.add_embedded(font.family_name, font.bytes, index);
   }
 
   // The open clips, innermost last. Popping is driven by this stack rather than by the item stream

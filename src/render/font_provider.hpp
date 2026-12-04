@@ -26,6 +26,10 @@ struct FontChoice {
   std::string family;
   bool used_embedded{false};
   bool fallback{false};
+  // The one-font collection an embedded answer lives in, borrowed from the provider; null when
+  // the answer is a system family. A family name alone cannot tell two embedded files apart when
+  // a document ships two subsets of the same face, so the collection is carried with the choice.
+  IDWriteFontCollection* collection{nullptr};
 };
 
 // One stretch of a run drawn with a single face: what one DrawGlyphRun needs.
@@ -89,12 +93,17 @@ class FontProvider {
   // Registering a family that is already registered under the same family name and file size
   // is a no-op, so a renderer can hand a page's fonts over on every draw without re-parsing
   // them.
-  void add_embedded_font(std::string family_name, std::span<const std::byte> ttf);
+  // `index` is the position the file has in the display list's embedded fonts, which is how a
+  // run names the *file* it was written with rather than only its family: a document may ship
+  // several subsets of one face, and each subset holds different glyphs.
+  void add_embedded_font(std::string family_name, std::span<const std::byte> ttf,
+                         std::size_t index);
 
   // The font a request resolves to: an embedded font first, then a system family of that
   // name, then the system fallback chain, then "Segoe UI" as the last resort. Only the last
   // two mark the choice as `fallback`.
-  FontChoice choose(std::string_view family, bool bold, bool italic) const;
+  FontChoice choose(std::string_view family, bool bold, bool italic,
+                    bool allow_embedded = true) const;
 
   // The collection `family` lives in: an embedded font's own one-font collection, or the
   // system collection. Never null once the provider exists.
@@ -142,6 +151,12 @@ class FontProvider {
   // The embedded font registered under `family`, or null when none is.
   const LoadedFont* loaded_font_for(std::string_view family) const noexcept;
 
+  // The font registered for display-list index `index`, or null when that file was refused.
+  const LoadedFont* loaded_font_at(std::size_t index) const noexcept;
+
+  // The registration work behind add_embedded_font(): the slot in `embedded_`, or -1.
+  int load_embedded(std::string family_name, std::span<const std::byte> ttf);
+
   // Counts one font that could not be used, and remembers it so the same one is neither parsed
   // nor counted again on the next draw.
   void reject(std::string_view family_name, std::size_t byte_size);
@@ -160,6 +175,9 @@ class FontProvider {
   Microsoft::WRL::ComPtr<IDWriteFontCollection> system_;
   Microsoft::WRL::ComPtr<IDWriteFontFallback> fallback_;
   std::vector<LoadedFont> embedded_;
+  // Per display-list index, the slot in `embedded_` that file registered as, or -1 when it was
+  // refused. A run whose file is -1 here must not be answered by another file of its family.
+  std::vector<int> embedded_slots_;
   std::vector<RejectedFont> rejected_;
   int degraded_count_{0};
 };
