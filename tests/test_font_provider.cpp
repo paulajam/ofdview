@@ -29,6 +29,12 @@ ofd::render::D2dDevice& shared_device() {
   return device;
 }
 
+// The stretch a run opens with. A run the document's own face can draw whole has exactly one;
+// these tests are about that case, and about what happens when it cannot.
+const ofd::render::ShapedSegment* first_segment(const ofd::render::ShapedRun& shaped) {
+  return shaped.segments.empty() ? nullptr : &shaped.segments.front();
+}
+
 // A run that asks for `family` and draws one letter: enough to prove a family can be shaped.
 GlyphRunItem letter_run(std::string family) {
   GlyphRunItem run;
@@ -180,13 +186,46 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_glyphs_use_the_fallback_ch
   const ofd::render::ShapedRun shaped = provider.shape(run);
 
   CHECK(provider.degraded_count() > before);
-  CHECK(!shaped.glyph_indices.empty());
-  CHECK(shaped.face != nullptr);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  CHECK(!segment->glyph_indices.empty());
+  CHECK(segment->face != nullptr);
   // Only the fallback chain can hand back a different family than the one that was chosen.
   if (shaped.choice.family != embedded.family) {
     CHECK(shaped.choice.fallback);
     CHECK(!shaped.choice.used_embedded);
   }
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_splits_a_run_the_requested_face_cannot_draw) {
+  // "A" is in every Latin face and U+4E2D is in none of them. Shaping the whole run with one face
+  // leaves that character as .notdef -- a box on the page -- which is what a document whose
+  // embedded subset lost its cmap produces, and what the invoice-free scan of intro-数科 found on
+  // page 5. The run comes back in stretches instead, each mapped by a face that has its
+  // characters, and the stretches add up to the run.
+  FontProvider provider(shared_device());
+  GlyphRunItem run = letter_run("Arial");
+  run.size_dip = 24.0f;
+  run.utf8 = "A\xE4\xB8\xAD";
+  const ofd::render::ShapedRun shaped = provider.shape(run);
+  REQUIRE(!shaped.segments.empty());
+
+  std::size_t glyphs = 0;
+  float total = 0.0f;
+  for (const ofd::render::ShapedSegment& segment : shaped.segments) {
+    REQUIRE(segment.face != nullptr);
+    REQUIRE(!segment.glyph_indices.empty());
+    // The one thing no stretch may contain: the glyph a font draws for a character it lacks.
+    for (const UINT16 index : segment.glyph_indices) {
+      CHECK(index != 0);
+    }
+    glyphs += segment.glyph_indices.size();
+    total += segment.advance_dip;
+  }
+  CHECK_EQ(glyphs, std::size_t{2});
+  CHECK(shaped.advance_total > 0.0f);
+  // Each stretch reports the advance it takes; the renderer draws the next one that far along.
+  CHECK(std::abs(shaped.advance_total - total) < 1e-4f);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_font_file_keeps_going) {
@@ -221,12 +260,14 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_offsets_y_move_glyphs) {
   run.offsets_y_dip = {0.0f, 10.0f, 25.0f};
 
   const ofd::render::ShapedRun shaped = provider.shape(run);
-  REQUIRE(shaped.face != nullptr);
-  REQUIRE(shaped.glyph_offsets.size() == shaped.glyph_indices.size());
-  REQUIRE(shaped.glyph_indices.size() == std::size_t{3});
-  CHECK_EQ(shaped.glyph_offsets[0].ascenderOffset, 0.0f);
-  CHECK_EQ(shaped.glyph_offsets[1].ascenderOffset, -10.0f);
-  CHECK_EQ(shaped.glyph_offsets[2].ascenderOffset, -25.0f);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->face != nullptr);
+  REQUIRE(segment->glyph_offsets.size() == segment->glyph_indices.size());
+  REQUIRE(segment->glyph_indices.size() == std::size_t{3});
+  CHECK_EQ(segment->glyph_offsets[0].ascenderOffset, 0.0f);
+  CHECK_EQ(segment->glyph_offsets[1].ascenderOffset, -10.0f);
+  CHECK_EQ(segment->glyph_offsets[2].ascenderOffset, -25.0f);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
@@ -240,10 +281,12 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
   run.advances_dip = {10.0f, 10.0f, -15.0f, 10.0f};
 
   const ofd::render::ShapedRun shaped = provider.shape(run);
-  REQUIRE(shaped.face != nullptr);
-  REQUIRE(shaped.glyph_advances.size() == std::size_t{4});
-  CHECK_EQ(shaped.glyph_advances[0], 10.0f);
-  CHECK_EQ(shaped.glyph_advances[1], 10.0f);
-  CHECK_EQ(shaped.glyph_advances[2], -15.0f);
-  CHECK_EQ(shaped.glyph_advances[3], 10.0f);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->face != nullptr);
+  REQUIRE(segment->glyph_advances.size() == std::size_t{4});
+  CHECK_EQ(segment->glyph_advances[0], 10.0f);
+  CHECK_EQ(segment->glyph_advances[1], 10.0f);
+  CHECK_EQ(segment->glyph_advances[2], -15.0f);
+  CHECK_EQ(segment->glyph_advances[3], 10.0f);
 }

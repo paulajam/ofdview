@@ -333,33 +333,13 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
     return;
   }
 
-  // Shaping decides which font can draw the characters, so a run whose requested font is
-  // missing or incomplete still paints instead of vanishing.
+  // Shaping decides which font can draw the characters, and how many fonts it takes: a run the
+  // document's own face cannot draw whole comes back as stretches, each with the face the system
+  // fallback chain named for it.
   const ShapedRun shaped = fonts.shape(item);
-  if (shaped.face == nullptr || shaped.glyph_indices.empty()) {
+  if (shaped.segments.empty()) {
     return;
   }
-
-  // A DWRITE_GLYPH_RUN names one advance and one offset per glyph index, so two vectors of
-  // different lengths would have DirectWrite read past the shorter one. shape() always fills
-  // them together, so a mismatch is a run that cannot be drawn: it is counted and dropped
-  // rather than handed on.
-  if (shaped.glyph_advances.size() != shaped.glyph_indices.size() ||
-      (!shaped.glyph_offsets.empty() &&
-       shaped.glyph_offsets.size() != shaped.glyph_indices.size())) {
-    fonts.note_degraded_run();
-    return;
-  }
-
-  DWRITE_GLYPH_RUN glyphs{};
-  glyphs.fontFace = shaped.face.Get();
-  glyphs.fontEmSize = shaped.em_dip;
-  glyphs.glyphCount = static_cast<UINT32>(shaped.glyph_indices.size());
-  glyphs.glyphIndices = shaped.glyph_indices.data();
-  glyphs.glyphAdvances = shaped.glyph_advances.data();
-  glyphs.glyphOffsets = shaped.glyph_offsets.empty() ? nullptr : shaped.glyph_offsets.data();
-  glyphs.isSideways = FALSE;
-  glyphs.bidiLevel = 0;
 
   const ComPtr<ID2D1Brush> brush =
       make_paint_brush(target, list, item.gradient, item.color_bgra);
@@ -371,8 +351,41 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
   D2D1_MATRIX_3X2_F page_transform = D2D1::Matrix3x2F::Identity();
   target->GetTransform(&page_transform);
   target->SetTransform(about_origin * page_transform);
-  target->DrawGlyphRun(D2D1::Point2F(item.origin_x, item.origin_y), &glyphs, brush.Get(),
-                       DWRITE_MEASURING_MODE_NATURAL);
+
+  // Each stretch is drawn where the ones before it left the pen, so the run reads as one line
+  // however many faces it took.
+  float pen_x = 0.0f;
+  for (const ShapedSegment& segment : shaped.segments) {
+    if (segment.face == nullptr || segment.glyph_indices.empty()) {
+      pen_x += segment.advance_dip;
+      continue;
+    }
+    // A DWRITE_GLYPH_RUN names one advance and one offset per glyph index, so two vectors of
+    // different lengths would have DirectWrite read past the shorter one. shape() always fills
+    // them together, so a mismatch is a stretch that cannot be drawn: it is counted and dropped
+    // rather than handed on, and the rest of the run still paints.
+    if (segment.glyph_advances.size() != segment.glyph_indices.size() ||
+        (!segment.glyph_offsets.empty() &&
+         segment.glyph_offsets.size() != segment.glyph_indices.size())) {
+      fonts.note_degraded_run();
+      pen_x += segment.advance_dip;
+      continue;
+    }
+
+    DWRITE_GLYPH_RUN glyphs{};
+    glyphs.fontFace = segment.face.Get();
+    glyphs.fontEmSize = segment.em_dip;
+    glyphs.glyphCount = static_cast<UINT32>(segment.glyph_indices.size());
+    glyphs.glyphIndices = segment.glyph_indices.data();
+    glyphs.glyphAdvances = segment.glyph_advances.data();
+    glyphs.glyphOffsets = segment.glyph_offsets.empty() ? nullptr : segment.glyph_offsets.data();
+    glyphs.isSideways = FALSE;
+    glyphs.bidiLevel = 0;
+
+    target->DrawGlyphRun(D2D1::Point2F(item.origin_x + pen_x, item.origin_y), &glyphs,
+                         brush.Get(), DWRITE_MEASURING_MODE_NATURAL);
+    pen_x += segment.advance_dip;
+  }
   target->SetTransform(page_transform);
 }
 

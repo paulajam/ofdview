@@ -662,9 +662,10 @@ ComPtr<IDWriteFontFace> FontProvider::face_for(const FontChoice& choice, bool bo
 FontProvider::FallbackFont FontProvider::fallback_font(const std::wstring& text,
                                                        std::string_view base_family,
                                                        IDWriteFontCollection* base_collection,
-                                                       bool bold, bool italic) const {
+                                                       bool bold, bool italic,
+                                                       std::size_t position) const {
   FallbackFont result;
-  if (fallback_ == nullptr || text.empty()) {
+  if (fallback_ == nullptr || position >= text.size()) {
     return result;
   }
   ComPtr<TextSource> source;
@@ -674,7 +675,8 @@ FontProvider::FallbackFont FontProvider::fallback_font(const std::wstring& text,
   float scale = 1.0f;
   ComPtr<IDWriteFont> mapped;
   const HRESULT hr = fallback_->MapCharacters(
-      source.Get(), 0, static_cast<UINT32>(text.size()), base_collection,
+      source.Get(), static_cast<UINT32>(position),
+      static_cast<UINT32>(text.size() - position), base_collection,
       base.empty() ? nullptr : base.c_str(),
       bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
       italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
@@ -691,8 +693,80 @@ FontProvider::FallbackFont FontProvider::fallback_font(const std::wstring& text,
     result.family = family_name_of(family.Get());
   }
   result.scale = scale > 0.0f && std::isfinite(scale) ? scale : 1.0f;
+  result.length = mapped_length;
   return result;
 }
+
+namespace {
+
+// The face's own vertical metrics, in the em the stretch is drawn at, plus the advance the
+// stretch takes: what a caller needs to place the next one and to lay a line out.
+void read_metrics(ShapedSegment& segment) {
+  if (segment.face == nullptr) {
+    return;
+  }
+  DWRITE_FONT_METRICS metrics{};
+  segment.face->GetMetrics(&metrics);
+  const float units = metrics.designUnitsPerEm > 0
+                          ? static_cast<float>(metrics.designUnitsPerEm)
+                          : 0.0f;
+  const float scale = units > 0.0f ? segment.em_dip / units : 0.0f;
+  segment.ascent_dip = static_cast<float>(metrics.ascent) * scale;
+  segment.descent_dip = static_cast<float>(metrics.descent) * scale;
+  for (const float advance : segment.glyph_advances) {
+    segment.advance_dip += advance;
+  }
+}
+
+// One stretch of the run placed with one face: the glyphs, the advances and the offsets as
+// place_glyphs() and the item's own per-character values leave them. `base_utf16` is where the
+// stretch starts in the run's text, so the item's per-character advances and vertical offsets
+// are looked up at the right place despite the stretch being shaped on its own.
+bool place_span(IDWriteTextAnalyzer* analyzer, IDWriteFontFace* face, const std::wstring& slice,
+                std::size_t base_utf16, const std::vector<std::uint32_t>& code_point_offsets,
+                float em_dip, const GlyphRunItem& run, GlyphBuffers& glyphs,
+                std::vector<float>& advances, std::vector<DWRITE_GLYPH_OFFSET>& offsets) {
+  if (!map_glyphs(analyzer, face, slice, glyphs)) {
+    return false;
+  }
+  if (!place_glyphs(analyzer, face, slice, glyphs, em_dip, advances, offsets)) {
+    return false;
+  }
+  // The run's own advances and vertical offsets are per character. A zero advance means
+  // "whatever the font measures", while a negative one is a real advance -- a real
+  // e-invoice clears a password row with an advance of -67.5 mm, which is what starts the
+  // next row back at the left margin. A cluster can span several glyphs; its characters'
+  // values go on the first of them and the rest follow with none, so the run stays as wide
+  // as the document said and a cluster stays on one row.
+  if (run.advances_dip.empty() && run.offsets_y_dip.empty()) {
+    return true;
+  }
+  const GlyphClusters clusters = glyph_clusters(glyphs);
+  for (UINT32 glyph = 0; glyph < glyphs.count; ++glyph) {
+    if (!clusters.first[glyph]) {
+      continue;
+    }
+    const std::size_t code_point =
+        code_point_index(code_point_offsets, static_cast<std::uint32_t>(
+                                                 base_utf16 + clusters.start[glyph]));
+    if (code_point < run.advances_dip.size() &&
+        (run.advances_are_absolute || run.advances_dip[code_point] != 0.0f)) {
+      advances[glyph] = run.advances_dip[code_point];
+      for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow];
+           ++follow) {
+        advances[follow] = 0.0f;
+      }
+    }
+    // A positive DeltaY moves the glyph down the page, and a glyph offset's ascenderOffset
+    // runs the other way, so the item's downward value is subtracted.
+    if (code_point < run.offsets_y_dip.size()) {
+      offsets[glyph].ascenderOffset -= run.offsets_y_dip[code_point];
+    }
+  }
+  return true;
+}
+
+}  // namespace
 
 ShapedRun FontProvider::shape(const GlyphRunItem& run) {
   ShapedRun shaped;
@@ -712,107 +786,99 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
   }
 
   FontChoice choice = choose(run.font_family, run.bold, run.italic);
-  ComPtr<IDWriteFontFace> face = face_for(choice, run.bold, run.italic);
-  float em_dip = run.size_dip;
+  const ComPtr<IDWriteFontFace> requested = face_for(choice, run.bold, run.italic);
   bool degraded = false;
 
-  GlyphBuffers glyphs;
-  bool mapped = map_glyphs(analyzer.Get(), face.Get(), decoded.text, glyphs);
-  if (!mapped || has_missing_glyph(glyphs)) {
-    // Either no font at all, or one that cannot draw every character of the run. Ask the
-    // system fallback chain for a font that can.
-    FallbackFont better = fallback_font(decoded.text, choice.family,
-                                        collection_for(choice.family), run.bold, run.italic);
-    GlyphBuffers replaced;
-    if (better.face != nullptr &&
-        map_glyphs(analyzer.Get(), better.face.Get(), decoded.text, replaced)) {
-      // The chain replaced the font the document asked for: exactly the degradation the
-      // display list's count is about.
-      if (!equals_icase(better.family, choice.family)) {
-        choice.family = better.family.empty() ? choice.family : better.family;
-        choice.fallback = true;
-        choice.used_embedded = false;
-      }
-      face = better.face;
-      glyphs = std::move(replaced);
-      em_dip = run.size_dip * better.scale;
-      mapped = true;
-      degraded = true;
+  // The face the document asked for, when it can draw the whole run: one stretch, no
+  // fallback, the common case.
+  if (requested != nullptr) {
+    GlyphBuffers glyphs;
+    std::vector<float> advances;
+    std::vector<DWRITE_GLYPH_OFFSET> offsets;
+    if (place_span(analyzer.Get(), requested.Get(), decoded.text, 0, decoded.code_point_offsets,
+                   run.size_dip, run, glyphs, advances, offsets) &&
+        !has_missing_glyph(glyphs)) {
+      ShapedSegment segment;
+      segment.family = choice.family;
+      segment.face = requested;
+      segment.glyph_indices = std::move(glyphs.indices);
+      segment.glyph_advances = std::move(advances);
+      segment.glyph_offsets = std::move(offsets);
+      segment.em_dip = run.size_dip;
+      read_metrics(segment);
+      shaped.em_dip = segment.em_dip;
+      shaped.ascent_dip = segment.ascent_dip;
+      shaped.descent_dip = segment.descent_dip;
+      shaped.advance_total = segment.advance_dip;
+      shaped.choice = choice;
+      shaped.segments.push_back(std::move(segment));
+      return shaped;
     }
   }
-  if (!mapped) {
+
+  // Otherwise the text is shaped in stretches: the system fallback chain names the font that
+  // can draw each of them, so a character the requested face lacks is drawn by a face that
+  // has it instead of turning into a box. A stretch the chain cannot name -- or one whose
+  // face still misses a character -- keeps the requested face and is counted as degraded;
+  // the page is worth more than the glyph.
+  std::size_t position = 0;
+  while (position < decoded.text.size()) {
+    const FallbackFont mapped = fallback_font(decoded.text, choice.family,
+                                              collection_for(choice.family), run.bold,
+                                              run.italic, position);
+    const std::size_t remaining = decoded.text.size() - position;
+    const std::size_t length =
+        mapped.length > 0 ? std::min<std::size_t>(mapped.length, remaining) : std::size_t{1};
+    const ComPtr<IDWriteFontFace> face = mapped.face != nullptr ? mapped.face : requested;
+    const float em_dip = run.size_dip * (mapped.face != nullptr ? mapped.scale : 1.0f);
+
+    GlyphBuffers glyphs;
+    std::vector<float> advances;
+    std::vector<DWRITE_GLYPH_OFFSET> offsets;
+    const std::wstring slice = decoded.text.substr(position, length);
+    if (face == nullptr ||
+        !place_span(analyzer.Get(), face.Get(), slice, position, decoded.code_point_offsets,
+                    em_dip, run, glyphs, advances, offsets)) {
+      degraded = true;
+      position += length;
+      continue;
+    }
+    if (has_missing_glyph(glyphs) || !equals_icase(mapped.family, choice.family)) {
+      degraded = true;
+    }
+    ShapedSegment segment;
+    segment.family = mapped.family.empty() ? choice.family : mapped.family;
+    segment.face = face;
+    segment.glyph_indices = std::move(glyphs.indices);
+    segment.glyph_advances = std::move(advances);
+    segment.glyph_offsets = std::move(offsets);
+    segment.em_dip = em_dip;
+    read_metrics(segment);
+    shaped.segments.push_back(std::move(segment));
+    position += length;
+  }
+
+  if (shaped.segments.empty()) {
     ++degraded_count_;
     return shaped;
-  }
-  if (has_missing_glyph(glyphs)) {
-    degraded = true;
   }
   if (degraded) {
     ++degraded_count_;
   }
-
-  std::vector<float> advances;
-  std::vector<DWRITE_GLYPH_OFFSET> offsets;
-  if (!place_glyphs(analyzer.Get(), face.Get(), decoded.text, glyphs, em_dip, advances,
-                    offsets)) {
-    ++degraded_count_;
-    return shaped;
-  }
-
-  // The run's own advances and vertical offsets are per character. A zero advance means
-  // "whatever the font measures", while a negative one is a real advance -- a real
-  // e-invoice clears a password row with an advance of -67.5 mm, which is what starts the
-  // next row back at the left margin. A cluster can span several glyphs; its characters'
-  // values go on the first of them and the rest follow with none, so the run stays as wide
-  // as the document said and a cluster stays on one row.
-  if (!run.advances_dip.empty() || !run.offsets_y_dip.empty()) {
-    const GlyphClusters clusters = glyph_clusters(glyphs);
-    for (UINT32 glyph = 0; glyph < glyphs.count; ++glyph) {
-      if (!clusters.first[glyph]) {
-        continue;
-      }
-      const std::size_t code_point =
-          code_point_index(decoded.code_point_offsets, clusters.start[glyph]);
-      if (code_point < run.advances_dip.size() &&
-          (run.advances_are_absolute || run.advances_dip[code_point] != 0.0f)) {
-        advances[glyph] = run.advances_dip[code_point];
-        for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow];
-             ++follow) {
-          advances[follow] = 0.0f;
-        }
-      }
-      // A positive DeltaY moves the glyph down the page, and a glyph offset's
-      // ascenderOffset runs the other way, so the item's downward value is subtracted.
-      if (code_point < run.offsets_y_dip.size()) {
-        offsets[glyph].ascenderOffset -= run.offsets_y_dip[code_point];
-      }
-    }
-  }
-
-  DWRITE_FONT_METRICS metrics{};
-  face->GetMetrics(&metrics);
-  const float units = metrics.designUnitsPerEm > 0
-                          ? static_cast<float>(metrics.designUnitsPerEm)
-                          : 0.0f;
-  const float metric_scale = units > 0.0f ? em_dip / units : 0.0f;
-
   shaped.choice = choice;
-  shaped.face = face;
-  shaped.glyph_indices = std::move(glyphs.indices);
-  shaped.glyph_advances = std::move(advances);
-  shaped.glyph_offsets = std::move(offsets);
-  shaped.em_dip = em_dip;
-  shaped.ascent_dip = static_cast<float>(metrics.ascent) * metric_scale;
-  shaped.descent_dip = static_cast<float>(metrics.descent) * metric_scale;
+  shaped.em_dip = shaped.segments.front().em_dip;
+  shaped.ascent_dip = shaped.segments.front().ascent_dip;
+  shaped.descent_dip = shaped.segments.front().descent_dip;
+  for (const ShapedSegment& segment : shaped.segments) {
+    shaped.advance_total += segment.advance_dip;
+  }
   return shaped;
 }
 
 TextExtents measure_text(FontProvider& fonts, const GlyphRunItem& run) {
   const ShapedRun shaped = fonts.shape(run);
   TextExtents extents;
-  for (const float advance : shaped.glyph_advances) {
-    extents.advance_dip += advance;
-  }
+  extents.advance_dip = shaped.advance_total;
   extents.ascent_dip = shaped.ascent_dip;
   extents.descent_dip = shaped.descent_dip;
   extents.em_dip = shaped.em_dip;

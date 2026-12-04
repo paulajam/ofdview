@@ -162,12 +162,14 @@ ofd_view_create(hwnd, &options, &view);   // reopened from there
 
 Both backends draw the same document, but not the same pixels: GDI+ assembles text one character at
 a time and its antialiasing differs from Direct2D's, so the two agree on geometry and layout, not on
-every pixel value. They also settle a run on one face differently when the family the document named
+every pixel value. They also resolve a run's font differently when the family the document named
 cannot draw its characters: GDI+ walks its own chain (embedded file, installed family of that name,
 a coverage check, then a CJK-capable fallback), while Direct2D asks
-`IDWriteFontFallback::MapCharacters`. Both then draw the run with that one substitute face -- the
-glyphs are the substitute's -- while any advances and offsets the document itself wrote are still
-honoured, so a document that positions its own characters keeps its layout in either backend.
+`IDWriteFontFallback::MapCharacters`. GDI+ settles on one face per character; Direct2D shapes the
+run in stretches, one per face the chain names, so a character the document's own font lacks is
+drawn by a face that has it rather than becoming a box. Either way the glyphs are the substitute's
+while any advances and offsets the document itself wrote are still honoured, so a document that
+positions its own characters keeps its layout in either backend.
 
 ### The API at a glance
 

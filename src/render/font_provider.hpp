@@ -28,12 +28,17 @@ struct FontChoice {
   bool fallback{false};
 };
 
-// One run of glyphs mapped from a GlyphRunItem: what DrawGlyphRun needs, plus the vertical
-// metrics a layout pass needs. A null face with no glyph indices means nothing can be drawn.
-struct ShapedRun {
-  // The font that actually drew the run, which is not `run.font_family` when the fallback
-  // chain had to supply one.
-  FontChoice choice;
+// One stretch of a run drawn with a single face: what one DrawGlyphRun needs.
+//
+// A run is a stretch apiece when the font the document asked for cannot draw all of its
+// characters. A subset that lost its `cmap`, or a face that simply has no glyph for a
+// character, would otherwise turn that character -- and, since the whole run is shaped with
+// one face, only that character -- into a box; the system fallback chain names the font that
+// can draw each stretch, and each stretch is placed with the face it names.
+struct ShapedSegment {
+  // The family that answered for this stretch: the document's own font, or the one the
+  // fallback chain supplied when it could not.
+  std::string family;
   Microsoft::WRL::ComPtr<IDWriteFontFace> face;
   std::vector<UINT16> glyph_indices;
   // Per glyph, in DIP: the run's own advances where the item carried them, the font's own
@@ -43,6 +48,24 @@ struct ShapedRun {
   float em_dip{0};
   float ascent_dip{0};
   float descent_dip{0};
+  // How far this stretch moves the pen: the sum of its glyph advances. The next stretch is
+  // drawn that far along, so the run reads as one line however many faces it took.
+  float advance_dip{0};
+};
+
+// One run of glyphs mapped from a GlyphRunItem, as the stretches it takes to draw it, plus the
+// vertical metrics a layout pass needs. No segments means nothing can be drawn.
+struct ShapedRun {
+  // In paint order. Every stretch is drawn at the origin plus the advances of the ones before
+  // it.
+  std::vector<ShapedSegment> segments;
+  // The font the run asked for, and the metrics of the stretch that opens it.
+  FontChoice choice;
+  float em_dip{0};
+  float ascent_dip{0};
+  float descent_dip{0};
+  // The whole run's advance: what measure_text() reports and a caller laying the run out uses.
+  float advance_total{0};
 };
 
 class FontProvider {
@@ -112,6 +135,8 @@ class FontProvider {
     Microsoft::WRL::ComPtr<IDWriteFontFace> face;
     std::string family;
     float scale{1.0f};
+    // How many UTF-16 units, from the position the chain was asked about, this face covers.
+    UINT32 length{0};
   };
 
   // The embedded font registered under `family`, or null when none is.
@@ -124,8 +149,8 @@ class FontProvider {
   // The first font the system fallback chain offers for `text`, starting from
   // `base_family`. Its face is null when no installed font claims the text.
   FallbackFont fallback_font(const std::wstring& text, std::string_view base_family,
-                             IDWriteFontCollection* base_collection, bool bold,
-                             bool italic) const;
+                             IDWriteFontCollection* base_collection, bool bold, bool italic,
+                             std::size_t position = 0) const;
 
   Microsoft::WRL::ComPtr<IDWriteFontFace> face_for(const FontChoice& choice, bool bold,
                                                    bool italic) const;
