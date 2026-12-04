@@ -337,32 +337,40 @@ TEST(view_events_fire_in_order) {
   log.install(view.get());
 
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
-  // Opening decides two things at once: there is a document, and it shows its first page.
-  REQUIRE(log.entries.size() == std::size_t{2});
-  CHECK(log.entries[0].type == OFD_EVENT_DOC_OPENED);
-  CHECK_EQ(log.entries[0].page_index, 0);
-  CHECK(log.entries[1].type == OFD_EVENT_PAGE_CHANGED);
+  // Opening decides three things: which backend the control paints with, that there is a document,
+  // and that it shows its first page. The backend was settled when the control was created -- it is
+  // announced here because a host registers its callback afterwards -- and it describes no page.
+  REQUIRE(log.entries.size() == std::size_t{3});
+  CHECK(log.entries[0].type == OFD_EVENT_BACKEND_SELECTED);
+  CHECK_EQ(log.entries[0].page_index, -1);
+  CHECK(log.entries[0].has_message);
+  CHECK_EQ(log.entries[0].message,
+           std::string(ofd::render::to_string(view.core()->backend->kind())));
+  CHECK(log.entries[1].type == OFD_EVENT_DOC_OPENED);
   CHECK_EQ(log.entries[1].page_index, 0);
-  // An event describes the state after the change, and only an error carries a message.
-  CHECK_EQ(log.entries[1].zoom, ofd_view_zoom(view.get()));
-  CHECK(!log.entries[0].has_message);
+  CHECK(log.entries[2].type == OFD_EVENT_PAGE_CHANGED);
+  CHECK_EQ(log.entries[2].page_index, 0);
+  // An event describes the state after the change, and only an error and the backend announcement
+  // carry a message.
+  CHECK_EQ(log.entries[2].zoom, ofd_view_zoom(view.get()));
   CHECK(!log.entries[1].has_message);
+  CHECK(!log.entries[2].has_message);
 
   REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
-  REQUIRE(log.entries.size() == std::size_t{3});
-  CHECK(log.entries[2].type == OFD_EVENT_PAGE_CHANGED);
-  CHECK_EQ(log.entries[2].page_index, 1);
+  REQUIRE(log.entries.size() == std::size_t{4});
+  CHECK(log.entries[3].type == OFD_EVENT_PAGE_CHANGED);
+  CHECK_EQ(log.entries[3].page_index, 1);
 
   // Going to the page already on show changes nothing, so it raises nothing.
   REQUIRE(ofd_view_go_to_page(view.get(), 1) == OFD_OK);
-  CHECK_EQ(log.entries.size(), std::size_t{3});
+  CHECK_EQ(log.entries.size(), std::size_t{4});
 
   // A zoom is the third kind of change the host is told about.
   ofd_view_set_zoom(view.get(), 2.0f);
-  REQUIRE(log.entries.size() == std::size_t{4});
-  CHECK(log.entries[3].type == OFD_EVENT_ZOOM_CHANGED);
-  CHECK_EQ(log.entries[3].zoom, 2.0f);
-  CHECK(!log.entries[3].has_message);
+  REQUIRE(log.entries.size() == std::size_t{5});
+  CHECK(log.entries[4].type == OFD_EVENT_ZOOM_CHANGED);
+  CHECK_EQ(log.entries[4].zoom, 2.0f);
+  CHECK(!log.entries[4].has_message);
 }
 
 TEST(view_event_callback_exception_is_contained) {
@@ -600,18 +608,19 @@ TEST(view_open_is_reported_before_a_page_failure) {
   REQUIRE(view.get() != nullptr);
 
   // The first page's text names a font the package does not ship, so laying it out -- which the
-  // open does to measure the fit -- already has something to report. The host hears about the
-  // document before it hears that the document has a problem with it.
+  // open does to measure the fit -- already has something to report. The host hears which backend it
+  // is talking to, then about the document, and only then that the document has a problem with it.
   const TemporaryPackage package(make_pages_ofd({kUnresolvedFontText, ""}));
   EventLog log;
   log.install(view.get());
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
 
-  REQUIRE(log.entries.size() == std::size_t{3});
-  CHECK(log.entries[0].type == OFD_EVENT_DOC_OPENED);
-  CHECK(log.entries[1].type == OFD_EVENT_PAGE_CHANGED);
-  CHECK(log.entries[2].type == OFD_EVENT_ERROR);
-  CHECK(log.entries[2].message.find("page 1") != std::string::npos);
+  REQUIRE(log.entries.size() == std::size_t{4});
+  CHECK(log.entries[0].type == OFD_EVENT_BACKEND_SELECTED);
+  CHECK(log.entries[1].type == OFD_EVENT_DOC_OPENED);
+  CHECK(log.entries[2].type == OFD_EVENT_PAGE_CHANGED);
+  CHECK(log.entries[3].type == OFD_EVENT_ERROR);
+  CHECK(log.entries[3].message.find("page 1") != std::string::npos);
 }
 
 TEST(view_page_list_answers_with_the_page_it_was_asked_for) {

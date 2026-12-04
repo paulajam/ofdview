@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <objbase.h>
 
@@ -26,22 +28,70 @@ namespace {
 
 using ofd::ui::ViewCore;
 
+// The backend OFDVIEW_BACKEND names, or nullopt: the no-API path a test run and a diagnosis in the
+// field take, because a control's backend is settled by its options and nothing else. Lower case,
+// the way the OFD_EVENT_BACKEND_SELECTED message spells the name.
+std::optional<ofd::render::BackendKind> backend_from_environment() {
+  // Enough for the longest name either backend has and then some: a value that does not fit is not
+  // one of them.
+  constexpr DWORD kCapacity = 16;
+  wchar_t name[kCapacity] = {};
+  const DWORD length = ::GetEnvironmentVariableW(L"OFDVIEW_BACKEND", name, kCapacity);
+  if (length == 0 || length >= kCapacity) {
+    return std::nullopt;
+  }
+  const std::wstring_view configured(name, length);
+  if (configured == L"gdiplus") {
+    return ofd::render::BackendKind::GdiPlus;
+  }
+  if (configured == L"direct2d") {
+    return ofd::render::BackendKind::Direct2D;
+  }
+  return std::nullopt;
+}
+
 // Reads the caller's options structure, honouring struct_size: a field past the end of what
 // the caller's header knows about is past the end of what it allocated, so it keeps the
 // default instead of being read.
 ofd::ui::ViewOptions resolve_options(const ofd_view_options* options) {
   ofd::ui::ViewOptions resolved;
-  if (options == nullptr) {
-    return resolved;
+  std::uint32_t requested_backend = static_cast<std::uint32_t>(OFD_BACKEND_AUTO);
+  if (options != nullptr) {
+    const std::size_t known = options->struct_size;
+    if (known >= offsetof(ofd_view_options, background_argb) + sizeof(std::uint32_t)) {
+      resolved.background_argb = options->background_argb;
+    }
+    if (known >= offsetof(ofd_view_options, page_gap_dip) + sizeof(std::uint32_t)) {
+      resolved.page_gap_dip = static_cast<float>(options->page_gap_dip);
+    }
+    if (known >= offsetof(ofd_view_options, backend) + sizeof(std::uint32_t)) {
+      requested_backend = options->backend;
+    }
   }
-  const std::size_t known = options->struct_size;
-  if (known >= offsetof(ofd_view_options, background_argb) + sizeof(std::uint32_t)) {
-    resolved.background_argb = options->background_argb;
-  }
-  if (known >= offsetof(ofd_view_options, page_gap_dip) + sizeof(std::uint32_t)) {
-    resolved.page_gap_dip = static_cast<float>(options->page_gap_dip);
+  if (requested_backend == static_cast<std::uint32_t>(OFD_BACKEND_DIRECT2D)) {
+    // A host that named a backend gets that one or a refusal: what it named may be what it is
+    // required to run, so the other backend would be a worse answer than none.
+    resolved.backend_kind = ofd::render::BackendKind::Direct2D;
+    resolved.allow_backend_fallback = false;
+  } else if (requested_backend == static_cast<std::uint32_t>(OFD_BACKEND_GDIPLUS)) {
+    resolved.backend_kind = ofd::render::BackendKind::GdiPlus;
+    resolved.allow_backend_fallback = false;
+  } else {
+    // AUTO, and any value this build does not know -- a caller built against a header that added a
+    // backend is given a control rather than a refusal. Direct2D is the preferred one, and the
+    // fallback to GDI+ is what a machine without it gets; the environment may name the backend
+    // instead, which is how a test run covers both.
+    resolved.backend_kind =
+        backend_from_environment().value_or(ofd::render::BackendKind::Direct2D);
+    resolved.allow_backend_fallback = true;
   }
   return resolved;
+}
+
+// An ofd_backend for a backend the control made. `kind` is what a live backend answers, so it is
+// one of the two a backend can be, never AUTO.
+ofd_backend public_backend(ofd::render::BackendKind kind) noexcept {
+  return kind == ofd::render::BackendKind::GdiPlus ? OFD_BACKEND_GDIPLUS : OFD_BACKEND_DIRECT2D;
 }
 
 ofd_status open_view(ViewCore* core, const wchar_t* utf16_path) {
@@ -100,6 +150,10 @@ ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_vie
     ofd::ui::ViewCore* const core = ViewCore::create(parent, resolve_options(options));
     *out = reinterpret_cast<ofd_view*>(core);
     return OFD_OK;
+  } catch (const ofd::ui::BackendUnavailable&) {
+    // The backend the control was to paint with could not be made, which for a request that named
+    // one is its own answer: there is no view yet, so there is no last error to read it from.
+    return OFD_E_BACKEND_UNAVAILABLE;
   } catch (const std::bad_alloc&) {
     return OFD_E_NO_MEMORY;
   } catch (...) {
@@ -136,6 +190,16 @@ void ofd_view_destroy(ofd_view* view) {
 HWND ofd_view_hwnd(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   return core != nullptr ? core->hwnd : nullptr;
+}
+
+ofd_backend ofd_view_backend(ofd_view* view) {
+  const ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr || core->backend == nullptr) {
+    // No control, no backend: the value that means nothing was chosen is what a null handle gets.
+    // A view that was created always has its backend -- one that could not be made is no view.
+    return OFD_BACKEND_AUTO;
+  }
+  return public_backend(core->backend->kind());
 }
 
 ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path) {

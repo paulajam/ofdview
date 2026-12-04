@@ -8,12 +8,18 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <vector>
 
 #include "ofd/display_list.hpp"
+#include "ofd_fixture.hpp"
+#include "ofdview/ofdview.h"
 #include "pixel.hpp"
 #include "render/backend.hpp"
 #include "render/d2d_backend.hpp"
@@ -21,6 +27,7 @@
 #include "render/font_provider.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "test_framework.hpp"
+#include "view/view_internal.hpp"
 #include "window_host.hpp"
 
 namespace {
@@ -586,4 +593,340 @@ TEST(gdiplus_backend_recovers_once) {
   CHECK_EQ(surface.width, 32);
   CHECK_EQ(surface.height, 24);
   CHECK_EQ(count_pixels_of(surface, 0, 255, 0), 32 * 24);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Choosing the backend through the C API: the backend a control is created with, what it reports
+// about it, the event that announces it, and what a host is told when the backend it named is not
+// there. These run under both ctest entries: a request that names a backend is served by that
+// backend whichever one the run calls its own.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// A page with a black rectangle and a red one on it: a page a test can tell from the blank white
+// canvas an export starts from, whichever backend drew it.
+constexpr char kInkPageContent[] =
+    "<ofd:Layer>"
+    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
+    "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
+    "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#000000\" "
+    "Data=\"M 60 10 L 100 10 L 100 50 L 60 50 Z\"/>"
+    "</ofd:Layer>";
+
+// A package written to a temporary file, because ofd_view_open takes a path: the bytes a test
+// builds have to reach the disk. Removed again when the test ends.
+class TemporaryPackage {
+ public:
+  explicit TemporaryPackage(std::vector<std::byte> bytes) {
+    static int counter = 0;
+    std::error_code error;
+    path_ = std::filesystem::temp_directory_path(error) /
+            ("ofdview_backend_" + std::to_string(::GetCurrentProcessId()) + "_" +
+             std::to_string(++counter) + ".ofd");
+    wide_path_ = path_.wstring();
+    std::ofstream file(path_, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+  }
+
+  ~TemporaryPackage() {
+    std::error_code error;
+    std::filesystem::remove(path_, error);
+  }
+
+  TemporaryPackage(const TemporaryPackage&) = delete;
+  TemporaryPackage& operator=(const TemporaryPackage&) = delete;
+
+  const wchar_t* path() const noexcept { return wide_path_.c_str(); }
+
+ private:
+  std::filesystem::path path_;
+  std::wstring wide_path_;
+};
+
+// What an ofd_backend is, spelled the way the event spells it, so a failed comparison says which
+// two backends it was about.
+const char* backend_text(ofd_backend backend) noexcept {
+  switch (backend) {
+    case OFD_BACKEND_AUTO:
+      return "auto";
+    case OFD_BACKEND_DIRECT2D:
+      return "direct2d";
+    case OFD_BACKEND_GDIPLUS:
+      return "gdiplus";
+  }
+  return "unknown";
+}
+
+// The options structure a host built against this header passes: everything it knows about, with a
+// backend request in it.
+ofd_view_options options_for(ofd_backend backend) noexcept {
+  ofd_view_options options{};
+  options.struct_size = static_cast<std::uint32_t>(sizeof options);
+  options.background_argb = 0xFFFFFFFFu;
+  options.page_gap_dip = 12;
+  options.backend = static_cast<std::uint32_t>(backend);
+  return options;
+}
+
+// One control, created with a backend request, destroyed with the test that made it. The status
+// ofd_view_create() answered is kept, because a refused request leaves no view to ask.
+class View {
+ public:
+  View(HWND parent, const ofd_view_options* options)
+      : status_(ofd_view_create(parent, options, &view_)) {}
+
+  ~View() { ofd_view_destroy(view_); }
+
+  View(const View&) = delete;
+  View& operator=(const View&) = delete;
+
+  ofd_status status() const noexcept { return status_; }
+  ofd_view* get() const noexcept { return view_; }
+  ofd::ui::ViewCore* core() const noexcept { return ofd::ui::core_of(view_); }
+
+  // Sizes the control the way a host would, which is what makes WM_SIZE arrive.
+  void resize(int width, int height) {
+    ::MoveWindow(ofd_view_hwnd(view_), 0, 0, width, height, FALSE);
+  }
+
+  // Pins the DPI and the client size, so the export measures the page with one DIP per pixel
+  // whatever monitor the test runs on.
+  void use_96_dpi(int width, int height) { core()->on_dpi_changed(96, width, height); }
+
+ private:
+  ofd_view* view_{nullptr};
+  ofd_status status_{OFD_E_INVALID_ARG};
+};
+
+// The events a control reported, in the order it reported them: the type, the page the event
+// describes and the message it carried, which is what an announcement of the backend is made of.
+struct EventRecorder;
+
+void record_event(void* user, const ofd_event* event);
+
+struct EventRecorder {
+  struct Entry {
+    ofd_event_type type{OFD_EVENT_DOC_OPENED};
+    int page_index{0};
+    bool has_message{false};
+    std::string message;
+  };
+
+  std::vector<Entry> entries;
+
+  void install(ofd_view* view) { ofd_view_set_event_callback(view, &record_event, this); }
+};
+
+void record_event(void* user, const ofd_event* event) {
+  auto* const recorder = static_cast<EventRecorder*>(user);
+  EventRecorder::Entry entry;
+  entry.type = event->type;
+  entry.page_index = event->page_index;
+  entry.has_message = event->message != nullptr;
+  entry.message = event->message != nullptr ? event->message : "";
+  recorder->entries.push_back(entry);
+}
+
+// Exports the first page of the ink fixture through `view`, and returns how many of its pixels are
+// not white: proof that the control's backend drew a page rather than leaving the export's canvas
+// alone. Zero when the page could not be opened or exported at all.
+int exported_ink(View& view) {
+  const TemporaryPackage package(ofd::test::make_page_ofd(kInkPageContent));
+  if (ofd_view_open(view.get(), package.path()) != OFD_OK) {
+    return 0;
+  }
+  view.resize(400, 400);
+  view.use_96_dpi(400, 400);
+  ofd_bitmap bitmap{};
+  if (ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &bitmap) != OFD_OK) {
+    return 0;
+  }
+  int ink = 0;
+  for (std::uint32_t y = 0; y < bitmap.height; ++y) {
+    const std::uint8_t* const row = bitmap.pixels + static_cast<std::size_t>(y) * bitmap.stride;
+    for (std::uint32_t x = 0; x < bitmap.width; ++x) {
+      const std::uint8_t* const pixel = row + static_cast<std::size_t>(x) * 4;
+      if (pixel[0] < 250 || pixel[1] < 250 || pixel[2] < 250) {
+        ++ink;
+      }
+    }
+  }
+  ofd_view_free_bitmap(&bitmap);
+  return ink;
+}
+
+}  // namespace
+
+TEST(view_create_with_the_gdiplus_backend) {
+  // A host that names GDI+ gets GDI+, and a control that paints: the page it exports carries the
+  // ink the fixture put on it, not the white canvas the export starts from.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  const ofd_view_options options = options_for(OFD_BACKEND_GDIPLUS);
+  View view(host.get(), &options);
+  REQUIRE(view.status() == OFD_OK);
+  REQUIRE(view.get() != nullptr);
+  CHECK_EQ(backend_text(ofd_view_backend(view.get())), "gdiplus");
+  CHECK(exported_ink(view) > 0);
+}
+
+TEST(view_create_with_the_direct2d_backend) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  const ofd_view_options options = options_for(OFD_BACKEND_DIRECT2D);
+  View view(host.get(), &options);
+  REQUIRE(view.status() == OFD_OK);
+  REQUIRE(view.get() != nullptr);
+  CHECK_EQ(backend_text(ofd_view_backend(view.get())), "direct2d");
+  CHECK(exported_ink(view) > 0);
+}
+
+TEST(view_backend_reports_the_selection) {
+  // AUTO is resolved when the control is created, so the query answers with the backend that was
+  // chosen and never with AUTO; a request that names one is answered with that one.
+  MessageWindow automatic_host;
+  View automatic(automatic_host.get(), nullptr);
+  REQUIRE(automatic.status() == OFD_OK);
+  const ofd_backend chosen = ofd_view_backend(automatic.get());
+  CHECK(chosen != OFD_BACKEND_AUTO);
+  CHECK(chosen == OFD_BACKEND_DIRECT2D || chosen == OFD_BACKEND_GDIPLUS);
+
+  MessageWindow direct2d_host;
+  const ofd_view_options direct2d_options = options_for(OFD_BACKEND_DIRECT2D);
+  View direct2d(direct2d_host.get(), &direct2d_options);
+  REQUIRE(direct2d.status() == OFD_OK);
+  CHECK_EQ(backend_text(ofd_view_backend(direct2d.get())), "direct2d");
+
+  MessageWindow gdiplus_host;
+  const ofd_view_options gdiplus_options = options_for(OFD_BACKEND_GDIPLUS);
+  View gdiplus(gdiplus_host.get(), &gdiplus_options);
+  REQUIRE(gdiplus.status() == OFD_OK);
+  CHECK_EQ(backend_text(ofd_view_backend(gdiplus.get())), "gdiplus");
+
+  // There is no control behind a null handle to name a backend for, and the query does not fail:
+  // it answers the value that means nothing was chosen.
+  CHECK_EQ(backend_text(ofd_view_backend(nullptr)), "auto");
+}
+
+TEST(view_backend_event_precedes_doc_opened) {
+  // The backend is fixed when the control is created, but a host only has a callback afterwards --
+  // so every open announces it, before the document the open is about. The message names the
+  // backend the query reports, which is how a host that never asked hears which rasteriser painted
+  // its pages.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get(), nullptr);
+  REQUIRE(view.status() == OFD_OK);
+  const char* const selected = backend_text(ofd_view_backend(view.get()));
+
+  EventRecorder recorder;
+  recorder.install(view.get());
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  REQUIRE(recorder.entries.size() >= std::size_t{2});
+  CHECK(recorder.entries[0].type == OFD_EVENT_BACKEND_SELECTED);
+  // It describes no page: the backend belongs to the control, not to the document.
+  CHECK_EQ(recorder.entries[0].page_index, -1);
+  REQUIRE(recorder.entries[0].has_message);
+  CHECK_EQ(recorder.entries[0].message, selected);
+  CHECK(recorder.entries[1].type == OFD_EVENT_DOC_OPENED);
+  CHECK_EQ(recorder.entries[1].page_index, 0);
+  CHECK(!recorder.entries[1].has_message);
+
+  // A second open announces it again and still first: the announcement is part of opening, not of
+  // creating, and a control whose backend never changes is not switching backends.
+  recorder.entries.clear();
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  REQUIRE(recorder.entries.size() >= std::size_t{2});
+  CHECK(recorder.entries[0].type == OFD_EVENT_BACKEND_SELECTED);
+  CHECK_EQ(recorder.entries[0].message, selected);
+  CHECK(recorder.entries[1].type == OFD_EVENT_DOC_OPENED);
+}
+
+TEST(view_explicit_backend_unavailable_returns_error) {
+  // A host that named GDI+ on a machine where GDI+ cannot be made is told so, rather than quietly
+  // handed Direct2D: what it named may be what it is required to run.
+  const GdiPlusRefusal refused_gdiplus;
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  ofd_view* view = nullptr;
+  const ofd_view_options options = options_for(OFD_BACKEND_GDIPLUS);
+  CHECK_EQ(static_cast<int>(ofd_view_create(host.get(), &options, &view)),
+           static_cast<int>(OFD_E_BACKEND_UNAVAILABLE));
+  CHECK(view == nullptr);
+}
+
+TEST(view_auto_falls_back_to_the_other_backend) {
+  // A host that let the control decide gets the other backend when the preferred one cannot be
+  // made -- here a machine whose Direct3D cannot start -- and the control reports which one it
+  // ended up with.
+  const Direct2dRefusal refused_direct2d;
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get(), nullptr);
+  REQUIRE(view.status() == OFD_OK);
+  REQUIRE(view.get() != nullptr);
+  CHECK_EQ(backend_text(ofd_view_backend(view.get())), "gdiplus");
+  CHECK(exported_ink(view) > 0);
+}
+
+TEST(view_old_options_struct_means_auto) {
+  // A caller built against a header that predates `backend` allocates a structure that ends before
+  // it, so the field past struct_size must not be read. Refusing GDI+ is what makes the difference
+  // visible: were the field read, the request would be an explicit GDI+ one and come back
+  // OFD_E_BACKEND_UNAVAILABLE; it is not read, so the control decides for itself and Direct2D is
+  // what it gets.
+  const GdiPlusRefusal refused_gdiplus;
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  ofd_view_options old{};
+  old.struct_size = static_cast<std::uint32_t>(offsetof(ofd_view_options, backend));
+  old.background_argb = 0xFFFFFFFFu;
+  old.page_gap_dip = 12;
+  // Written all the same, because the caller's allocation may hold anything past its struct_size.
+  old.backend = static_cast<std::uint32_t>(OFD_BACKEND_GDIPLUS);
+  View view(host.get(), &old);
+  REQUIRE(view.status() == OFD_OK);
+  REQUIRE(view.get() != nullptr);
+  CHECK_EQ(backend_text(ofd_view_backend(view.get())), "direct2d");
+}
+
+TEST(view_semantics_hold_on_gdiplus) {
+  // The control's own semantics belong to the control, not to the rasteriser: pages, paging, the
+  // zoom and the export's size and DPI are the same whichever backend paints the page.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  const ofd_view_options options = options_for(OFD_BACKEND_GDIPLUS);
+  View view(host.get(), &options);
+  REQUIRE(view.status() == OFD_OK);
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  CHECK_EQ(ofd_view_page_count(view.get()), 3);
+  CHECK_EQ(ofd_view_current_page(view.get()), 0);
+
+  REQUIRE(ofd_view_go_to_page(view.get(), 2) == OFD_OK);
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+  // A page the document does not have leaves the current one alone, as it does on Direct2D.
+  CHECK_EQ(static_cast<int>(ofd_view_go_to_page(view.get(), 3)),
+           static_cast<int>(OFD_E_INVALID_ARG));
+  CHECK_EQ(ofd_view_current_page(view.get()), 2);
+
+  view.resize(400, 400);
+  view.use_96_dpi(400, 400);
+  ofd_view_set_zoom(view.get(), 2.0f);
+  CHECK_EQ(ofd_view_zoom(view.get()), 2.0f);
+
+  // The page's own size in DIP, scaled by the zoom and by the control's DPI: the export measures
+  // what it drew and says which DPI it drew it at, so a host prints the page at its real size.
+  const float width_dip = view.core()->page_list(2).width_dip;
+  ofd_bitmap bitmap{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 2, 2.0f, &bitmap) == OFD_OK);
+  CHECK_EQ(static_cast<int>(bitmap.width), static_cast<int>(std::lround(width_dip * 2.0f)));
+  CHECK_EQ(static_cast<int>(bitmap.stride), static_cast<int>(bitmap.width) * 4);
+  CHECK_EQ(static_cast<int>(bitmap.dpi), 192);
+  ofd_view_free_bitmap(&bitmap);
 }

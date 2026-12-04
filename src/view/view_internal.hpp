@@ -49,6 +49,13 @@ struct OpenError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// The backend the control was created with could not be made. The C API reports it as
+// OFD_E_BACKEND_UNAVAILABLE, and it is a different answer from a control that could not be built
+// at all: a host that named Direct2D is told it cannot have it, not handed the other one.
+struct BackendUnavailable : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 // The three ways a disappearing device reaches the control, as the surface backends report them:
 // Direct2D says the target has to be recreated, DXGI says the device was removed or reset. All
 // three are answered the same way -- recover() throws the device and everything built on it away
@@ -62,6 +69,11 @@ bool is_device_lost(HRESULT hr) noexcept;
 struct ViewOptions {
   std::uint32_t background_argb{0xFFFFFFFFu};
   float page_gap_dip{12.0f};
+  // The rasteriser to make, and whether the other one will do when it cannot be: what the API
+  // resolved the host's ofd_backend request -- its AUTO included -- into. The control has no
+  // opinion about which backend it got, and no way to change it afterwards.
+  render::BackendKind backend_kind{render::BackendKind::Direct2D};
+  bool allow_backend_fallback{true};
 };
 
 // One laid-out page, kept so a repaint does not lay out again.
@@ -136,9 +148,10 @@ struct ViewCore {
   bool paint_retry_pending{false};
 
   // Makes a control as a child of `parent`, with its backend and the window around it. Throws
-  // std::runtime_error when Windows or the backend refuses. The returned core is the caller's to
-  // delete exactly once, after its window is gone; the window does not delete it, because a
-  // host may destroy the control's window by destroying its own.
+  // BackendUnavailable when the backend it was configured for cannot be made, and std::runtime_error
+  // when Windows refuses the window. The returned core is the caller's to delete exactly once, after
+  // its window is gone; the window does not delete it, because a host may destroy the control's
+  // window by destroying its own.
   static ViewCore* create(HWND parent, const ViewOptions& options);
 
   ViewCore() = default;
@@ -167,9 +180,10 @@ struct ViewCore {
   void fit(ofd_fit_mode mode);
 
   // Hands `type` to the registered callback, with the state the change has already left behind.
-  // `message` is the UTF-8 reason an OFD_EVENT_ERROR carries, which is where a failure with no
-  // status to return it from is reported; it has to outlive the call. Never throws: a C++
-  // callback that does must not reach the C boundary.
+  // `message` is the UTF-8 text the event carries: the reason behind an OFD_EVENT_ERROR, and the
+  // backend's name behind an OFD_EVENT_BACKEND_SELECTED -- which is where a failure with no status to
+  // return it from is reported. It has to outlive the call. Never throws: a C++ callback that does
+  // must not reach the C boundary.
   void emit(ofd_event_type type, const char* message = nullptr) noexcept;
 
   // Registers the host's callback, or removes it when `callback` is null. It stays registered
@@ -263,8 +277,8 @@ struct ViewCore {
   void invalidate() const;
 
   // Device-bound objects: the backend is made once, before the window, so a machine that cannot
-  // draw at all is told about before there is a window to paint. Throws std::runtime_error when
-  // there is no backend to be had.
+  // draw at all is told about before there is a window to paint. Throws BackendUnavailable when the
+  // backend the control was configured for cannot be made.
   void ensure_backend();
 
   // Whether `status` means the device behind the surface is gone: the backend recovers and the

@@ -153,7 +153,14 @@ bool ViewCore::notify(ofd_event_type type, const char* message) noexcept {
   event.type = type;
   event.page_index = current_page;
   event.zoom = zoom;
-  event.message = type == OFD_EVENT_ERROR ? message : nullptr;
+  // Two events carry words: the reason behind a failure, and the name of the backend the control
+  // paints with. A backend announcement belongs to the control and not to a page, which is what the
+  // -1 index says.
+  if (type == OFD_EVENT_BACKEND_SELECTED) {
+    event.page_index = -1;
+  }
+  event.message =
+      type == OFD_EVENT_ERROR || type == OFD_EVENT_BACKEND_SELECTED ? message : nullptr;
   try {
     event_callback(event_user, &event);
     return true;
@@ -410,6 +417,12 @@ void ViewCore::open(const std::wstring& path) {
     throw;
   }
   invalidate();
+  // The backend was chosen when the control was created and never changes, but a host only has a
+  // callback once it has created the control: announcing it on every open is how a host that
+  // registered late -- or that is opening its second document -- hears which rasteriser paints its
+  // pages. It goes before the document because it describes the control, not the document.
+  const std::string backend_name(render::to_string(backend->kind()));
+  emit(OFD_EVENT_BACKEND_SELECTED, backend_name.c_str());
   // The state is the new document's now, which is what the two events describe: there is a
   // document, and it shows its first page.
   emit(OFD_EVENT_DOC_OPENED);
@@ -736,13 +749,14 @@ void ViewCore::ensure_backend() {
   if (backend != nullptr) {
     return;
   }
-  // Direct2D is the backend there is. A backend is fixed for the life of the control -- the fonts,
-  // the decoded images and the surface all belong to it -- so this is the one place one is made,
-  // and nothing replaces it afterwards.
+  // Direct2D unless the host asked for something else, and the fallback only where the host let the
+  // control decide -- both resolved from its options by the API, so the choice here is one call. A
+  // backend is fixed for the life of the control: the fonts, the decoded images and the surface all
+  // belong to it, so this is the one place one is made, and nothing replaces it afterwards.
   std::string error;
-  backend = render::create(render::BackendKind::Direct2D, false, &error);
+  backend = render::create(options.backend_kind, options.allow_backend_fallback, &error);
   if (backend == nullptr) {
-    throw std::runtime_error(error.empty() ? "no graphics backend is available" : error);
+    throw BackendUnavailable(error.empty() ? "no graphics backend is available" : error);
   }
 }
 

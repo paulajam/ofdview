@@ -689,12 +689,18 @@ TEST(gdiplus_text_survives_reset_document) {
   }
 
   // Registering a family again after a reset still draws, whether or not GDI+ adds the family a second
-  // time.
+  // time. The second add is what the store is asked about here: render_page_with builds a backend of
+  // its own, so its page says nothing about this store's state.
   {
     GdiPlusFonts store;
     store.add_embedded(store_family, store_font);
     store.reset();
     store.add_embedded(store_family, store_font);
+    bool fell_back = true;
+    REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
+    // The document's face when GDI+ takes the bytes a second time, the chain's when it does not; the
+    // count says which, and the run is drawn either way.
+    CHECK_EQ(fell_back, store.degraded_count() > 0);
     CHECK(count_ink(render_page_with(BackendKind::GdiPlus, page_of(store_family, store_font),
                                      1.0f)) > 200);
   }

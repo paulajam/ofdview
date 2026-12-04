@@ -51,7 +51,11 @@ typedef enum ofd_status {
   OFD_E_PARSE_FAILED,
   OFD_E_UNSUPPORTED,
   OFD_E_NO_MEMORY,
-  OFD_E_RENDER_FAILED
+  OFD_E_RENDER_FAILED,
+  // The graphics backend the control was asked for could not be made on this machine:
+  // ofd_view_create() says so instead of quietly handing back the other one. It leaves no view
+  // behind, so the status is all a host gets to report -- there is no last error to ask.
+  OFD_E_BACKEND_UNAVAILABLE
 } ofd_status;
 
 // How ofd_view_fit() sizes the current page.
@@ -61,6 +65,22 @@ typedef enum ofd_fit_mode {
   OFD_FIT_ACTUAL      // 100%, one DIP per pixel at 96 DPI
 } ofd_fit_mode;
 
+// Which rasteriser the control paints its pages with.
+//
+// The choice is fixed when the control is created and never changes: the fonts, the decoded images
+// and the window surface all belong to the backend that made them, so a backend that has stopped
+// working is answered by creating another control, not by switching this one.
+//
+// OFD_BACKEND_AUTO lets the control decide: Direct2D where it can be made, GDI+ otherwise. The no-
+// API path -- a test run, a diagnosis in the field -- may name the backend instead, with the
+// environment variable OFDVIEW_BACKEND=direct2d or OFDVIEW_BACKEND=gdiplus, which is read only
+// when the request is AUTO.
+typedef enum ofd_backend {
+  OFD_BACKEND_AUTO = 0,     // the control chooses; Direct2D, with GDI+ if it cannot be made
+  OFD_BACKEND_DIRECT2D = 1,  // Direct2D, or a failure
+  OFD_BACKEND_GDIPLUS = 2    // GDI+, or a failure
+} ofd_backend;
+
 // How a control is configured when it is created.
 //
 // `struct_size` is sizeof(ofd_view_options) as the caller's copy of this header knows it. A
@@ -69,10 +89,15 @@ typedef enum ofd_fit_mode {
 //
 // `background_argb` is the colour behind the pages, 0xAARRGGBB; the default is opaque white.
 // `page_gap_dip` is the space between two pages, in DIP; the default is 12.
+//
+// `backend` is an ofd_backend, and 0 -- the default a caller that zeroes the structure gets -- is
+// OFD_BACKEND_AUTO. A value this build does not know behaves as AUTO too: a caller built against a
+// header that added a backend still gets a control rather than a refusal.
 typedef struct ofd_view_options {
   uint32_t struct_size;
   uint32_t background_argb;
   uint32_t page_gap_dip;
+  uint32_t backend;
 } ofd_view_options;
 
 // What a control tells its host about, through the callback of ofd_view_set_event_callback().
@@ -80,13 +105,20 @@ typedef enum ofd_event_type {
   OFD_EVENT_DOC_OPENED,    // a document was opened
   OFD_EVENT_PAGE_CHANGED,  // the page on show changed
   OFD_EVENT_ZOOM_CHANGED,  // the zoom changed
-  OFD_EVENT_ERROR          // a frame failed, or a page is not shown as the document wrote it
+  OFD_EVENT_ERROR,         // a frame failed, or a page is not shown as the document wrote it
+  // The rasteriser the control paints with, raised by ofd_view_open() before OFD_EVENT_DOC_OPENED:
+  // the backend was chosen when the control was created, but a host only has a callback afterwards,
+  // so every open says which one it is. `message` is "direct2d" or "gdiplus" and `page_index` is
+  // -1, because the backend belongs to the control and not to a page. The backend never changes, so
+  // hearing it again only means another document was opened.
+  OFD_EVENT_BACKEND_SELECTED
 } ofd_event_type;
 
 // One event. It describes the state the change has already left behind: `page_index` and `zoom`
-// are the control's values at the moment of the call. `message` is the UTF-8 reason behind an
-// OFD_EVENT_ERROR and null for every other type; like the rest of the event it is valid only
-// until the callback returns.
+// are the control's values at the moment of the call, except in an OFD_EVENT_BACKEND_SELECTED,
+// whose `page_index` is -1. `message` is the UTF-8 reason behind an OFD_EVENT_ERROR and the
+// backend's name behind an OFD_EVENT_BACKEND_SELECTED, and null for every other type; like the
+// rest of the event it is valid only until the callback returns.
 typedef struct ofd_event {
   ofd_event_type type;
   int page_index;
@@ -100,6 +132,11 @@ typedef void (*ofd_event_cb)(void* user, const ofd_event* event);
 // Creates the control as a child of `parent`, at 0 by 0 in its client area: the host sizes and
 // places it like any other child. `options` may be null, which means the defaults. On success
 // *out is the new view; on failure it is null.
+//
+// The backend is made here, before there is a window to paint: a control whose backend cannot be
+// made is no control at all. A request for OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS that cannot
+// be served is OFD_E_BACKEND_UNAVAILABLE, never the other backend; OFD_BACKEND_AUTO decides for
+// itself and is OFD_E_BACKEND_UNAVAILABLE only when neither backend can be made.
 ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out);
 
 // Destroys the control and its window. Passing null does nothing. Any pointer previously
@@ -111,6 +148,13 @@ void ofd_view_destroy(ofd_view* view);
 // The control's window, so the host can size, place and show it. Null once the window is
 // gone, which is what a host that destroyed its own window sees.
 HWND ofd_view_hwnd(ofd_view* view);
+
+// The rasteriser this control paints with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS, never
+// OFD_BACKEND_AUTO, because the control resolved the choice when it was created. The same value for
+// the whole life of the control -- a backend that has stopped working is replaced by creating
+// another control with an explicit backend. Never fails; a null view has no control behind it and
+// answers OFD_BACKEND_AUTO.
+ofd_backend ofd_view_backend(ofd_view* view);
 
 // Opens the OFD package at `utf16_path`, replacing whatever document was open. Each failure
 // class has its own status:
@@ -170,8 +214,9 @@ const char* ofd_view_last_error(ofd_view* view);
 // with the change already in effect, so a callback that calls back into the control reads the
 // new values.
 //
-//   * OFD_EVENT_DOC_OPENED, then an OFD_EVENT_PAGE_CHANGED for the first page, from
-//     ofd_view_open();
+//   * OFD_EVENT_BACKEND_SELECTED, then OFD_EVENT_DOC_OPENED and an OFD_EVENT_PAGE_CHANGED for the
+//     first page, from ofd_view_open(); the backend was chosen when the control was created and is
+//     announced on every open, because a host registers its callback after creating the control;
 //   * OFD_EVENT_PAGE_CHANGED when another page starts being shown: ofd_view_go_to_page(), the
 //     page keys. Going to the page already shown changes nothing and raises nothing;
 //   * OFD_EVENT_ZOOM_CHANGED when the zoom changes: ofd_view_set_zoom(), ofd_view_fit(), the
