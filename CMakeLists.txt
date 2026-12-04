@@ -20,18 +20,21 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/ofd/display_list.cpp
-                             src/ofd/signature.cpp src/render/d2d_device.cpp
+                             src/ofd/signature.cpp src/render/backend.cpp
+                             src/render/d2d_device.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/image_cache.cpp src/render/d2d_backend.cpp
+                             src/render/gdiplus/gdiplus_backend.cpp
                              src/view/view.cpp src/api/ofdview_api.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
                                         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
 # Direct2D, DirectWrite, WIC and the D3D11/DXGI device they sit on are Windows system
 # libraries; ole32 is COM, which WIC and the imaging formats need. user32 and gdi32 are the
-# window itself, gdi32 the BeginPaint/EndPaint pair around a frame.
+# window itself, gdi32 the BeginPaint/EndPaint pair around a frame. gdiplus is the GDI+ backend's
+# rasteriser and the GDI+ font collection its text will come from.
 target_link_libraries(ofdview PUBLIC ofd_pugixml d2d1 dwrite windowscodecs ole32 d3d11 dxgi
-                              user32 gdi32 PRIVATE ofd_zlib)
+                              user32 gdi32 gdiplus PRIVATE ofd_zlib)
 if(MSVC)
   # /utf-8: sources are pure ASCII, but the compiler's default code page would still
   # turn one stray non-ASCII byte into a C4819 diagnostic that /WX rejects.

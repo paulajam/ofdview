@@ -1,0 +1,320 @@
+#include "render/gdiplus/gdiplus_backend.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace ofd::render {
+namespace {
+
+// What a window without a usable DPI is measured at.
+constexpr unsigned kBaseDpi = 96;
+
+// GDI+ is started once for the process and never shut down. A shutdown would have to be ordered
+// against every bitmap, graphics and font still alive -- the process-wide ones the test harness
+// keeps among them -- and a process exit reclaims all of it anyway. The token is therefore the
+// process's for as long as it runs, and zero is what a failed start leaves behind.
+ULONG_PTR gdiplus_token() {
+  static const ULONG_PTR token = [] {
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR started = 0;
+    return Gdiplus::GdiplusStartup(&started, &input, nullptr) == Gdiplus::Ok ? started : 0;
+  }();
+  return token;
+}
+
+// The GDI+ status a failure message carries: the number is what a bug report can be looked up
+// with, where the enum names are not printed by anything.
+std::string status_text(Gdiplus::Status status) {
+  return std::string(" (GDI+ status ") + std::to_string(static_cast<int>(status)) + ')';
+}
+
+// A backend status is a Gdiplus::Status for this backend; the interface only promises the
+// backend's own code, so it is widened and narrowed here rather than spelled out at every return.
+std::int32_t status_of(Gdiplus::Status status) noexcept {
+  return static_cast<std::int32_t>(status);
+}
+
+// A canvas smaller than one pixel still needs a pixel, and the pixel count is what a bitmap has
+// to be.
+int canvas_pixels(float dip, float scale) noexcept {
+  const int pixels = static_cast<int>(std::lround(dip * scale));
+  return pixels > 0 ? pixels : 1;
+}
+
+// Every canvas this backend draws into works in pixels: the caller hands paint() a DIP-to-DIP
+// scale and the backend multiplies it by the window's dpi / 96, so one unit in a placement is
+// dpi / 96 pixels of the surface. A canvas left at its default unit would be scaled again by the
+// bitmap's own dpi.
+void configure_canvas(Gdiplus::Graphics& canvas) noexcept {
+  canvas.SetPageUnit(Gdiplus::UnitPixel);
+  canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  canvas.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+  canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+}
+
+// Copies the pixels of `bitmap` out, one row at a time: a GDI+ surface's stride need not be the
+// tightly packed width * 4 the export hands its caller.
+bool read_pixels(Gdiplus::Bitmap& bitmap, Bitmap* out) {
+  if (out == nullptr) {
+    return false;
+  }
+  *out = Bitmap{};
+  const int width = static_cast<int>(bitmap.GetWidth());
+  const int height = static_cast<int>(bitmap.GetHeight());
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+  Gdiplus::Rect area(0, 0, width, height);
+  Gdiplus::BitmapData data{};
+  if (bitmap.LockBits(&area, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) !=
+      Gdiplus::Ok) {
+    return false;
+  }
+  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
+  const bool packed = data.Stride > 0 && static_cast<std::size_t>(data.Stride) >= row_bytes;
+  if (packed) {
+    out->pixels.resize(row_bytes * static_cast<std::size_t>(height));
+    for (int row = 0; row < height; ++row) {
+      std::memcpy(out->pixels.data() + static_cast<std::size_t>(row) * row_bytes,
+                  static_cast<const std::uint8_t*>(data.Scan0) +
+                      static_cast<std::size_t>(row) * static_cast<std::size_t>(data.Stride),
+                  row_bytes);
+    }
+    out->width = width;
+    out->height = height;
+    out->stride = static_cast<int>(row_bytes);
+  }
+  // The pixels are already copied out, so a failed unlock costs the surface, not the page.
+  static_cast<void>(bitmap.UnlockBits(&data));
+  if (!packed) {
+    *out = Bitmap{};
+  }
+  return packed;
+}
+
+}  // namespace
+
+GdiPlusBackend::GdiPlusBackend() {
+  if (gdiplus_token() == 0) {
+    throw std::runtime_error("GDI+ could not be started");
+  }
+}
+
+GdiPlusBackend::~GdiPlusBackend() = default;
+
+BackendKind GdiPlusBackend::kind() const noexcept { return BackendKind::GdiPlus; }
+
+std::unique_ptr<GdiPlusBackend::GdiPlusSurface> GdiPlusBackend::make_surface(int width,
+                                                                             int height) {
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  auto surface = std::make_unique<GdiPlusSurface>();
+  surface->backbuffer = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppPARGB);
+  if (surface->backbuffer->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  surface->canvas.reset(Gdiplus::Graphics::FromImage(surface->backbuffer.get()));
+  if (surface->canvas == nullptr) {
+    return nullptr;
+  }
+  configure_canvas(*surface->canvas);
+  if (surface->canvas->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  return surface;
+}
+
+void GdiPlusBackend::rebuild_surface() noexcept {
+  surface_.reset();
+  if (width_ <= 0 || height_ <= 0) {
+    return;
+  }
+  try {
+    surface_ = make_surface(width_, height_);
+  } catch (const std::exception&) {
+    surface_.reset();
+  }
+}
+
+bool GdiPlusBackend::attach(HWND hwnd, int width_px, int height_px, unsigned dpi) {
+  if (hwnd == nullptr) {
+    return false;
+  }
+  surface_.reset();
+  hwnd_ = hwnd;
+  width_ = width_px > 0 ? width_px : 0;
+  height_ = height_px > 0 ? height_px : 0;
+  dpi_ = dpi != 0 ? dpi : kBaseDpi;
+  if (width_ <= 0 || height_ <= 0) {
+    // An empty client area has nothing to present to yet: the surface follows the first size.
+    return true;
+  }
+  surface_ = make_surface(width_, height_);
+  return surface_ != nullptr;
+}
+
+void GdiPlusBackend::detach() noexcept {
+  surface_.reset();
+  hwnd_ = nullptr;
+  width_ = 0;
+  height_ = 0;
+}
+
+bool GdiPlusBackend::resize(int width_px, int height_px, unsigned dpi) {
+  width_ = width_px > 0 ? width_px : 0;
+  height_ = height_px > 0 ? height_px : 0;
+  dpi_ = dpi != 0 ? dpi : kBaseDpi;
+  if (hwnd_ == nullptr || width_ <= 0 || height_ <= 0) {
+    // Nothing to resize: there is no window to present to, or no client area to fill. A surface
+    // that is standing belongs to a window the caller is done with, so it goes too.
+    surface_.reset();
+    return true;
+  }
+  if (surface_ != nullptr && surface_->backbuffer->GetWidth() == static_cast<UINT>(width_) &&
+      surface_->backbuffer->GetHeight() == static_cast<UINT>(height_)) {
+    // The buffer is already the size the client reports: a move that left the size alone must not
+    // cost a buffer allocation.
+    return true;
+  }
+  // The buffer is made again rather than stretched, so the next frame fills the client area
+  // exactly and nothing of the frame before it survives outside the new one.
+  rebuild_surface();
+  return surface_ != nullptr;
+}
+
+std::int32_t GdiPlusBackend::paint(const Frame& frame) {
+  if (hwnd_ == nullptr || width_ <= 0 || height_ <= 0) {
+    // Nothing to present to: a control whose window is gone, or whose client area is empty, has
+    // no frame to present and says so the way a frame with nothing on it does.
+    return 0;
+  }
+  if (surface_ == nullptr) {
+    // A surface GDI+ would not make on the way in is tried again here, the way any other failed
+    // build is: a failed frame, never a blank one presented as success.
+    rebuild_surface();
+    if (surface_ == nullptr) {
+      return status_of(Gdiplus::GenericError);
+    }
+  }
+
+  Gdiplus::Status status = surface_->canvas->GetLastStatus();
+  if (status == Gdiplus::Ok) {
+    // The frame starts from its background: the pages are drawn over it in paint order, each one
+    // at placement * dpi_ / 96 pixels -- a placement is DIP-to-DIP and this canvas is in pixels.
+    // No page of a frame is drawn on the surface yet: the background is the whole of it.
+    status = surface_->canvas->Clear(Gdiplus::Color(frame.background_bgra));
+  }
+  if (status != Gdiplus::Ok) {
+    return status_of(status);
+  }
+
+  const HDC hdc = ::GetDC(hwnd_);
+  if (hdc == nullptr) {
+    return status_of(Gdiplus::Win32Error);
+  }
+  {
+    // One blit is the whole of presenting: the window never shows a frame that is half drawn.
+    Gdiplus::Graphics screen(hdc);
+    status = screen.GetLastStatus();
+    if (status == Gdiplus::Ok) {
+      status = screen.DrawImage(surface_->backbuffer.get(), 0, 0, width_, height_);
+    }
+  }
+  ::ReleaseDC(hwnd_, hdc);
+  return status_of(status);
+}
+
+bool GdiPlusBackend::lost(std::int32_t status) const noexcept {
+  // GDI+ has no device to lose: there is no hardware state behind a surface, only the memory a
+  // bitmap took and the device context a window gave. So every failure a frame comes back with is
+  // a surface failure, and building the surface again is the answer to all of them. A frame that
+  // painted is zero, and zero is not one.
+  return status != 0;
+}
+
+void GdiPlusBackend::recover() {
+  // The same path as a resize, at the client size last reported: whatever the surface was, it is a
+  // new one afterwards, and a rebuild that fails leaves none for the next paint to report.
+  rebuild_surface();
+}
+
+void GdiPlusBackend::reset_document() {
+  // The surface holds nothing that belongs to a document: no registered embedded font, no decoded
+  // image. The window surface stays, which is what this call is for.
+}
+
+bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsigned dpi,
+                                 Bitmap* out, std::string* error) {
+  // The pixel size comes straight from `scale`: the caller has already folded the DPI into it, so
+  // applying `dpi` here would scale the page twice.
+  static_cast<void>(dpi);
+  if (error != nullptr) {
+    error->clear();
+  }
+  if (out == nullptr) {
+    if (error != nullptr) {
+      *error = "render_page: no bitmap to fill";
+    }
+    return false;
+  }
+  *out = Bitmap{};
+  if (!(scale > 0.0f) || !std::isfinite(scale)) {
+    if (error != nullptr) {
+      *error = "render_page: scale must be positive and finite";
+    }
+    return false;
+  }
+
+  const int width = canvas_pixels(list.width_dip, scale);
+  const int height = canvas_pixels(list.height_dip, scale);
+  Gdiplus::Bitmap page(width, height, PixelFormat32bppPARGB);
+  const Gdiplus::Status created = page.GetLastStatus();
+  if (created != Gdiplus::Ok) {
+    if (error != nullptr) {
+      *error = "the page bitmap could not be made" + status_text(created);
+    }
+    return false;
+  }
+
+  Gdiplus::Status drawn = Gdiplus::Ok;
+  {
+    // The drawing session is scoped to the page: its pixels are copied out once it is closed.
+    Gdiplus::Graphics canvas(&page);
+    drawn = canvas.GetLastStatus();
+    if (drawn == Gdiplus::Ok) {
+      configure_canvas(canvas);
+      // An export is a page on paper, not a layer to be composited later: it starts from opaque
+      // white and every draw lands on that.
+      drawn = canvas.Clear(Gdiplus::Color(0xFFFFFFFFu));
+    }
+    // No item of the list is drawn on this page yet: its white paper is the whole of it.
+  }
+  if (drawn != Gdiplus::Ok) {
+    if (error != nullptr) {
+      *error = "the page could not be drawn" + status_text(drawn);
+    }
+    return false;
+  }
+  if (!read_pixels(page, out)) {
+    if (error != nullptr) {
+      *error = "the rendered page could not be read back";
+    }
+    return false;
+  }
+  return true;
+}
+
+bool GdiPlusBackend::surface_bitmap_for_testing(Bitmap* out) const {
+  if (surface_ == nullptr || surface_->backbuffer == nullptr) {
+    return false;
+  }
+  return read_pixels(*surface_->backbuffer, out);
+}
+
+}  // namespace ofd::render

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -144,6 +145,34 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
   check(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped), "ID2D1Bitmap::Map");
   const Bitmap result = copy_rows(mapped.bits, mapped.pitch, width, height);
   check(staging->Unmap(), "ID2D1Bitmap::Unmap");
+  return result;
+}
+
+Bitmap render_page_with(ofd::render::BackendKind kind, const ofd::DisplayList& list, float scale) {
+  std::string error;
+  const std::unique_ptr<ofd::render::Backend> backend = ofd::render::create(kind, false, &error);
+  if (backend == nullptr) {
+    throw std::runtime_error(std::string("no ") + std::string(ofd::render::to_string(kind)) +
+                             " backend to render with: " + error);
+  }
+  ofd::render::Bitmap rendered;
+  if (!backend->render_page(list, scale, 96, &rendered, &error)) {
+    throw std::runtime_error("rendering the page failed: " + error);
+  }
+  const std::size_t row_bytes = static_cast<std::size_t>(rendered.width) * 4;
+  if (rendered.stride < 0 || static_cast<std::size_t>(rendered.stride) < row_bytes) {
+    throw std::runtime_error("the rendered page has a stride smaller than its width");
+  }
+  Bitmap result;
+  result.w = rendered.width;
+  result.h = rendered.height;
+  result.px.resize(row_bytes * static_cast<std::size_t>(rendered.height));
+  for (int y = 0; y < rendered.height; ++y) {
+    std::memcpy(result.px.data() + static_cast<std::size_t>(y) * row_bytes,
+                rendered.pixels.data() + static_cast<std::size_t>(y) *
+                                             static_cast<std::size_t>(rendered.stride),
+                row_bytes);
+  }
   return result;
 }
 

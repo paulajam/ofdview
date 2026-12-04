@@ -25,12 +25,12 @@
 #include "render/d2d_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
+#include "window_host.hpp"
 
 namespace {
 
+using ofd::test::MessageWindow;
 using ofd::ui::ViewCore;
-
-constexpr wchar_t kHostClassName[] = L"OfdViewTestHost";
 
 // A page with three filled rectangles on it and no text: geometry only, so the control's device
 // and the offscreen harness's device have nothing but the Direct2D rasteriser to disagree
@@ -44,60 +44,6 @@ constexpr char kRectPageContent[] =
     "<ofd:PathObject ID=\"3\" Boundary=\"10 60 90 8\" FillColor=\"#000000\" "
     "Data=\"M 10 60 L 100 60 L 100 68 L 10 68 Z\"/>"
     "</ofd:Layer>";
-
-// The parent every view in this file is created in. A WS_POPUP window needs no desktop, and the
-// control's own messages still arrive because they are sent to its window.
-class MessageWindow {
- public:
-  // A host that is really shown -- off the edge of the desktop, without taking focus -- is what
-  // a test needs when it wants to see a window's update region: Windows only accumulates one
-  // for a window it considers visible. Every other test keeps the host hidden.
-  explicit MessageWindow(bool visible) {
-    if (!register_class()) {
-      return;
-    }
-    const DWORD style = visible ? WS_POPUP | WS_VISIBLE : WS_POPUP;
-    const DWORD ex_style = visible ? WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE : 0;
-    const int origin = visible ? -32000 : 0;
-    hwnd_ = ::CreateWindowExW(ex_style, kHostClassName, L"", style, origin, origin, 1024, 768,
-                              nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-  }
-
-  MessageWindow() : MessageWindow(false) {}
-
-  ~MessageWindow() { destroy(); }
-
-  MessageWindow(const MessageWindow&) = delete;
-  MessageWindow& operator=(const MessageWindow&) = delete;
-
-  HWND get() const noexcept { return hwnd_; }
-
-  // Destroys the host window the way the host itself would, which takes the control's window
-  // with it.
-  void destroy() noexcept {
-    if (hwnd_ != nullptr) {
-      ::DestroyWindow(hwnd_);
-      hwnd_ = nullptr;
-    }
-  }
-
- private:
-  // The class is the process's, not the test's: register it once.
-  static bool register_class() {
-    static const bool registered = [] {
-      WNDCLASSEXW window_class{};
-      window_class.cbSize = sizeof window_class;
-      window_class.lpfnWndProc = ::DefWindowProcW;
-      window_class.hInstance = ::GetModuleHandleW(nullptr);
-      window_class.lpszClassName = kHostClassName;
-      return ::RegisterClassExW(&window_class) != 0 ||
-             ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
-    }();
-    return registered;
-  }
-
-  HWND hwnd_{nullptr};
-};
 
 // A package written to a temporary file, because ofd_view_open takes a path: the bytes a test
 // builds have to reach the disk. Removed again when the test ends.

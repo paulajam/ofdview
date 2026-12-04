@@ -79,24 +79,7 @@ D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options,
       options, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha_mode), 96.0f, 96.0f);
 }
 
-// The probe create() consults, and nothing else: unset is the production behaviour.
-BackendProbe backend_probe = nullptr;
-
 }  // namespace
-
-std::string_view to_string(BackendKind kind) noexcept {
-  switch (kind) {
-    case BackendKind::Direct2D:
-      return "direct2d";
-    case BackendKind::GdiPlus:
-      return "gdiplus";
-  }
-  // Every kind answers above; this is only here so the compiler is not asked whether a function
-  // that switches on a kind returns.
-  return "unknown";
-}
-
-void set_backend_probe_for_testing(BackendProbe probe) noexcept { backend_probe = probe; }
 
 D2dBackend::D2dBackend(std::unique_ptr<D2dDevice> device) : device_(std::move(device)) {
   if (device_ != nullptr) {
@@ -486,42 +469,6 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
     }
     return false;
   }
-}
-
-// The factory backend.hpp promises, here because this is the only backend there is so far. A
-// request for GDI+ fails rather than being answered with Direct2D: a host that named a backend
-// gets that one or is told it cannot have it.
-std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std::string* error) {
-  // Nothing to fall back to until the GDI+ backend exists, so a Direct2D request that allows a
-  // fallback is a Direct2D request that does not get one.
-  static_cast<void>(allow_fallback);
-  if (error != nullptr) {
-    error->clear();
-  }
-  switch (requested) {
-    case BackendKind::Direct2D: {
-      if (backend_probe != nullptr && !backend_probe(BackendKind::Direct2D)) {
-        if (error != nullptr) {
-          *error = "the direct2d backend is not available";
-        }
-        return nullptr;
-      }
-      try {
-        return std::make_unique<D2dBackend>(std::make_unique<D2dDevice>(D2dDevice::create()));
-      } catch (const std::exception& failure) {
-        if (error != nullptr) {
-          *error = std::string("the direct2d backend could not be created: ") + failure.what();
-        }
-        return nullptr;
-      }
-    }
-    case BackendKind::GdiPlus:
-      if (error != nullptr) {
-        *error = "gdiplus backend is not implemented yet";
-      }
-      return nullptr;
-  }
-  return nullptr;
 }
 
 }  // namespace ofd::render

@@ -19,7 +19,9 @@
 #include "render/d2d_backend.hpp"
 #include "render/d2d_device.hpp"
 #include "render/font_provider.hpp"
+#include "render/gdiplus/gdiplus_backend.hpp"
 #include "test_framework.hpp"
+#include "window_host.hpp"
 
 namespace {
 
@@ -33,14 +35,17 @@ using ofd::render::Bitmap;
 using ofd::render::D2dBackend;
 using ofd::render::D2dDevice;
 using ofd::render::Frame;
+using ofd::render::GdiPlusBackend;
 using ofd::render::PagePlacement;
 using ofd::render::create;
 using ofd::render::set_backend_probe_for_testing;
 using ofd::render::to_string;
+using ofd::test::MessageWindow;
 using ofd::test::render_display_list;
 
 // 0xAARRGGBB, the order the display list carries.
 constexpr std::uint32_t kRed = 0xFFFF0000;
+constexpr std::uint32_t kGreen = 0xFF00FF00;
 constexpr std::uint32_t kBlue = 0xFF0000FF;
 constexpr std::uint32_t kBlack = 0xFF000000;
 
@@ -58,6 +63,17 @@ struct ProbeRefusal {
   ProbeRefusal(const ProbeRefusal&) = delete;
   ProbeRefusal& operator=(const ProbeRefusal&) = delete;
   ~ProbeRefusal() { set_backend_probe_for_testing(nullptr); }
+};
+
+// Refuses Direct2D and nothing else, for as long as it exists: what a machine whose Direct3D
+// cannot start looks like to create().
+struct Direct2dRefusal {
+  Direct2dRefusal() {
+    set_backend_probe_for_testing(+[](BackendKind kind) { return kind != BackendKind::Direct2D; });
+  }
+  Direct2dRefusal(const Direct2dRefusal&) = delete;
+  Direct2dRefusal& operator=(const Direct2dRefusal&) = delete;
+  ~Direct2dRefusal() { set_backend_probe_for_testing(nullptr); }
 };
 
 // The harness's font provider, on the device the harness draws with: the backend brings its own,
@@ -154,47 +170,20 @@ int count_ink(const Bitmap& bitmap) {
   return count;
 }
 
-// A hidden WS_POPUP window: a swap chain is created for a window handle, and a window that is
-// never shown needs no desktop to be on. The class is the process's, registered once.
-class HiddenWindow {
- public:
-  HiddenWindow() {
-    if (!register_class()) {
-      return;
-    }
-    hwnd_ = ::CreateWindowExW(0, kClassName, L"", WS_POPUP, 0, 0, 320, 240, nullptr, nullptr,
-                              ::GetModuleHandleW(nullptr), nullptr);
-  }
-
-  ~HiddenWindow() {
-    if (hwnd_ != nullptr) {
-      ::DestroyWindow(hwnd_);
+// The pixels of a backend bitmap whose blue, green, red and alpha bytes are all exactly the given
+// ones: the question a background test asks of a surface, where no antialiasing can be involved.
+int count_pixels_of(const Bitmap& bitmap, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+  int count = 0;
+  for (int y = 0; y < bitmap.height; ++y) {
+    for (int x = 0; x < bitmap.width; ++x) {
+      const std::uint8_t* const pixel = pixel_at(bitmap, x, y);
+      if (pixel != nullptr && pixel[0] == b && pixel[1] == g && pixel[2] == r && pixel[3] == 255) {
+        ++count;
+      }
     }
   }
-
-  HiddenWindow(const HiddenWindow&) = delete;
-  HiddenWindow& operator=(const HiddenWindow&) = delete;
-
-  HWND get() const noexcept { return hwnd_; }
-
- private:
-  static bool register_class() {
-    static const bool registered = [] {
-      WNDCLASSEXW window_class{};
-      window_class.cbSize = sizeof window_class;
-      window_class.lpfnWndProc = ::DefWindowProcW;
-      window_class.hInstance = ::GetModuleHandleW(nullptr);
-      window_class.lpszClassName = kClassName;
-      return ::RegisterClassExW(&window_class) != 0 ||
-             ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
-    }();
-    return registered;
-  }
-
-  static constexpr wchar_t kClassName[] = L"OfdBackendTestHost";
-
-  HWND hwnd_{nullptr};
-};
+  return count;
+}
 
 // The frame the surface tests present: one page at the window's top-left, at 1:1.
 Frame one_page_frame(const DisplayList& list, PagePlacement* placement) {
@@ -210,15 +199,6 @@ TEST(backend_creates_direct2d) {
   REQUIRE(backend != nullptr);
   CHECK(error.empty());
   CHECK(backend->kind() == BackendKind::Direct2D);
-}
-
-TEST(backend_explicit_gdiplus_is_unavailable_for_now) {
-  // The GDI+ backend arrives with its own task; until then a host that asks for it is told so
-  // rather than quietly given Direct2D.
-  std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, true, &error);
-  CHECK(backend == nullptr);
-  CHECK(!error.empty());
 }
 
 TEST(backend_probe_can_refuse_direct2d) {
@@ -292,7 +272,7 @@ TEST(backend_render_page_reports_size_stride_and_dpi) {
 }
 
 TEST(backend_attach_paint_present_resize_and_detach) {
-  HiddenWindow host;
+  MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
   std::string error;
@@ -323,7 +303,7 @@ TEST(backend_attach_paint_present_resize_and_detach) {
 }
 
 TEST(backend_lost_and_recover_rebuild_the_device) {
-  HiddenWindow host;
+  MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
   D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
@@ -348,7 +328,7 @@ TEST(backend_lost_and_recover_rebuild_the_device) {
 }
 
 TEST(backend_failed_recover_leaves_no_device_to_paint_on) {
-  HiddenWindow host;
+  MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
   D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
@@ -376,7 +356,7 @@ TEST(backend_failed_recover_leaves_no_device_to_paint_on) {
 }
 
 TEST(backend_paint_repairs_a_device_without_render_objects) {
-  HiddenWindow host;
+  MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
   D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
@@ -405,4 +385,150 @@ TEST(backend_paint_repairs_a_device_without_render_objects) {
 
   backend.set_rebuild_failure_for_testing(false);
   CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The GDI+ backend. Its window surface is a double buffer this process owns, so a test can read
+// back what a frame painted -- through surface_bitmap_for_testing, the same row-copy path an
+// export takes -- where a swap chain can only be presented.
+// ---------------------------------------------------------------------------------------------
+
+TEST(gdiplus_backend_creates) {
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  REQUIRE(backend != nullptr);
+  CHECK(error.empty());
+  CHECK(backend->kind() == BackendKind::GdiPlus);
+}
+
+TEST(gdiplus_is_the_fallback_when_direct2d_is_refused) {
+  // A machine whose Direct3D cannot start: the backend a host that allowed a fallback is given,
+  // and the refusal a host that named Direct2D and allowed none is told about.
+  const Direct2dRefusal refused_direct2d;
+  std::string error;
+  const std::unique_ptr<Backend> fallback = create(BackendKind::Direct2D, true, &error);
+  REQUIRE(fallback != nullptr);
+  CHECK(error.empty());
+  CHECK(fallback->kind() == BackendKind::GdiPlus);
+
+  std::string refused_error;
+  CHECK(create(BackendKind::Direct2D, false, &refused_error) == nullptr);
+  CHECK(!refused_error.empty());
+}
+
+TEST(gdiplus_backend_paints_the_background) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  REQUIRE(backend != nullptr);
+  auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
+
+  REQUIRE(backend->attach(host.get(), 64, 48, 96));
+  // A page on the frame, so what is painted is the shape the control paints rather than an empty
+  // frame, and the background is what the buffer holds everywhere the page puts no ink.
+  DisplayList page;
+  page.width_dip = 64.0f;
+  page.height_dip = 48.0f;
+  const PagePlacement placement{&page, 0.0f, 0.0f, 1.0f};
+  const Frame frame{std::span<const PagePlacement>(&placement, 1), kGreen};
+
+  const std::int32_t painted = backend->paint(frame);
+  CHECK_EQ(painted, 0);
+  CHECK(!backend->lost(painted));
+
+  Bitmap surface;
+  REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 64);
+  CHECK_EQ(surface.height, 48);
+  CHECK_EQ(surface.stride, surface.width * 4);
+  CHECK_EQ(surface.pixels.size(),
+           static_cast<std::size_t>(surface.stride) * static_cast<std::size_t>(surface.height));
+  CHECK_EQ(count_pixels_of(surface, 0, 255, 0), 64 * 48);
+}
+
+TEST(gdiplus_export_empty_list_is_white) {
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  REQUIRE(backend != nullptr);
+
+  std::string render_error;
+  DisplayList empty;
+  empty.width_dip = 120.0f;
+  empty.height_dip = 80.0f;
+  Bitmap rendered;
+  REQUIRE(backend->render_page(empty, 1.0f, 96, &rendered, &render_error));
+  CHECK(render_error.empty());
+
+  CHECK_EQ(rendered.width, 120);
+  CHECK_EQ(rendered.height, 80);
+  CHECK_EQ(rendered.stride, rendered.width * 4);
+  CHECK_EQ(rendered.pixels.size(),
+           static_cast<std::size_t>(rendered.stride) * static_cast<std::size_t>(rendered.height));
+  // An export is a page on paper, not a layer: every pixel of an empty page is opaque white.
+  CHECK_EQ(count_pixels_of(rendered, 255, 255, 255), 120 * 80);
+
+  // The same page through the harness helper the GDI+ pixel tests compare against: one backend
+  // made for the call, its rows copied out through its stride.
+  const ofd::test::Bitmap helper = ofd::test::render_page_with(BackendKind::GdiPlus, empty, 1.0f);
+  CHECK_EQ(helper.w, rendered.width);
+  CHECK_EQ(helper.h, rendered.height);
+  CHECK_EQ(helper.px.size(), rendered.pixels.size());
+  CHECK_EQ(ofd::test::count_pixels_near(helper, 255, 255, 255, 0), 120 * 80);
+}
+
+TEST(gdiplus_backend_resizes_without_stale_pixels) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  REQUIRE(backend != nullptr);
+  auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
+  REQUIRE(backend->attach(host.get(), 320, 240, 96));
+
+  PagePlacement placement{nullptr, 0.0f, 0.0f, 1.0f};
+  REQUIRE(backend->paint(Frame{std::span<const PagePlacement>(&placement, 1), kGreen}) == 0);
+
+  // A smaller client area: if the double buffer survived the resize at its old size, the frame
+  // after it would leave the part outside the new one green and only repaint the rest.
+  REQUIRE(backend->resize(100, 80, 96));
+  REQUIRE(backend->paint(Frame{std::span<const PagePlacement>(&placement, 1), kRed}) == 0);
+
+  Bitmap surface;
+  REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 100);
+  CHECK_EQ(surface.height, 80);
+  CHECK_EQ(count_pixels_of(surface, 0, 0, 255), 100 * 80);
+}
+
+TEST(gdiplus_backend_recovers_once) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  REQUIRE(backend != nullptr);
+  auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
+  REQUIRE(backend->attach(host.get(), 32, 24, 96));
+
+  PagePlacement placement{nullptr, 0.0f, 0.0f, 1.0f};
+  const Frame frame{std::span<const PagePlacement>(&placement, 1), kGreen};
+  REQUIRE(backend->paint(frame) == 0);
+
+  // GDI+ has no device to lose: a surface that fails is a buffer or a window DC this process
+  // could not get, and the answer to either is to build the surface again. So every failure is
+  // one recover() exists for, and a frame that painted is not.
+  CHECK(backend->lost(E_FAIL));
+  CHECK(!backend->lost(0));
+
+  backend->recover();
+  CHECK_EQ(backend->paint(frame), 0);
+
+  Bitmap surface;
+  REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 32);
+  CHECK_EQ(surface.height, 24);
+  CHECK_EQ(count_pixels_of(surface, 0, 255, 0), 32 * 24);
 }

@@ -1,0 +1,84 @@
+#pragma once
+
+// The GDI+ backend: the window surface is a 32bpp bitmap this process owns and a GDI+ graphics
+// object drawing into it, blitted to the window's device context once the frame is done -- so a
+// frame reaches the screen whole or not at all. There is no device behind it to lose: a surface
+// that fails is one GDI+ would not make, and recover() makes it again.
+//
+// Everything is drawn in pixels. Every canvas this backend makes works in UnitPixel, and the
+// DIP-to-pixel scale is the window's dpi / 96, which paint() applies to a page's placement: from
+// there on one unit of the display list is one pixel of the surface. A canvas left at its default
+// unit would scale the page a second time, by the bitmap's own dpi.
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "ofd/display_list.hpp"
+// backend.hpp brings windows.h, which gdiplus.h needs, so it comes first. gdiplus.h also wants
+// the OLE interfaces -- IStream, PROPID -- that WIN32_LEAN_AND_MEAN leaves out of windows.h.
+#include "render/backend.hpp"
+
+#include <objidl.h>
+#include <propidl.h>
+
+#include <gdiplus.h>
+
+namespace ofd::render {
+
+class GdiPlusBackend final : public Backend {
+ public:
+  // Throws std::runtime_error when GDI+ cannot be started, which is the only thing that can stop
+  // a backend existing: there is no device to create.
+  GdiPlusBackend();
+  ~GdiPlusBackend() override;
+
+  GdiPlusBackend(const GdiPlusBackend&) = delete;
+  GdiPlusBackend& operator=(const GdiPlusBackend&) = delete;
+
+  BackendKind kind() const noexcept override;
+
+  bool attach(HWND hwnd, int width_px, int height_px, unsigned dpi) override;
+  void detach() noexcept override;
+  bool resize(int width_px, int height_px, unsigned dpi) override;
+
+  std::int32_t paint(const Frame& frame) override;
+  bool lost(std::int32_t status) const noexcept override;
+  void recover() override;
+
+  void reset_document() override;
+
+  bool render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
+                   std::string* error) override;
+
+  // Test seam: the pixels of the double buffer the last frame was painted into, in the layout
+  // render_page returns. A window that is never shown clips every drawing call away, so this is
+  // how a test reads what a frame put on the surface; nothing in the backend reads it.
+  bool surface_bitmap_for_testing(Bitmap* out) const;
+
+ private:
+  // The double buffer and the graphics object drawing into it, made together and dropped
+  // together: a Graphics on a bitmap that has gone is a call into freed memory.
+  struct GdiPlusSurface {
+    std::unique_ptr<Gdiplus::Bitmap> backbuffer;
+    std::unique_ptr<Gdiplus::Graphics> canvas;
+  };
+
+  // A buffer of `width` by `height` pixels and the canvas that draws into it, or nullptr when
+  // GDI+ will not make them.
+  static std::unique_ptr<GdiPlusSurface> make_surface(int width, int height);
+  // Drops the surface and makes one for the client size last reported. On failure the backend
+  // holds none, and the next paint says so rather than present a blank frame.
+  void rebuild_surface() noexcept;
+
+  std::unique_ptr<GdiPlusSurface> surface_;
+  HWND hwnd_{nullptr};
+  // The client area in pixels as the caller last reported it -- the buffer is exactly this size,
+  // which is what makes a resize a new buffer rather than a stretched one -- and the DPI of those
+  // pixels: pages are rasterised at placement scale * dpi / 96 pixels per DIP.
+  int width_{0};
+  int height_{0};
+  unsigned dpi_{96};
+};
+
+}  // namespace ofd::render

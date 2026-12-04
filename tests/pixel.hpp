@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ofd/display_list.hpp"
+#include "render/backend.hpp"
 
 namespace ofd::render {
 class D2dDevice;
@@ -48,6 +49,13 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
                            ofd::render::FontProvider* fonts = nullptr,
                            ofd::render::ImageCache* images = nullptr,
                            float offset_y_dip = 0.0f);
+
+// Renders `list` through a backend of `kind` -- the export path a host takes, rather than the
+// harness's own Direct2D context -- on a fresh backend made for the call, and returns the page in
+// this file's layout. The backend's rows are copied through its stride, so the result is the same
+// tightly packed canvas render_display_list returns. Throws std::runtime_error when no backend of
+// that kind can be created, or when it cannot render the page.
+Bitmap render_page_with(ofd::render::BackendKind kind, const ofd::DisplayList& list, float scale);
 
 // Number of pixels whose red, green and blue channels are all within `tol` of the given
 // values. Alpha is not compared: the canvas starts opaque white and stays opaque.

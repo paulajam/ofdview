@@ -855,9 +855,13 @@ std::int32_t ViewCore::paint_frame() {
   std::vector<ofd::DisplayList> frame_pages;
   bool page_failed = false;
   try {
-    frame_pages.reserve(static_cast<std::size_t>(page_count()));
-    pages.reserve(static_cast<std::size_t>(page_count()));
-    for (int index = 0; index < page_count(); ++index) {
+    // Read once: laying a page out can re-enter the host -- a callback that opens a larger
+    // document -- and a count that grew between the reservations and the loop would push
+    // frame_pages past what was reserved, moving the placements already collected with it.
+    const int count = page_count();
+    frame_pages.reserve(static_cast<std::size_t>(count));
+    pages.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) {
       const float top = index < static_cast<int>(page_tops_dip.size())
                             ? page_tops_dip[static_cast<std::size_t>(index)]
                             : 0.0f;
