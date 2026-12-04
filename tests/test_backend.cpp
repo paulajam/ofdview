@@ -211,7 +211,13 @@ Frame one_page_frame(const DisplayList& list, PagePlacement* placement) {
 
 }  // namespace
 
-TEST(backend_creates_direct2d) {
+// ---------------------------------------------------------------------------------------------
+// The Direct2D backend. Every case below makes a real Direct2D device -- a D3D11 device this process
+// owns -- so it carries the Direct2D marker and is skipped by a run that is the GDI+ entry's, rather
+// than failing on the machine without Direct3D that the second backend exists for.
+// ---------------------------------------------------------------------------------------------
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_creates_direct2d) {
   std::string error;
   const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
@@ -232,7 +238,7 @@ TEST(backend_to_string_names_the_kinds) {
   CHECK_EQ(to_string(BackendKind::GdiPlus), std::string_view{"gdiplus"});
 }
 
-TEST(backend_render_page_matches_the_renderer) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_matches_the_renderer) {
   // The port has to render what the control's renderer renders: the same display list through the
   // backend and through the offscreen harness, pixel for pixel, on two devices.
   std::string error;
@@ -255,7 +261,7 @@ TEST(backend_render_page_matches_the_renderer) {
   CHECK(ofd::test::count_pixels_near(reference, 255, 255, 255, 0) > 0);
 }
 
-TEST(backend_render_page_reports_size_stride_and_dpi) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_reports_size_stride_and_dpi) {
   std::string error;
   const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
@@ -289,7 +295,7 @@ TEST(backend_render_page_reports_size_stride_and_dpi) {
   CHECK(count_ink(rendered) > 0);
 }
 
-TEST(backend_attach_paint_present_resize_and_detach) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_present_resize_and_detach) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
@@ -320,7 +326,7 @@ TEST(backend_attach_paint_present_resize_and_detach) {
   CHECK(!backend->lost(detached));
 }
 
-TEST(backend_lost_and_recover_rebuild_the_device) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_lost_and_recover_rebuild_the_device) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
@@ -345,7 +351,7 @@ TEST(backend_lost_and_recover_rebuild_the_device) {
   CHECK_EQ(backend.paint(frame), S_OK);
 }
 
-TEST(backend_failed_recover_leaves_no_device_to_paint_on) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_no_device_to_paint_on) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
@@ -373,7 +379,7 @@ TEST(backend_failed_recover_leaves_no_device_to_paint_on) {
   CHECK_EQ(backend.paint(frame), S_OK);
 }
 
-TEST(backend_paint_repairs_a_device_without_render_objects) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_a_device_without_render_objects) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
@@ -442,11 +448,15 @@ TEST(gdiplus_never_falls_back) {
   std::string error;
   CHECK(create(BackendKind::GdiPlus, true, &error) == nullptr);
   CHECK(!error.empty());
+}
 
-  // The same request on the same probe, named Direct2D: the probe allows it, so the fallback the
-  // GdiPlus request must not take is reachable and works.
-  std::string direct2d_error;
-  const std::unique_ptr<Backend> direct2d = create(BackendKind::Direct2D, false, &direct2d_error);
+TEST_REQUIRES_BACKEND(Direct2D, direct2d_is_reachable_behind_a_refused_gdiplus) {
+  // The other half of gdiplus_never_falls_back, and the reason its nullptr is a refusal rather than
+  // every request failing: the same probe allows Direct2D, so the backend the GdiPlus request must
+  // not fall back to exists and is made. It needs a real device, so it is marked.
+  const GdiPlusRefusal refused_gdiplus;
+  std::string error;
+  const std::unique_ptr<Backend> direct2d = create(BackendKind::Direct2D, false, &error);
   REQUIRE(direct2d != nullptr);
   CHECK(direct2d->kind() == BackendKind::Direct2D);
 }
