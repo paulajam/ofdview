@@ -64,6 +64,10 @@ void GdiPlusImages::clear() {
 void GdiPlusImages::evict_oldest() {
   const std::unordered_map<std::string, Entry>::iterator oldest = entries_.find(lru_.back());
   if (oldest == entries_.end()) {
+    // A name the map no longer holds is bookkeeping, not an entry: drop it and say nothing was
+    // evicted, so that the loop that called this still sees the list shrink instead of spinning on
+    // the same stale name.
+    lru_.pop_back();
     return;
   }
   used_bytes_ -= oldest->second.bytes;
@@ -77,15 +81,19 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte>
   }
 
   // The encoded file is in memory already -- the layout pass read it out of the package -- so it is
-  // decoded from a stream over those bytes and never from a file on disk.
-  ComPtr<IStream> stream(::SHCreateMemStream(reinterpret_cast<const BYTE*>(encoded.data()),
-                                             static_cast<UINT>(encoded.size())));
+  // decoded from a stream over those bytes and never from a file on disk. SHCreateMemStream makes
+  // the stream at reference count one and that reference is the caller's, so it is attached rather
+  // than handed to the ComPtr constructor, which would take one of its own and leave the stream --
+  // and the copy of the encoded file it holds -- alive past this function. Owning the reference
+  // here is what releases the stream at the end of the decode, after the read.
+  ComPtr<IStream> stream;
+  stream.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE*>(encoded.data()),
+                                    static_cast<UINT>(encoded.size())));
   if (!stream) {
     return nullptr;
   }
-  // The picture is decoded while the Image is being made, so the local stream is released here,
-  // after the read, and the encoded bytes are never touched again. Bytes that are no image at all --
-  // or one of a format GDI+ does not know -- leave a failed object rather than an exception.
+  // The picture is decoded while the Image is being made. Bytes that are no image at all -- or one
+  // of a format GDI+ does not know -- leave a failed object rather than an exception.
   std::unique_ptr<Gdiplus::Image> image = std::make_unique<Gdiplus::Image>(stream.Get());
   if (image->GetLastStatus() != Gdiplus::Ok || image->GetWidth() == 0 ||
       image->GetHeight() == 0) {

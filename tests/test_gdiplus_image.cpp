@@ -263,6 +263,38 @@ TEST(gdiplus_image_cache_evicts_over_budget) {
   CHECK_EQ(images.used_bytes(), std::size_t{0});
 }
 
+TEST(gdiplus_image_cache_evicts_the_least_recently_used) {
+  ensure_gdiplus_started();
+  // Which entry goes is a matter of use, not of the order the page first asked for them: with room
+  // for two 4 x 4 pictures, a third evicts the one that has gone longest unasked for. Two resources
+  // alone cannot say that -- there the untouched one is also the one listed first, so insertion
+  // order answers the same question -- hence the third and the touch in between.
+  const std::vector<std::byte> png = encode_png_red_4x4();
+  GdiPlusImages images(2u * 4u * 4u * kBytesPerPixel);
+
+  Gdiplus::Image* const first = images.get("img-1", png);
+  REQUIRE(first != nullptr);
+  Gdiplus::Image* const second = images.get("img-2", png);
+  REQUIRE(second != nullptr);
+  REQUIRE(first != second);
+  CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
+
+  // img-1 is asked for again, so img-2 is now the picture that has gone longest unasked for.
+  REQUIRE(images.get("img-1", std::span<const std::byte>{}) == first);
+  CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
+
+  Gdiplus::Image* const third = images.get("img-3", png);
+  REQUIRE(third != nullptr);
+  CHECK(third != first);
+
+  // The eviction took img-2, the untouched one, and left the touched img-1 resident -- so img-2 is
+  // a miss again (no bytes to decode it from) and img-1 still answers with the same picture.
+  CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
+  CHECK(images.get("img-1", std::span<const std::byte>{}) == first);
+  CHECK(images.get("img-2", std::span<const std::byte>{}) == nullptr);
+  CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
+}
+
 TEST(gdiplus_image_invalid_bytes_draws_nothing) {
   ensure_gdiplus_started();
   // Bytes that are not an image at all are a miss, not a failed page: the picture drawing nothing
