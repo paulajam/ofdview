@@ -700,6 +700,25 @@ class View {
   ofd_status status_{OFD_E_INVALID_ARG};
 };
 
+// What OFDVIEW_BACKEND names, or an empty string when it names nothing this build knows: the
+// no-API path a test run takes, read here so a test can assert what AUTO resolves to in this run.
+std::string environment_backend() {
+  constexpr DWORD kCapacity = 16;
+  wchar_t name[kCapacity] = {};
+  const DWORD length = ::GetEnvironmentVariableW(L"OFDVIEW_BACKEND", name, kCapacity);
+  if (length == 0 || length >= kCapacity) {
+    return {};
+  }
+  const std::wstring configured(name, length);
+  if (configured == L"gdiplus") {
+    return "gdiplus";
+  }
+  if (configured == L"direct2d") {
+    return "direct2d";
+  }
+  return {};
+}
+
 // The events a control reported, in the order it reported them: the type, the page the event
 // describes and the message it carried, which is what an announcement of the backend is made of.
 struct EventRecorder;
@@ -870,6 +889,29 @@ TEST(view_auto_falls_back_to_the_other_backend) {
   REQUIRE(view.get() != nullptr);
   CHECK_EQ(backend_text(ofd_view_backend(view.get())), "gdiplus");
   CHECK(exported_ink(view) > 0);
+}
+
+TEST(view_auto_follows_the_environment) {
+  // OFDVIEW_BACKEND is the no-API way to point a control at a backend: this run sets it, and a
+  // control created with AUTO has to resolve to the backend it names. Unset, AUTO is Direct2D.
+  const std::string configured = environment_backend();
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View automatic(host.get(), nullptr);
+  REQUIRE(automatic.status() == OFD_OK);
+  REQUIRE(automatic.get() != nullptr);
+  CHECK_EQ(backend_text(ofd_view_backend(automatic.get())),
+           configured.empty() ? "direct2d" : configured.c_str());
+
+  // And it overrides AUTO and nothing else: a host that named a backend keeps it whether or not
+  // the environment names the other one.
+  const ofd_view_options named_gdiplus = options_for(OFD_BACKEND_GDIPLUS);
+  MessageWindow named_host;
+  REQUIRE(named_host.get() != nullptr);
+  View named(named_host.get(), &named_gdiplus);
+  REQUIRE(named.status() == OFD_OK);
+  REQUIRE(named.get() != nullptr);
+  CHECK_EQ(backend_text(ofd_view_backend(named.get())), "gdiplus");
 }
 
 TEST(view_old_options_struct_means_auto) {

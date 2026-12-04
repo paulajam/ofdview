@@ -270,4 +270,5 @@ tests/test_backend.cpp               选择、回退、查询、事件、每后�
 7. 未提供 `ofd_view_set_backend()`，也没有运行时切换（§13.1）；永久故障由宿主销毁控件、按显式后端
    重建来处理（README 已写）。
 
-**验收结果**：Direct2D 项 294/294 通过；GDI+ 项 241 通过、53 跳过，均绿。
+**验收结果**：Direct2D 项 295/295 通过；GDI+ 项 242 通过、53 跳过，均绿。`view_auto_follows_the_environment`
+钉住"`OFDVIEW_BACKEND` 只对 AUTO 生效"，所以两个条目各自的 AUTO 解析结果是被断言过的，而不是靠默认值。
