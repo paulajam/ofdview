@@ -96,6 +96,16 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
                                          std::string_view z_order = "Background",
                                          float w_mm = 210.0f, float h_mm = 140.0f);
 
+// One page that carries a signature stamp, laid out the way GB/T 33190 stores one:
+// Signatures.xml names Signature.xml, whose SignedInfo holds a StampAnnot (PageRef "1" and
+// `stamp_boundary` in millimetres) and whose SignedValue carries the seal as a whole little
+// OFD package embedded as a ZIP inside the signed bytes -- preceded and followed by junk, as
+// a real DER blob does. `seal_children` is the XML inside that seal page's `ofd:Content`.
+// `with_seal` false writes a SignedValue with no embedded package at all, which is what an
+// invoice whose artwork was stripped looks like.
+std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
+                                       std::string_view stamp_boundary, bool with_seal = true);
+
 // Wraps `children` in an `ofd:Res` root, the shape of both a PublicRes and a
 // DocumentRes document.
 std::string ofd_res_xml(std::string_view children);

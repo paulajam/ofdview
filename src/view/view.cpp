@@ -13,6 +13,7 @@
 
 #include "ofd/content.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/signature.hpp"
 #include "ofd/path.hpp"
 #include "ofd/units.hpp"
 
@@ -418,6 +419,9 @@ void ViewCore::open(const std::wstring& path) {
   current_page = 0;
   scroll_y_dip = 0.0f;
   page_cache.clear();
+  // The stamps are laid out once, from the signatures the package carries, so the page that
+  // shows a seal does not pay for parsing the seal's own package on every repaint.
+  load_seals();
   // Laying the page on show out to measure the fit is what finds a page whose text degraded, and
   // an OFD_EVENT_ERROR that arrived before OFD_EVENT_DOC_OPENED would describe a document the
   // host has not been told about yet. Those reports wait until the open has been announced.
@@ -444,6 +448,9 @@ void ViewCore::close() {
   package.reset();
   resources = ofd::ResourceSet{};
   page_cache.clear();
+  seals.clear();
+  seal_packages.clear();
+  seal_lists.clear();
   page_tops_dip.clear();
   current_page = 0;
   scroll_y_dip = 0.0f;
@@ -588,6 +595,80 @@ void ViewCore::apply_fit() {
   zoom = clamp_zoom(value);
 }
 
+// The document's stamps, laid out once: a seal is a small OFD package of its own, embedded in
+// the signature's SignedValue, so each one is opened, parsed and laid out the way a page is.
+// A seal that cannot be read -- no embedded package, a package that is not an OFD, a page
+// whose content will not parse -- costs its own stamp and nothing else.
+void ViewCore::load_seals() {
+  seals.clear();
+  seal_packages.clear();
+  seal_lists.clear();
+  if (!package) {
+    return;
+  }
+  seals = ofd::read_seals(*package);
+  seal_packages.resize(seals.size());
+  seal_lists.resize(seals.size());
+  for (std::size_t index = 0; index < seals.size(); ++index) {
+    if (seals[index].package.empty()) {
+      continue;
+    }
+    try {
+      ofd::Package stamp = ofd::Package::open_bytes(std::move(seals[index].package));
+      seals[index].package.clear();
+      if (stamp.pages().empty()) {
+        continue;
+      }
+      const ofd::ResourceSet stamp_resources = ofd::load_resources(stamp);
+      const ofd::PageContent stamp_content =
+          ofd::parse_content(stamp.page_content_xml(0), stamp_resources);
+      ofd::Package* const source = &stamp;
+      ofd::LayoutInput seal_input;
+      seal_input.content = &stamp_content;
+      seal_input.page = &stamp.pages()[0];
+      seal_input.res = &stamp_resources;
+      seal_input.fetch_entry = [source](std::string_view entry) {
+        return source->read_entry_cached(entry);
+      };
+      seal_lists[index] = ofd::layout_page(seal_input);
+      // The package must outlive the layout's node references, so it moves in only after the
+      // list has been built from it.
+      seal_packages[index] = std::move(stamp);
+    } catch (...) {
+      seal_lists[index] = ofd::DisplayList{};
+    }
+  }
+}
+
+// Puts the stamps that belong to page `index` on top of its list, each scaled to the Boundary
+// its signature declares. A seal whose package is its own page box scales by whichever of the
+// two axes is tighter, so a stamp is never stretched.
+void ViewCore::append_seals(ofd::DisplayList& list, int index) const {
+  if (!package || index < 0 || static_cast<std::size_t>(index) >= package->pages().size()) {
+    return;
+  }
+  const std::string& page_id = package->pages()[static_cast<std::size_t>(index)].id;
+  for (std::size_t stamp = 0; stamp < seals.size(); ++stamp) {
+    const ofd::SealStamp& seal = seals[stamp];
+    const ofd::DisplayList& seal_list = seal_lists[stamp];
+    if (seal.page_id != page_id || seal_list.items.empty()) {
+      continue;
+    }
+    if (!(seal_list.width_dip > 0.0f) || !(seal_list.height_dip > 0.0f)) {
+      continue;
+    }
+    const float width_dip = seal.boundary.w * ofd::kDipPerMm;
+    const float height_dip = seal.boundary.h * ofd::kDipPerMm;
+    const float scale =
+        std::min(width_dip / seal_list.width_dip, height_dip / seal_list.height_dip);
+    if (!std::isfinite(scale) || !(scale > 0.0f)) {
+      continue;
+    }
+    ofd::append_transformed(list, seal_list, scale, seal.boundary.x * ofd::kDipPerMm,
+                            seal.boundary.y * ofd::kDipPerMm);
+  }
+}
+
 const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   if (!package) {
     throw std::logic_error("no document is open");
@@ -644,7 +725,9 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   if (page_cache.size() >= kPageCacheLimit) {
     page_cache.erase(page_cache.begin());
   }
-  page_cache.push_back(CachedPage{index, ofd::layout_page(input)});
+  ofd::DisplayList laid_out = ofd::layout_page(input);
+  append_seals(laid_out, index);
+  page_cache.push_back(CachedPage{index, std::move(laid_out)});
   return page_cache.back().list;
 }
 

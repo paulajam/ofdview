@@ -222,12 +222,14 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
       run.advances_are_absolute = true;
     }
     run.offsets_y_dip = rises(code, scale);
-    // TextCode coordinates are measured from the object's Boundary, which is where OFD puts
-    // the object on the page; the CTM applies to that composed origin as it always has.
-    const float origin_x = text.boundary.x + code.x;
-    const float origin_y = text.boundary.y + code.y;
-    run.origin_x = mm_to_dip(transform_x(ctm, origin_x, origin_y));
-    run.origin_y = mm_to_dip(transform_y(ctm, origin_x, origin_y));
+    // A text code's X/Y are the object's own coordinates, so the CTM maps them into the page's
+    // and the Boundary origin then places the object: page = Boundary + CTM(code). Applying the
+    // CTM to the Boundary as well would rotate the placement and throw a seal's curved text off
+    // its circle.
+    const float local_x = transform_x(ctm, code.x, code.y);
+    const float local_y = transform_y(ctm, code.x, code.y);
+    run.origin_x = mm_to_dip(text.boundary.x + local_x);
+    run.origin_y = mm_to_dip(text.boundary.y + local_y);
     run.color_bgra = color;
     write_residual_transform(ctm, scale, run.transform);
     list.items.push_back(std::move(run));
@@ -275,15 +277,12 @@ void add_path(const PathObject& path, DisplayList& list) {
     return;
   }
   for (PathSeg& seg : segs) {
-    // Close carries no coordinate; a MoveTo and a LineTo use two, a cubic all six. The
-    // path's points are its own -- OFD measures them from the object Boundary -- so the
-    // Boundary origin is added before the conversion, and the object CTM still travels in
-    // the item's transform.
+    // The path's points stay in the object's own space and are converted to DIP only; the
+    // Boundary and the CTM travel in the item's transform, which maps them onto the page.
     const int coordinates =
         seg.kind == PathSeg::Kind::Close ? 0 : (seg.kind == PathSeg::Kind::CubicTo ? 6 : 2);
     for (int index = 0; index < coordinates; ++index) {
-      const float origin = index % 2 == 0 ? path.boundary.x : path.boundary.y;
-      seg.x[index] = mm_to_dip(seg.x[index] + origin);
+      seg.x[index] = mm_to_dip(seg.x[index]);
     }
   }
 
@@ -299,7 +298,15 @@ void add_path(const PathObject& path, DisplayList& list) {
   item.dash = dash_lengths(path.dash_pattern);
   item.round_join = path.join_round;
   item.round_cap = path.cap_round;
-  write_transform(path.ctm, item.transform);
+  // page = Boundary + CTM(local), the same composition a text code uses: the CTM's linear part
+  // rotates or scales the points, and the Boundary origin is added after it.
+  const Matrix ctm = path.ctm.value_or(Matrix{});
+  item.transform[0] = ctm.a;
+  item.transform[1] = ctm.b;
+  item.transform[2] = ctm.c;
+  item.transform[3] = ctm.d;
+  item.transform[4] = mm_to_dip(ctm.e + path.boundary.x);
+  item.transform[5] = mm_to_dip(ctm.f + path.boundary.y);
   list.items.push_back(std::move(item));
 }
 

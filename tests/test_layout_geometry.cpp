@@ -519,9 +519,10 @@ TEST(layout_image_without_resource_is_skipped) {
   CHECK(list.images.empty());
 }
 
-TEST(layout_path_boundary_translates_points) {
-  // Path data is in the object's own coordinates: the Boundary origin moves it onto the
-  // page, and the CTM still travels in the item's transform.
+TEST(layout_path_boundary_places_the_item) {
+  // Path data stays in the object's own coordinates and the Boundary origin travels in the
+  // item's matrix, so a rotated CTM rotates the object about its own origin and the Boundary
+  // then places the result -- page = Boundary + CTM(local).
   PathObject path = path_object("M 0 0.2 L 73 0.2");
   path.boundary = BBox{68.5f, 17.8f, 73.0f, 0.4f};
 
@@ -530,13 +531,30 @@ TEST(layout_path_boundary_translates_points) {
   const PathItem* item = std::get_if<PathItem>(&list.items[0]);
   REQUIRE(item != nullptr);
   REQUIRE(item->segs.size() == std::size_t{2});
-  CHECK_EQ(item->segs[0].x[0], ofd::mm_to_dip(68.5f));
-  CHECK_EQ(item->segs[0].x[1], ofd::mm_to_dip(18.0f));
-  CHECK_EQ(item->segs[1].x[0], ofd::mm_to_dip(141.5f));
-  CHECK_EQ(item->segs[1].x[1], ofd::mm_to_dip(18.0f));
-  // The Boundary is a translation only: it never enters the item's matrix.
+  CHECK_EQ(item->segs[0].x[0], 0.0f);
+  CHECK_EQ(item->segs[0].x[1], ofd::mm_to_dip(0.2f));
+  CHECK_EQ(item->segs[1].x[0], ofd::mm_to_dip(73.0f));
+  CHECK_EQ(item->segs[1].x[1], ofd::mm_to_dip(0.2f));
+  // The Boundary enters as the matrix's translation, once: page = Boundary + CTM(local).
   CHECK_EQ(item->transform[0], 1.0f);
-  CHECK_EQ(item->transform[4], 0.0f);
+  CHECK_EQ(item->transform[4], ofd::mm_to_dip(68.5f));
+  CHECK_EQ(item->transform[5], ofd::mm_to_dip(17.8f));
+
+  // The same path under a quarter turn: the points rotate about the object's own origin and
+  // the Boundary is added afterwards, which is what keeps a seal's curved text on its circle.
+  PathObject turned = path;
+  ofd::Matrix ctm;
+  ctm.a = 0.0f;
+  ctm.b = 1.0f;
+  ctm.c = -1.0f;
+  ctm.d = 0.0f;
+  turned.ctm = ctm;
+  const DisplayList turned_list = layout_objects({turned});
+  const PathItem* turned_item = std::get_if<PathItem>(&turned_list.items[0]);
+  REQUIRE(turned_item != nullptr);
+  CHECK_EQ(turned_item->transform[0], 0.0f);
+  CHECK_EQ(turned_item->transform[1], 1.0f);
+  CHECK_EQ(turned_item->transform[4], ofd::mm_to_dip(68.5f));
 }
 
 TEST(layout_image_ctm_draws_unit_square) {

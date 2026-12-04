@@ -19,7 +19,8 @@ target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/path_data.cpp
-                             src/ofd/layout.cpp src/render/d2d_device.cpp
+                             src/ofd/layout.cpp src/ofd/display_list.cpp
+                             src/ofd/signature.cpp src/render/d2d_device.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/image_cache.cpp src/view/view.cpp
                              src/api/ofdview_api.cpp)
@@ -57,7 +58,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_render_path.cpp tests/test_font_provider.cpp
                            tests/test_render_text.cpp tests/test_image_cache.cpp
                            tests/test_render_image.cpp tests/test_view.cpp
-                           tests/test_view_input.cpp tests/test_export.cpp
+                           tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)

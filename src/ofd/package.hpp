@@ -78,6 +78,11 @@ class Package {
   // read and parsed by the resource layer.
   std::string_view document_res_entry() const noexcept { return document_res_entry_; }
 
+  // Entry name of the document's signatures file (OFD.xml's `ofd:Signatures`), resolved
+  // against the package root, empty when the document is unsigned. Only the name is
+  // resolved here; the signature layer reads and parses it.
+  std::string_view signatures_entry() const noexcept { return signatures_entry_; }
+
   // The `ofd:Page` root of one page's Content.xml, parsed on first use and kept while the
   // reader is around that page. Throws PackageError for an out-of-range index or an
   // unreadable page. The node is valid until that page's entry is evicted -- at most
@@ -163,6 +168,7 @@ class Package {
   // against the document directory; empty when the document declares none.
   std::string public_res_entry_;
   std::string document_res_entry_;
+  std::string signatures_entry_;
   mutable std::optional<pugi::xml_document> public_res_;
   mutable bool public_res_tried_{false};
   // The page content documents parsed so far, and their entries in the order they were parsed,

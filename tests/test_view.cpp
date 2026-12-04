@@ -570,6 +570,44 @@ TEST(view_failed_paint_asks_for_another_frame) {
   CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) == FALSE);
 }
 
+TEST(view_paints_the_seal_its_signature_carries) {
+  // A signed document's stamp is not page content: the seal is a little OFD package embedded
+  // in the signature's signed value, placed where the SignedInfo's StampAnnot says
+  // (90 8 30 20 mm here). The page itself paints nothing, so any ink is the seal.
+  const std::vector<std::byte> sealed = ofd::test::make_sealed_ofd(
+      "<ofd:Layer><ofd:PathObject Boundary=\"1 1 28 18\" LineWidth=\"1\">"
+      "<ofd:FillColor Value=\"255 0 0\" ColorSpace=\"5\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 28 0 L 28 18 L 0 18 Z</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Layer>",
+      "90 8 30 20", true);
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+
+  // The stamp covers x 90..120 mm and y 8..28 mm, an area the page itself leaves blank. The
+  // middle of it must be red, and a corner of the page must stay white.
+  const float scale = static_cast<float>(bitmap.width) / 210.0f;
+  const auto at_mm = [&bitmap, scale](float x_mm, float y_mm) {
+    return bitmap.at(static_cast<int>(x_mm * scale), static_cast<int>(y_mm * scale));
+  };
+  const std::uint8_t* inside = at_mm(100.0f, 18.0f);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);
+  CHECK(inside[1] < 60);
+  CHECK(inside[0] < 60);
+  const std::uint8_t* outside = at_mm(10.0f, 100.0f);
+  REQUIRE(outside != nullptr);
+  CHECK(outside[0] > 250);
+  CHECK(outside[1] > 250);
+  CHECK(outside[2] > 250);
+}
+
 TEST(view_paints_background_template_before_page_content) {
   MessageWindow host;
   View view(host.get());

@@ -1,0 +1,140 @@
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "ofd/display_list.hpp"
+#include "ofd/package.hpp"
+#include "ofd/signature.hpp"
+#include "ofd/units.hpp"
+#include "ofd/zip.hpp"
+#include "ofd_fixture.hpp"
+#include "test_framework.hpp"
+
+namespace {
+
+// A red square filling the seal's own 30 x 20 mm page, so a test can tell the seal's items
+// from the page's by their colour alone.
+const char* const kRedSeal = R"(<ofd:Layer><ofd:PathObject Boundary="1 1 28 18" LineWidth="1">
+  <ofd:FillColor Value="255 0 0" ColorSpace="5"/>
+  <ofd:AbbreviatedData>M 0 0 L 28 0 L 28 18 L 0 18 Z</ofd:AbbreviatedData>
+</ofd:PathObject></ofd:Layer>)";
+
+ofd::Package open_sealed(bool with_seal) {
+  return ofd::Package::open_bytes(ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", with_seal));
+}
+
+}  // namespace
+
+TEST(signature_reads_the_stamp_and_its_seal) {
+  // The seal of an OFD signature is a whole little OFD package embedded in the signed value,
+  // wrapped in the signature's DER; finding it is what lets the page show its stamp.
+  const ofd::Package package = open_sealed(true);
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK_EQ(seals[0].page_id, std::string("1"));
+  CHECK_EQ(seals[0].boundary.x, 90.0f);
+  CHECK_EQ(seals[0].boundary.y, 8.0f);
+  CHECK_EQ(seals[0].boundary.w, 30.0f);
+  CHECK_EQ(seals[0].boundary.h, 20.0f);
+
+  // The embedded package really is an OFD: it opens, and its page is the seal's 30 x 20 mm.
+  REQUIRE(!seals[0].package.empty());
+  const ofd::Package seal = ofd::Package::open_bytes(seals[0].package);
+  REQUIRE(seal.pages().size() == std::size_t{1});
+  CHECK_EQ(seal.pages()[0].width_mm, 30.0f);
+  CHECK_EQ(seal.pages()[0].height_mm, 20.0f);
+}
+
+TEST(signature_without_a_seal_package_keeps_the_stamp_position) {
+  // An invoice whose artwork was stripped still declares where its stamp belongs: the stamp
+  // is reported with an empty package, and nothing is drawn for it.
+  const ofd::Package package = open_sealed(false);
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK_EQ(seals[0].boundary.w, 30.0f);
+  CHECK(seals[0].package.empty());
+}
+
+TEST(signature_unsigned_package_has_no_stamps) {
+  const ofd::Package package = ofd::Package::open_bytes(ofd::test::make_minimal_ofd(1, 210.0f, 140.0f));
+  CHECK(ofd::read_seals(package).empty());
+}
+
+TEST(append_transformed_scales_and_moves_every_item_kind) {
+  // Placing a seal is one scale and one translation applied to a whole display list: glyph
+  // origins and sizes shrink with it, a path's own matrix absorbs it, and the images and
+  // fonts the list brought along are re-indexed for the list it joins.
+  ofd::DisplayList source;
+  source.width_dip = 100.0f;
+  source.height_dip = 50.0f;
+
+  ofd::GlyphRunItem run;
+  run.origin_x = 10.0f;
+  run.origin_y = 20.0f;
+  run.size_dip = 4.0f;
+  run.utf8 = "ab";
+  run.advances_dip = {2.0f, 3.0f};
+  run.offsets_y_dip = {0.0f, 5.0f};
+  run.embedded_font = 0;
+  source.items.emplace_back(run);
+
+  ofd::PathItem path;
+  path.transform[0] = 1.0f;
+  path.transform[3] = 1.0f;
+  path.transform[4] = 6.0f;
+  path.transform[5] = 7.0f;
+  path.stroke_width_dip = 2.0f;
+  source.items.emplace_back(path);
+
+  ofd::ImageItem image;
+  image.image_index = 0;
+  image.dest_x = 1.0f;
+  image.dest_y = 2.0f;
+  image.dest_w = 3.0f;
+  image.dest_h = 4.0f;
+  source.items.emplace_back(image);
+  source.images.push_back(ofd::ImageRequest{"res", {}});
+  source.embedded_fonts.push_back(ofd::EmbeddedFont{"family", {}});
+
+  ofd::DisplayList target;
+  // The target already holds one image, so the appended item's index has to shift past it.
+  target.images.push_back(ofd::ImageRequest{"other", {}});
+  ofd::append_transformed(target, source, 2.0f, 100.0f, 200.0f);
+
+  REQUIRE(target.items.size() == std::size_t{3});
+  const auto* moved_run = std::get_if<ofd::GlyphRunItem>(&target.items[0]);
+  REQUIRE(moved_run != nullptr);
+  CHECK_EQ(moved_run->origin_x, 120.0f);
+  CHECK_EQ(moved_run->origin_y, 240.0f);
+  CHECK_EQ(moved_run->size_dip, 8.0f);
+  CHECK_EQ(moved_run->advances_dip[1], 6.0f);
+  CHECK_EQ(moved_run->offsets_y_dip[1], 10.0f);
+  CHECK_EQ(moved_run->embedded_font, 0);
+
+  const auto* moved_path = std::get_if<ofd::PathItem>(&target.items[1]);
+  REQUIRE(moved_path != nullptr);
+  CHECK_EQ(moved_path->transform[0], 2.0f);
+  CHECK_EQ(moved_path->transform[4], 112.0f);
+  CHECK_EQ(moved_path->transform[5], 214.0f);
+  CHECK_EQ(moved_path->stroke_width_dip, 4.0f);
+
+  const auto* moved_image = std::get_if<ofd::ImageItem>(&target.items[2]);
+  REQUIRE(moved_image != nullptr);
+  CHECK_EQ(moved_image->dest_x, 102.0f);
+  CHECK_EQ(moved_image->dest_y, 204.0f);
+  CHECK_EQ(moved_image->dest_w, 6.0f);
+  CHECK_EQ(moved_image->dest_h, 8.0f);
+  CHECK_EQ(moved_image->image_index, 1);
+
+  // The seal's image and font came across, and the page's own stayed first.
+  REQUIRE(target.images.size() == std::size_t{2});
+  CHECK_EQ(target.images[0].resource_id, std::string("other"));
+  CHECK_EQ(target.images[1].resource_id, std::string("res"));
+  REQUIRE(target.embedded_fonts.size() == std::size_t{1});
+  CHECK_EQ(target.embedded_fonts[0].family_name, std::string("family"));
+}

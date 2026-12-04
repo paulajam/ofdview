@@ -150,4 +150,12 @@ struct DisplayList {
   int degraded_font_count{0};
 };
 
+// Appends `source`'s items to `target`, scaled by `scale` about the origin and then moved by
+// `(dx_dip, dy_dip)` -- how a page's seal, drawn as its own small OFD, is placed at the
+// stamp's Boundary on top of the page. Glyph runs have their origin, size, advances and
+// vertical offsets scaled; paths, clips and images get the scale folded into their own
+// matrix (a path's points stay in its local space, so only its matrix changes).
+void append_transformed(DisplayList& target, const DisplayList& source, float scale, float dx_dip,
+                        float dy_dip);
+
 }  // namespace ofd

@@ -1,5 +1,7 @@
 #include "ofd/content.hpp"
 
+#include "ofd/numbers.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -60,28 +62,6 @@ bool parse_int(std::string_view text, int& out) {
 
 // Whitespace-separated numbers; false -- with `out` left empty -- as soon as one token is
 // not a number, so a list is either wholly usable or wholly absent.
-bool parse_real_list(std::string_view text, std::vector<float>& out) {
-  out.clear();
-  std::size_t index = 0;
-  while (index < text.size()) {
-    if (is_space(text[index])) {
-      ++index;
-      continue;
-    }
-    std::size_t end = index;
-    while (end < text.size() && !is_space(text[end])) {
-      ++end;
-    }
-    float value = 0.0f;
-    if (!parse_real(text.substr(index, end - index), value)) {
-      out.clear();
-      return false;
-    }
-    out.push_back(value);
-    index = end;
-  }
-  return true;
-}
 
 // The most numbers one `DeltaX`/`DeltaY` may expand to. The run-length form turns a short
 // attribute into an arbitrarily long list, so the cap is what keeps a hostile document from

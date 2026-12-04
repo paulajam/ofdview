@@ -1,0 +1,39 @@
+#pragma once
+
+// Electronic seals. An OFD document's visible stamp is not part of the page content: the
+// signature declares a `StampAnnot` (the page it belongs to and the Boundary it covers) and
+// carries the seal's artwork inside its `SignedValue`, where GB/T 33190 stores it as a whole
+// little OFD package of its own -- a page of red text and paths, the seal impression.
+//
+// This layer finds those impressions and hands back the package bytes; laying the seal out
+// and placing it is the layout pass's job. It verifies nothing: signature validation is out
+// of scope for this viewer, and a seal is drawn whether or not its signature is good.
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "ofd/types.hpp"
+
+namespace ofd {
+
+class Package;
+
+// One signature's stamp on one page.
+struct SealStamp {
+  // The page the stamp belongs to, as `StampAnnot@PageRef`: a page ID, not a page index.
+  std::string page_id;
+  // Where the seal goes, in millimetres on that page.
+  BBox boundary;
+  // The seal's own OFD package (a ZIP holding OFD.xml), empty when the signature carries no
+  // embedded package or the one it carries cannot be found.
+  std::vector<std::byte> package;
+};
+
+// Every `StampAnnot` the package's signatures declare, in signature order. Never throws: a
+// package with no signatures file, a signature that cannot be read, and a SignedValue with
+// no recognisable embedded OFD package all contribute nothing, and the page simply has one
+// stamp fewer.
+std::vector<SealStamp> read_seals(const Package& package);
+
+}  // namespace ofd

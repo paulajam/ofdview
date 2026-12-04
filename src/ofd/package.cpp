@@ -1,5 +1,7 @@
 #include "ofd/package.hpp"
 
+#include "ofd/numbers.hpp"
+
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -25,31 +27,6 @@ using detail::parent_dir;
 // which reads the decimal separator of the host's C locale: a host that set LC_ALL to a
 // comma-decimal locale would read "210.5" as 210 and leave the rest of the box unread. It also
 // accepts the "nan" and "inf" spellings, which are not lengths, so they are refused here.
-bool parse_real_list(const std::string& text, std::vector<float>& out) {
-  out.clear();
-  std::size_t index = 0;
-  while (index < text.size()) {
-    if (std::isspace(static_cast<unsigned char>(text[index])) != 0) {
-      ++index;
-      continue;
-    }
-    std::size_t end = index;
-    while (end < text.size() && std::isspace(static_cast<unsigned char>(text[end])) == 0) {
-      ++end;
-    }
-    const char* const first = text.data() + index;
-    const char* const last = text.data() + end;
-    float value = 0.0f;
-    const std::from_chars_result result = std::from_chars(first, last, value);
-    if (result.ec != std::errc{} || result.ptr != last || !std::isfinite(value)) {
-      out.clear();
-      return false;
-    }
-    out.push_back(value);
-    index = end;
-  }
-  return true;
-}
 
 // Entry name of one CommonData resource reference (`ofd:PublicRes` or `ofd:DocumentRes`):
 // its entry name is relative to its BaseLoc, which is itself relative to the document
@@ -334,6 +311,14 @@ void Package::load() {
   // now would make a broken resource fatal to opening the package.
   public_res_entry_ = res_entry(common_data, "PublicRes", doc_dir);
   document_res_entry_ = res_entry(common_data, "DocumentRes", doc_dir);
+
+  // OFD.xml names the signatures file in the DocBody, next to DocRoot. Its entry name is
+  // relative to the package root, the way DocRoot itself is; a signature BaseLoc inside it
+  // is relative to the package root too (real files write "/Doc_0/Signs/Sign_0/...").
+  const std::string signatures = xml::text(xml::child(body, xml::kOfdNs, "Signatures"));
+  if (!signatures.empty()) {
+    signatures_entry_ = package_path(std::string_view{}, signatures);
+  }
 }
 
 void Package::load_xml(pugi::xml_document& out, std::string_view entry_name) const {
