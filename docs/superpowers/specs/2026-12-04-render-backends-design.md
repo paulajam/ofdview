@@ -136,7 +136,6 @@ class Backend {
 - 新增事件 `OFD_EVENT_BACKEND_SELECTED`：在**每一次 `ofd_view_open` 里、`OFD_EVENT_DOC_OPENED` 之前**发出
   （控件创建时宿主还没有回调，那里发等于丢）。后端在控件生命周期内不变，所以重复发只是让每次打开都
   能拿到当前后端，不表示切换。`message` 是 `"direct2d"` / `"gdiplus"`，`page_index` 为 -1；结构体不动。
-- **没有 `ofd_view_set_backend()`**：后端在 `ofd_view_create` 时定下，之后不可变（用户决定）。
 - 显式请求失败：`ofd_view_create` 返回 `OFD_E_STATUS` 中新增的 `OFD_E_BACKEND_UNAVAILABLE`（枚举尾部追加，二进制兼容）。
 - 测试/无 API 路径：环境变量 `OFDVIEW_BACKEND=gdiplus|direct2d`，仅当 `options.backend == AUTO` 时生效。
 
