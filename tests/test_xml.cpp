@@ -38,6 +38,28 @@ std::string attribute(pugi::xml_node n, std::string_view local) {
 
 }  // namespace
 
+TEST(xml_accepts_every_ofd_namespace) {
+  // The 2016 namespace, the 1.0 one (with or without a trailing slash) and no namespace at
+  // all are the namespaces an OFD element may live in: a viewer that takes only the first
+  // cannot open a Foxit export. An element with no namespace, and a foreign namespace, stay
+  // out: both revisions declare one, and guessing is how a foreign document gets misread.
+  const char* const documents[] = {
+      "<a:Page xmlns:a=\"http://www.ofdspec.org/2016\"/>",
+      "<a:Page xmlns:a=\"http://www.ofdspec.org\"/>",
+      "<a:Page xmlns:a=\"http://www.ofdspec.org/\"/>",
+  };
+  for (const char* const text : documents) {
+    pugi::xml_document doc;
+    REQUIRE(ofd::xml::load(doc, as_bytes(std::string_view(text)), nullptr));
+    CHECK(ofd::xml::child(doc, ofd::xml::kOfdNs, "Page") != pugi::xml_node());
+  }
+
+  pugi::xml_document foreign;
+  REQUIRE(ofd::xml::load(foreign, as_bytes(std::string_view(
+                                       "<a:Page xmlns:a=\"urn:not-ofd\"/>")), nullptr));
+  CHECK(!ofd::xml::child(foreign, ofd::xml::kOfdNs, "Page"));
+}
+
 TEST(xml_loads_utf8_with_bom) {
   // A byte-order mark, a declaration and a non-ASCII text node: the three places
   // a BOM that is not skipped, or a wrong encoding assumption, would show up.

@@ -163,6 +163,9 @@ These are deliberate for this version, not gaps to be discovered later:
 - A `PathObject` that names no colour is stroked in the default black ink, which is what
   readers show and what a real invoice's circled amount symbol relies on; `Stroke="false"`
   still suppresses it.
+- Both OFD namespace revisions are accepted -- `http://www.ofdspec.org/2016` (GB/T 33190-2016)
+  and `http://www.ofdspec.org` (OFD 1.0, what Foxit and older generators write) -- but a
+  document that declares no namespace at all is rejected rather than guessed at.
 - `ColorSpace` tables are parsed but not consulted in v1: a colour is decoded from how many
   components it is written with -- one is gray, three RGB, four CMYK -- so a document whose
   colour space names something else paints the components as if they were one of those three,

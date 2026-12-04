@@ -5,7 +5,8 @@
 //
 // The export mode is what the smoke test drives:
 //
-//   ofdview_demo.exe --export-png <in.ofd> <out.png>
+//   ofdview_demo.exe --export-png <in.ofd> <out.png> [page]
+//   (page is 1-based; without it the first page is exported)
 //
 // opens the package, renders its first page to a PNG and exits without showing a window or a
 // message box. That runs the whole chain -- the control's window and device, the package, the
@@ -32,6 +33,7 @@
 #include <shellapi.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -525,7 +527,7 @@ int DemoApp::run() {
 // Opens `input`, renders its first page to `output` as a PNG and says whether it worked. Nothing
 // is shown and nothing is asked: this is the mode a script drives, and a modal box here would be
 // a process that never exits.
-int export_png(const std::wstring& input, const std::wstring& output) {
+int export_png(const std::wstring& input, const std::wstring& output, int page0) {
   MessageHost host;
   if (host.get() == nullptr) {
     return 1;
@@ -533,11 +535,18 @@ int export_png(const std::wstring& input, const std::wstring& output) {
   try {
     ofd::View view(host.get());
     view.open(input.c_str());
+    if (page0 > 0) {
+      view.go_to_page(page0);
+    }
     // 100%: the export is the page, not the window a host happened to open it in.
     view.fit(OFD_FIT_ACTUAL);
     view.render_to_png(output.c_str());
   } catch (const std::exception& error) {
-    ::OutputDebugStringW((std::wstring(L"ofdview_demo: ") + widen(error.what()) + L"\n").c_str());
+    // A command-line run has no window to put the reason in, and a demo that exits 1 in
+    // silence is useless for exactly the case it is used for: a document that will not open.
+    const std::wstring reason = L"ofdview_demo: " + widen(error.what()) + L"\n";
+    ::OutputDebugStringW(reason.c_str());
+    ::fwprintf(stderr, L"%ls", reason.c_str());
     return 1;
   }
   return 0;
@@ -557,6 +566,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
 
   std::wstring input;
   std::wstring output;
+  int export_page = 0;
   bool export_mode = false;
   for (std::size_t index = 1; index < arguments.size(); ++index) {
     if (arguments[index] == L"--export-png") {
@@ -567,6 +577,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
       input = arguments[index + 1];
       output = arguments[index + 2];
       index += 2;
+      // An optional 1-based page number, so any page of a long document can be inspected.
+      if (index + 1 < arguments.size() && !arguments[index + 1].starts_with(L"--")) {
+        export_page = ::_wtoi(arguments[index + 1].c_str());
+        ++index;
+      }
     } else if (input.empty()) {
       input = arguments[index];
     }
@@ -576,7 +591,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
     if (input.empty() || output.empty()) {
       return 2;
     }
-    return export_png(input, output);
+    return export_png(input, output, export_page - 1);
   }
 
   DemoApp app(instance);

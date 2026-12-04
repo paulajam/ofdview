@@ -23,8 +23,22 @@
 
 namespace ofd::xml {
 
-// The OFD 2016 namespace. Elements that merely share an OFD tag name are not OFD.
+// The OFD 2016 namespace: the one GB/T 33190-2016 spells out, and the one this layer's
+// element lookups pass as `ns`.
 inline constexpr std::string_view kOfdNs = "http://www.ofdspec.org/2016";
+
+// The namespace OFD 1.0 documents use, and what a document that declares no namespace at all
+// resolves to. Both are OFD: real packages come from either revision -- an invoice written by
+// one vendor says "http://www.ofdspec.org/2016", a Foxit export says
+// "http://www.ofdspec.org" -- and a viewer that accepts only one of them cannot open half the
+// files its user has. Elements that merely share an OFD tag name under some *other* namespace
+// are still not OFD.
+inline constexpr std::string_view kOfdNsLegacy = "http://www.ofdspec.org";
+
+// True for the namespaces an OFD element may live in: kOfdNs and kOfdNsLegacy, each with or
+// without a trailing slash (both spellings are in the wild). An element with no namespace is
+// not OFD.
+bool is_ofd_namespace(std::string_view ns) noexcept;
 
 // Error type of this layer. Nothing here throws it: load() reports a rejected
 // document through its result and message, so callers get a single error channel.

@@ -81,6 +81,11 @@ class ZipWriter {
 // PhysicalBox and an empty Content, which is all a package level test needs.
 std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm);
 
+// The same one-page package written in `ns` instead of the 2016 namespace: real packages come
+// from OFD 1.0 ("http://www.ofdspec.org") and OFD 1.1 (".../2016") alike, and a viewer has to
+// open both. An empty `ns` writes no xmlns declaration at all.
+std::vector<std::byte> make_minimal_ofd_in(std::string_view ns);
+
 // One page of w_mm x h_mm whose Content holds `content_children` -- the XML that sits inside
 // `ofd:Content` -- so a test that paints a page has something on it to look at.
 std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_mm = 210.0f,

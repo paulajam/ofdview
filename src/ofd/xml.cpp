@@ -53,7 +53,13 @@ std::string_view declared_namespace(pugi::xml_node n, std::string_view prefix) {
 }
 
 bool matches(pugi::xml_node n, std::string_view ns, std::string_view local) {
-  return local_name(n) == local && ns_uri(n) == ns;
+  if (local_name(n) != local) {
+    return false;
+  }
+  const std::string_view uri = ns_uri(n);
+  // An OFD lookup accepts every namespace an OFD element may live in; anything else is
+  // matched exactly, so a caller can still ask for a foreign namespace on purpose.
+  return ns == kOfdNs ? is_ofd_namespace(uri) : uri == ns;
 }
 
 bool is_xml_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
@@ -120,6 +126,20 @@ std::optional<std::string_view> declared_encoding(pugi::xml_document& doc) {
 }
 
 }  // namespace
+
+bool is_ofd_namespace(std::string_view ns) noexcept {
+  if (ns == kOfdNs || ns == kOfdNsLegacy) {
+    return true;
+  }
+  if (!ns.empty() && ns.back() == '/') {
+    ns.remove_suffix(1);
+    return ns == kOfdNs || ns == kOfdNsLegacy;
+  }
+  // An element with no namespace is not an OFD element: both revisions declare one, and a
+  // document that declares none is not a package this layer should guess about.
+  return false;
+}
+
 
 bool load(pugi::xml_document& out, std::span<const std::byte> bytes, std::string* err) {
   out.reset();

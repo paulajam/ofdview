@@ -112,6 +112,16 @@ std::vector<std::byte> make_package_with_files(
 
 }  // namespace
 
+TEST(package_opens_a_document_written_in_the_ofd_1_0_namespace) {
+  // The namespace a document declares is not its format: an OFD 1.0 package (what Foxit and
+  // older generators write) has to open exactly like a 2016 one.
+  const ofd::Package legacy =
+      ofd::Package::open_bytes(ofd::test::make_minimal_ofd_in("http://www.ofdspec.org"));
+  REQUIRE(legacy.pages().size() == std::size_t{1});
+  CHECK_EQ(legacy.pages()[0].id, std::string("7"));
+  CHECK_EQ(legacy.pages()[0].width_mm, 210.0f);
+}
+
 TEST(package_open_minimal_three_pages) {
   ofd::Package package = ofd::Package::open_bytes(make_minimal_ofd(3, 210.0f, 297.0f));
 

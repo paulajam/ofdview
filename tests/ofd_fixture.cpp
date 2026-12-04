@@ -178,6 +178,29 @@ std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm) 
   return writer.finish();
 }
 
+std::vector<std::byte> make_minimal_ofd_in(std::string_view ns) {
+  const std::string declaration =
+      ns.empty() ? std::string() : "xmlns:ofd=\"" + std::string(ns) + "\"";
+  ZipWriter writer;
+  writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " + declaration +
+                             " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody>"
+                             "<ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>"
+                             "</ofd:DocBody></ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             std::string(kXmlDeclaration) + "<ofd:Document " + declaration +
+                 "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 140"
+                 "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+                 "<ofd:Page ID=\"7\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+                 "</ofd:Pages></ofd:Document>");
+  writer.add("Doc_0/Pages/Page_0/Content.xml",
+             std::string(kXmlDeclaration) + "<ofd:Page " + declaration +
+                 "><ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>"
+                 "<ofd:Content><ofd:Layer><ofd:PathObject Boundary=\"1 1 10 10\" "
+                 "LineWidth=\"1\" FillColor=\"#FF0000\" Data=\"M 0 0 L 10 0 L 10 10 Z\"/>"
+                 "</ofd:Layer></ofd:Content></ofd:Page>");
+  return writer.finish();
+}
+
 std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_mm,
                                      float h_mm) {
   const std::string box = "0 0 " + format_real(w_mm) + " " + format_real(h_mm);

@@ -411,7 +411,7 @@ void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
   Layer layer;
   layer.clip = std::move(clip);
   for (pugi::xml_node child = layer_node.first_child(); child; child = child.next_sibling()) {
-    if (child.type() != pugi::node_element || xml::ns_uri(child) != xml::kOfdNs) {
+    if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
       continue;
     }
     const std::string_view local = xml::local_name(child);
@@ -435,7 +435,7 @@ void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
 void collect_layers(pugi::xml_node parent, std::optional<BBox> clip, const ResourceSet& resources,
                     PageContent& content, int depth) {
   for (pugi::xml_node child = parent.first_child(); child; child = child.next_sibling()) {
-    if (child.type() != pugi::node_element || xml::ns_uri(child) != xml::kOfdNs) {
+    if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
       continue;
     }
     const std::string_view local = xml::local_name(child);
@@ -490,7 +490,7 @@ void read_templates(pugi::xml_node page_node, PageContent& content) {
 }
 
 PageContent parse_page(pugi::xml_node page_node, const ResourceSet& resources) {
-  if (page_node.type() != pugi::node_element || xml::ns_uri(page_node) != xml::kOfdNs ||
+  if (page_node.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(page_node)) ||
       xml::local_name(page_node) != "Page") {
     throw ContentError("ofd content: root is not an ofd:Page element");
   }

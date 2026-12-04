@@ -4,3 +4,5 @@ vcpkg_installed/
 .superpowers/
 fapiao.ofd
 /*.png
+probe.obj
+probe.exe

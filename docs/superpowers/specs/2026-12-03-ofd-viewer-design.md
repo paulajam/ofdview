@@ -95,7 +95,9 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   （防解压炸弹：超过条目声明大小或绝对上限 512 MB 即失败）；CRC32 直接用 zlib。
 - XML：pugixml（`parse_default` + `encoding_utf8`）。它不展开外部实体、天然不受 XXE 影响。
   上层加一层适配：`xmlns` 作用域解析、按 `(URI, 局部名)` 取节点、属性忽略前缀、非 UTF-8 声明拒绝；
-  命名空间前缀任意（OFD 1.x URI：`http://www.ofdspec.org/2016`）。
+  命名空间前缀任意；URI 接受 `http://www.ofdspec.org/2016`（GB/T 33190-2016）与
+  `http://www.ofdspec.org`（OFD 1.0，Foxit 等旧生成器所写，末尾斜杠可有可无）。
+  完全没有命名空间的元素不算 OFD（不做猜测）。
 
 ### 6.2 模型
 - `Document.xml`：`CommonData`、`Pages/Page@BaseLoc`、`PageArea`、`PublicRes/DocumentRes` 引用。
