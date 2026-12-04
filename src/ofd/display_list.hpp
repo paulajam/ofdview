@@ -35,8 +35,12 @@ struct GlyphRunItem {
 
   std::string utf8;
   // One advance per UTF-8 character -- never per byte. 0 means "let the font measure
-  // this character", and an empty list means that for every character.
+  // this character", and an empty list means that for every character. `advances_are_absolute`
+  // flips that reading for vertical text, where a 0 advance is the point: OFD writes a
+  // column label with `DeltaY` and no `DeltaX`, and its characters must stay on their own
+  // rows instead of marching to the right with the font's metric.
   std::vector<float> advances_dip;
+  bool advances_are_absolute{false};
   // One downward offset per UTF-8 character, in DIP, from the OFD `DeltaY` advances: the
   // n-th character is drawn this far below the run's origin, so one code can set the rows
   // of a block. Empty means every character sits on the baseline. The font provider folds

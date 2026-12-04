@@ -228,3 +228,22 @@ TEST(font_provider_offsets_y_move_glyphs) {
   CHECK_EQ(shaped.glyph_offsets[1].ascenderOffset, -10.0f);
   CHECK_EQ(shaped.glyph_offsets[2].ascenderOffset, -25.0f);
 }
+
+TEST(font_provider_keeps_a_negative_advance) {
+  // OFD clears a password row with a negative advance, so a zero advance may mean "ask the
+  // font" but a negative one is a real movement back to the left margin.
+  FontProvider provider(shared_device());
+  GlyphRunItem run;
+  run.font_family = "Segoe UI";
+  run.size_dip = 20.0f;
+  run.utf8 = "ABCD";
+  run.advances_dip = {10.0f, 10.0f, -15.0f, 10.0f};
+
+  const ofd::render::ShapedRun shaped = provider.shape(run);
+  REQUIRE(shaped.face != nullptr);
+  REQUIRE(shaped.glyph_advances.size() == std::size_t{4});
+  CHECK_EQ(shaped.glyph_advances[0], 10.0f);
+  CHECK_EQ(shaped.glyph_advances[1], 10.0f);
+  CHECK_EQ(shaped.glyph_advances[2], -15.0f);
+  CHECK_EQ(shaped.glyph_advances[3], 10.0f);
+}

@@ -214,6 +214,13 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.size_dip = size_dip;
     run.utf8 = code.text;
     run.advances_dip = advances(code, scale);
+    // A TextCode that carries DeltaY and no DeltaX is a vertical column label: its
+    // characters each sit on their own row (the offsets below) and must not advance to the
+    // right, so the empty advance list becomes an explicit all-zero one.
+    if (run.advances_dip.empty() && !code.delta_y_mm.empty()) {
+      run.advances_dip.assign(utf8_length(code.text), 0.0f);
+      run.advances_are_absolute = true;
+    }
     run.offsets_y_dip = rises(code, scale);
     // TextCode coordinates are measured from the object's Boundary, which is where OFD puts
     // the object on the page; the CTM applies to that composed origin as it always has.

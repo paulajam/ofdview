@@ -759,10 +759,12 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
     return shaped;
   }
 
-  // The run's own advances and vertical offsets are per character, and a zero advance
-  // means "whatever the font measures". A cluster can span several glyphs; its
-  // characters' values go on the first of them and the rest follow with none, so the run
-  // stays as wide as the document said and a cluster stays on one row.
+  // The run's own advances and vertical offsets are per character. A zero advance means
+  // "whatever the font measures", while a negative one is a real advance -- a real
+  // e-invoice clears a password row with an advance of -67.5 mm, which is what starts the
+  // next row back at the left margin. A cluster can span several glyphs; its characters'
+  // values go on the first of them and the rest follow with none, so the run stays as wide
+  // as the document said and a cluster stays on one row.
   if (!run.advances_dip.empty() || !run.offsets_y_dip.empty()) {
     const GlyphClusters clusters = glyph_clusters(glyphs);
     for (UINT32 glyph = 0; glyph < glyphs.count; ++glyph) {
@@ -771,7 +773,8 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
       }
       const std::size_t code_point =
           code_point_index(decoded.code_point_offsets, clusters.start[glyph]);
-      if (code_point < run.advances_dip.size() && run.advances_dip[code_point] > 0.0f) {
+      if (code_point < run.advances_dip.size() &&
+          (run.advances_are_absolute || run.advances_dip[code_point] != 0.0f)) {
         advances[glyph] = run.advances_dip[code_point];
         for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow];
              ++follow) {

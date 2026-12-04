@@ -372,6 +372,32 @@ TEST(layout_text_deltay_offsets_glyphs) {
   CHECK_EQ(short_run->offsets_y_dip[3], ofd::mm_to_dip(4.5f));
 }
 
+TEST(layout_vertical_label_does_not_advance) {
+  // A column label carries DeltaY and no DeltaX. Its characters each sit on their own row,
+  // so the run must not march to the right with the font's metric -- the empty advance list
+  // becomes an explicit all-zero one that the shaper honours literally.
+  TextCode label = code("buy", 0.25f, 3.15f);
+  label.delta_y_mm = {6.35f, 6.35f};
+  const DisplayList list = layout_text(text_object({label}));
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{3});
+  CHECK_EQ(run->advances_dip[0], 0.0f);
+  CHECK_EQ(run->advances_dip[1], 0.0f);
+  CHECK_EQ(run->advances_dip[2], 0.0f);
+  CHECK(run->advances_are_absolute);
+  REQUIRE(run->offsets_y_dip.size() == std::size_t{3});
+  CHECK_EQ(run->offsets_y_dip[2], ofd::mm_to_dip(12.7f));
+
+  // A horizontal run keeps the font-metric reading of a zero advance.
+  TextCode horizontal = code("Hi");
+  horizontal.delta_x_mm = {2.0f};
+  const DisplayList horizontal_list = layout_text(text_object({horizontal}));
+  const GlyphRunItem* horizontal_run = only_run(horizontal_list);
+  REQUIRE(horizontal_run != nullptr);
+  CHECK(!horizontal_run->advances_are_absolute);
+}
+
 TEST(layout_background_template_paints_first) {
   // A Background template's layers paint before the page's own, so the page's content sits on
   // top of them. The page size still comes from the page's content, not the template's.
