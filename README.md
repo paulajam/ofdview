@@ -229,9 +229,12 @@ These are deliberate for this version, not gaps to be discovered later:
 
 - No text selection, copy, search, annotations other than seals, form fields, signature
   verification, multimedia or 3D. A signature's seal is drawn where its `StampAnnot` places
-  it, and the impression is read both ways documents carry it: a small OFD package embedded in
-  the signed value, or a PNG or JPEG the DER wraps instead (what iOFD writes). The signature
-  itself is never verified, so a seal on screen says nothing about the document.
+  it, and the impression is read however the document carries it: a small OFD package embedded
+  in the signed value, or a picture the DER wraps instead -- PNG, JPEG or the BMP a
+  `SES_Seal` names (what iOFD and e-invoice signing software write). A picture that carries no
+  alpha channel of its own has its near-white pixels keyed out, because a stamp's paper is not
+  part of the stamp and must not lay a white box over the page. The signature itself is never
+  verified, so a seal on screen says nothing about the document.
 - No editing and no saving of documents, and no print dialog: printing is the host's, from
   the bitmap `ofd_view_render_to_bitmap` exports and the DPI it reports.
 - No general vertical writing mode: a page of CJK set vertically is not supported. OFD's

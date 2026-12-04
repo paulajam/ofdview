@@ -434,7 +434,8 @@ void draw_image(ID2D1RenderTarget* target, ImageCache& images, const DisplayList
   }
 
   const ImageRequest& request = list.images[static_cast<std::size_t>(item.image_index)];
-  ID2D1Bitmap* const bitmap = images.get(request.resource_id, request.bytes);
+  ID2D1Bitmap* const bitmap =
+      images.get(request.resource_id, request.bytes, request.white_is_transparent);
   if (bitmap == nullptr) {
     return;
   }

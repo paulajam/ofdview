@@ -112,10 +112,14 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                                        std::string_view stamp_boundary, bool with_seal = true);
 
 // The same page and stamp, with the impression carried as a picture instead of a package: the
-// signed value wraps `png` in DER junk, and the signature names it with a `Seal` element the way
-// iOFD writes its stamps. No `Seal.esl` entry is written, so the signed value is what answers.
+// signed value wraps `picture` in DER junk, and the signature names it with a `Seal` element the
+// way iOFD writes its stamps. No `Seal.esl` entry is written, so the signed value is what
+// answers. A picture is any format a reader has to recognise by its own header: PNG, JPEG, BMP.
+// `page_children` is the XML that goes inside the page's `ofd:Content`, so a test can paint under
+// the stamp.
 std::vector<std::byte> make_image_sealed_ofd(std::string_view stamp_boundary,
-                                             const std::vector<std::byte>& png);
+                                             const std::vector<std::byte>& picture,
+                                             std::string_view page_children = {});
 
 // Wraps `children` in an `ofd:Res` root, the shape of both a PublicRes and a
 // DocumentRes document.
@@ -165,6 +169,16 @@ std::vector<std::byte> make_minimal_ttf_without_cmap();
 // with a hand-written byte array.
 std::vector<std::byte> encode_png_red_4x4();
 std::vector<std::byte> encode_jpeg_red_8x8();
+std::vector<std::byte> encode_bmp_red_4x4();
+
+// A 4 x 4 24-bit BMP, white except for a red 2 x 2 block in the middle, written by hand so the
+// pixels are exactly known: a seal impression's paper is the white it was scanned on, and keying
+// it out is only visible against something painted underneath.
+std::vector<std::byte> encode_bmp_white_with_a_red_block_4x4();
+
+// A 4 x 4 PNG of opaque white: a picture that carries its own alpha channel, so its pixels are
+// deliberate and must not be keyed out the way a scan's paper is.
+std::vector<std::byte> encode_png_white_4x4();
 std::vector<std::byte> encode_png_quadrants_8x8();
 
 }  // namespace ofd::test

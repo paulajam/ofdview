@@ -411,6 +411,54 @@ TEST(content_parses_nested_pageblock_layers) {
   CHECK_EQ(image->resource_id, std::string("9"));
 }
 
+TEST(content_collects_objects_nested_inside_a_layer_pageblock) {
+  // CT_Layer extends CT_PageBlock, so a layer holds page blocks the same way a page block does:
+  // the objects in them are the layer's objects, in document order. A walk that only reads the
+  // layer's ascending objects throws away everything a generator grouped -- which is most of a
+  // page in some files.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer ID=\"1\">"
+      "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"4\">"
+      "<ofd:TextCode X=\"1\" Y=\"1\">first</ofd:TextCode></ofd:TextObject>"
+      "<ofd:PageBlock ID=\"3\">"
+      "<ofd:ImageObject ID=\"4\" ResourceID=\"9\" Boundary=\"0 0 1 1\"/>"
+      "<ofd:PageBlock ID=\"5\">"
+      "<ofd:PathObject ID=\"6\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:PageBlock>"
+      "<ofd:TextObject ID=\"7\" Font=\"1\" Size=\"4\">"
+      "<ofd:TextCode X=\"1\" Y=\"1\">last</ofd:TextCode></ofd:TextObject>"
+      "</ofd:PageBlock>"
+      "<ofd:ImageObject ID=\"8\" ResourceID=\"10\" Boundary=\"0 0 2 2\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  // One layer, not one per block: a block only groups.
+  REQUIRE(page.layers.size() == std::size_t{1});
+  REQUIRE(page.layers[0].objects.size() == std::size_t{5});
+  const ofd::TextObject* first = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(first != nullptr);
+  CHECK_EQ(first->id, std::string("2"));
+  const ofd::ImageObject* grouped = object_at<ofd::ImageObject>(page, 0, 1);
+  REQUIRE(grouped != nullptr);
+  CHECK_EQ(grouped->id, std::string("4"));
+  const ofd::PathObject* deep = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(deep != nullptr);
+  CHECK_EQ(deep->id, std::string("6"));
+  const ofd::TextObject* after = object_at<ofd::TextObject>(page, 0, 3);
+  REQUIRE(after != nullptr);
+  CHECK_EQ(after->id, std::string("7"));
+  const ofd::ImageObject* sibling = object_at<ofd::ImageObject>(page, 0, 4);
+  REQUIRE(sibling != nullptr);
+  CHECK_EQ(sibling->id, std::string("8"));
+  // A block inside a layer clips nothing: CT_PageBlock carries no Boundary in the schema, and
+  // the objects it groups paint where their own coordinates put them.
+  CHECK(!page.layers[0].clip.has_value());
+}
+
 TEST(content_resolves_drawparam_reference) {
   pugi::xml_document res_doc;
   const pugi::xml_node res_root = parse_res_root(

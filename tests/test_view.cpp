@@ -747,6 +747,103 @@ TEST(view_paints_the_seal_its_signature_carries) {
   CHECK(outside[2] > 250);
 }
 
+TEST(view_leaves_a_seal_picture_with_its_own_alpha_alone) {
+  // A picture that stores an alpha channel says which of its pixels are paper, and a white pixel it
+  // marks opaque is meant to paint: keying it would turn a seal's white lettering into a hole. Only
+  // a picture with no alpha of its own -- the scanned bitmap -- is keyed.
+  const std::string painted =
+      "<ofd:PathObject ID=\"5\" Boundary=\"0 0 210 140\" Fill=\"true\" LineWidth=\"0\">"
+      "<ofd:FillColor Value=\"0 0 0\" Space=\"DeviceRGB\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 210 0 L 210 140 L 0 140 C</ofd:AbbreviatedData>"
+      "</ofd:PathObject>";
+  const std::vector<std::byte> sealed = ofd::test::make_image_sealed_ofd(
+      "0 0 210 140", ofd::test::encode_png_white_4x4(), painted);
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+  const float scale = static_cast<float>(bitmap.width) / 210.0f;
+  const std::uint8_t* inside =
+      bitmap.at(static_cast<int>(70.0f * scale), static_cast<int>(70.0f * scale));
+  REQUIRE(inside != nullptr);
+  CHECK(inside[0] > 250);
+  CHECK(inside[1] > 250);
+  CHECK(inside[2] > 250);
+}
+
+TEST(view_keys_out_the_paper_of_a_bitmap_seal) {
+  // A seal impression is scanned on white paper, and the paper is not part of the stamp: drawn
+  // opaquely it lays a white box over whatever it was stamped on. The reference rendering of
+  // 施工许可证.ofd -- its PDF -- carries a one-bit mask that is exactly the non-white pixels, so the
+  // same rule is applied here: pure paper becomes transparent, the ink stays.
+  const std::vector<std::byte> bmp = ofd::test::encode_bmp_white_with_a_red_block_4x4();
+  const std::string painted =
+      "<ofd:PathObject ID=\"5\" Boundary=\"0 0 210 140\" Fill=\"true\" LineWidth=\"0\">"
+      "<ofd:FillColor Value=\"0 0 0\" Space=\"DeviceRGB\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 210 0 L 210 140 L 0 140 C</ofd:AbbreviatedData>"
+      "</ofd:PathObject>";
+  // The stamp covers the page, so its paper is over the painted rectangle everywhere.
+  const std::vector<std::byte> sealed = ofd::test::make_image_sealed_ofd("0 0 210 140", bmp, painted);
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+  const float scale = static_cast<float>(bitmap.width) / 210.0f;
+  const auto at_mm = [&bitmap, scale](float x_mm, float y_mm) {
+    return bitmap.at(static_cast<int>(x_mm * scale), static_cast<int>(y_mm * scale));
+  };
+
+  // The picture is laid into the stamp's Boundary by aspect, so a square filler fills it: one
+  // picture pixel is 35 mm here, and the red block covers pixels 1 and 2, from 35 to 105 mm.
+  // The red block is ink: it paints over the black page. The bitmap is BGRA, so red is the third
+  // byte.
+  const std::uint8_t* ink = at_mm(70.0f, 70.0f);
+  REQUIRE(ink != nullptr);
+  CHECK(ink[2] > 200);
+  CHECK(ink[1] < 60);
+  CHECK(ink[0] < 60);
+
+  // The picture's paper is not: the page's own black shows through where the seal is white.
+  const std::uint8_t* paper = at_mm(17.0f, 17.0f);
+  REQUIRE(paper != nullptr);
+  CHECK(paper[0] < 40);
+  CHECK(paper[1] < 40);
+  CHECK(paper[2] < 40);
+}
+
+TEST(view_paints_a_seal_carried_as_a_bitmap) {
+  // The same stamp with a BMP impression: a palette bitmap out of a `SES_Seal` has to decode like
+  // any other picture the renderer is handed.
+  const std::vector<std::byte> sealed = ofd::test::make_image_sealed_ofd(
+      "90 8 30 20", ofd::test::encode_bmp_red_4x4());
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+
+  const float scale = static_cast<float>(bitmap.width) / 210.0f;
+  const std::uint8_t* inside =
+      bitmap.at(static_cast<int>(100.0f * scale), static_cast<int>(18.0f * scale));
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);
+  CHECK(inside[0] < 60);
+}
+
 TEST(view_paints_a_seal_carried_as_an_image) {
   // The same stamp, with the impression carried as a picture: the seal is one image scaled into
   // the StampAnnot's Boundary, drawn over the page for the same reason a package seal is.

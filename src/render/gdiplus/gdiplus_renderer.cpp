@@ -316,7 +316,8 @@ void draw_image(Gdiplus::Graphics& graphics, GdiPlusImages& images, const Displa
   }
 
   const ImageRequest& request = list.images[static_cast<std::size_t>(item.image_index)];
-  Gdiplus::Image* const image = images.get(request.resource_id, request.bytes);
+  Gdiplus::Image* const image =
+      images.get(request.resource_id, request.bytes, request.white_is_transparent);
   if (image == nullptr) {
     return;
   }

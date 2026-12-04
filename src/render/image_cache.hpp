@@ -31,12 +31,16 @@ class ImageCache {
   ImageCache(D2dDevice& dev, std::size_t budget_bytes = 64u * 1024 * 1024);
 
   // The bitmap for `resource_id`, decoding `encoded` when the cache does not hold it yet.
+  // `white_is_transparent` asks for the near-white pixels to be dropped while decoding -- a seal
+  // impression's paper -- and is part of the cache key, because the same file keyed and unkeyed is
+  // two different bitmaps.
   // The result is owned by the cache and stays valid until the cache next evicts that
   // entry, so a renderer draws with it immediately and keeps no copy. `encoded` may be
   // empty on a hit -- nothing is decoded a second time -- and a file that cannot be
   // decoded answers nullptr instead of throwing, because a damaged image must not cost the
   // rest of the page.
-  ID2D1Bitmap* get(std::string_view resource_id, std::span<const std::byte> encoded);
+  ID2D1Bitmap* get(std::string_view resource_id, std::span<const std::byte> encoded,
+                   bool white_is_transparent = false);
 
   // Bitmap bytes currently resident. The entry just handed out is included even when it
   // alone exceeds the budget: the cap is soft, and a picture that does not fit is still a
@@ -50,7 +54,8 @@ class ImageCache {
     std::list<std::string>::iterator order;  // this entry's place in lru_, newest first
   };
 
-  Microsoft::WRL::ComPtr<ID2D1Bitmap> decode(std::span<const std::byte> encoded);
+  Microsoft::WRL::ComPtr<ID2D1Bitmap> decode(std::span<const std::byte> encoded,
+                                             bool white_is_transparent);
   void evict_oldest();
 
   D2dDevice& device_;

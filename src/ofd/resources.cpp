@@ -76,85 +76,93 @@ ColorSpaceType color_space_type(std::string_view type) {
   return ColorSpaceType::Gray;
 }
 
+// CT_Res is a choice with maxOccurs="unbounded": every table may appear any number of times and
+// in any order, and generators use one table per entry -- one `Fonts` element per font, one
+// `MultiMedias` element per picture. Reading only the first of each would lose all the rest, so
+// each table is walked in full.
 void parse_fonts(pugi::xml_node res_root, std::string_view res_dir, ResourceSet& out) {
-  const pugi::xml_node fonts = xml::child(res_root, xml::kOfdNs, "Fonts");
-  for (const pugi::xml_node node : xml::children(fonts, xml::kOfdNs, "Font")) {
-    FontRes font;
-    font.id = attr_string(node, "ID");
-    if (font.id.empty()) {
-      continue;
+  for (const pugi::xml_node fonts : xml::children(res_root, xml::kOfdNs, "Fonts")) {
+    for (const pugi::xml_node node : xml::children(fonts, xml::kOfdNs, "Font")) {
+      FontRes font;
+      font.id = attr_string(node, "ID");
+      if (font.id.empty()) {
+        continue;
+      }
+      font.font_name = attr_string(node, "FontName");
+      font.family_name = attr_string(node, "FamilyName");
+      font.bold = attr_is_true(node, "Bold");
+      font.italic = attr_is_true(node, "Italic");
+      // CT_Font names its file with a FontFile child element, which is what generators write;
+      // BaseLoc is the attribute spelling some of them use instead. The file is relative to
+      // the Res document's BaseLoc directory, like every other BaseLoc here.
+      std::string base_loc = xml::text(xml::child(node, xml::kOfdNs, "FontFile"));
+      if (base_loc.empty()) {
+        base_loc = attr_string(node, "BaseLoc");
+      }
+      if (!base_loc.empty()) {
+        font.base_loc = package_path(res_dir, base_loc);
+      }
+      out.fonts[font.id] = std::move(font);
     }
-    font.font_name = attr_string(node, "FontName");
-    font.family_name = attr_string(node, "FamilyName");
-    font.bold = attr_is_true(node, "Bold");
-    font.italic = attr_is_true(node, "Italic");
-    // CT_Font names its file with a FontFile child element, which is what generators write;
-    // BaseLoc is the attribute spelling some of them use instead. The file is relative to
-    // the Res document's BaseLoc directory, like every other BaseLoc here.
-    std::string base_loc = xml::text(xml::child(node, xml::kOfdNs, "FontFile"));
-    if (base_loc.empty()) {
-      base_loc = attr_string(node, "BaseLoc");
-    }
-    if (!base_loc.empty()) {
-      font.base_loc = package_path(res_dir, base_loc);
-    }
-    out.fonts[font.id] = std::move(font);
   }
 }
 
 void parse_color_spaces(pugi::xml_node res_root, ResourceSet& out) {
-  const pugi::xml_node spaces = xml::child(res_root, xml::kOfdNs, "ColorSpaces");
-  for (const pugi::xml_node node : xml::children(spaces, xml::kOfdNs, "ColorSpace")) {
-    ColorSpaceRes space;
-    space.id = attr_string(node, "ID");
-    if (space.id.empty()) {
-      continue;
+  for (const pugi::xml_node spaces : xml::children(res_root, xml::kOfdNs, "ColorSpaces")) {
+    for (const pugi::xml_node node : xml::children(spaces, xml::kOfdNs, "ColorSpace")) {
+      ColorSpaceRes space;
+      space.id = attr_string(node, "ID");
+      if (space.id.empty()) {
+        continue;
+      }
+      space.type = color_space_type(attr_string(node, "Type"));
+      int bits = 0;
+      if (parse_int(attr_string(node, "BitsPerComponent"), bits) && bits > 0) {
+        space.bits = bits;
+      }
+      out.color_spaces[space.id] = std::move(space);
     }
-    space.type = color_space_type(attr_string(node, "Type"));
-    int bits = 0;
-    if (parse_int(attr_string(node, "BitsPerComponent"), bits) && bits > 0) {
-      space.bits = bits;
-    }
-    out.color_spaces[space.id] = std::move(space);
   }
 }
 
 void parse_draw_params(pugi::xml_node res_root, ResourceSet& out) {
-  const pugi::xml_node params = xml::child(res_root, xml::kOfdNs, "DrawParams");
-  for (const pugi::xml_node node : xml::children(params, xml::kOfdNs, "DrawParam")) {
-    DrawParamRes param;
-    param.id = attr_string(node, "ID");
-    if (param.id.empty()) {
-      continue;
+  for (const pugi::xml_node params : xml::children(res_root, xml::kOfdNs, "DrawParams")) {
+    for (const pugi::xml_node node : xml::children(params, xml::kOfdNs, "DrawParam")) {
+      DrawParamRes param;
+      param.id = attr_string(node, "ID");
+      if (param.id.empty()) {
+        continue;
+      }
+      float line_width = 0.0f;
+      if (parse_real(attr_string(node, "LineWidth"), line_width)) {
+        param.line_width_mm = line_width;
+      }
+      param.dash_pattern = attr_string(node, "DashPattern");
+      out.draw_params[param.id] = std::move(param);
     }
-    float line_width = 0.0f;
-    if (parse_real(attr_string(node, "LineWidth"), line_width)) {
-      param.line_width_mm = line_width;
-    }
-    param.dash_pattern = attr_string(node, "DashPattern");
-    out.draw_params[param.id] = std::move(param);
   }
 }
 
 void parse_multimedias(pugi::xml_node res_root, std::string_view res_dir, ResourceSet& out) {
-  const pugi::xml_node multimedias = xml::child(res_root, xml::kOfdNs, "MultiMedias");
-  for (const pugi::xml_node node : xml::children(multimedias, xml::kOfdNs, "MultiMedia")) {
-    MultimediaRes media;
-    media.id = attr_string(node, "ID");
-    if (media.id.empty()) {
-      continue;
+  for (const pugi::xml_node multimedias : xml::children(res_root, xml::kOfdNs, "MultiMedias")) {
+    for (const pugi::xml_node node : xml::children(multimedias, xml::kOfdNs, "MultiMedia")) {
+      MultimediaRes media;
+      media.id = attr_string(node, "ID");
+      if (media.id.empty()) {
+        continue;
+      }
+      // MediaFile is relative to the Res directory, like Font@BaseLoc, and the entry it
+      // resolves to is what the layout pass reads the picture from. OFD writes it as a child
+      // element; some generators write the same name as an attribute.
+      std::string media_file = attr_string(node, "MediaFile");
+      if (media_file.empty()) {
+        media_file = xml::text(xml::child(node, xml::kOfdNs, "MediaFile"));
+      }
+      if (!media_file.empty()) {
+        media.media_file = package_path(res_dir, media_file);
+      }
+      out.multimedias[media.id] = std::move(media);
     }
-    // MediaFile is relative to the Res directory, like Font@BaseLoc, and the entry it
-    // resolves to is what the layout pass reads the picture from. OFD writes it as a child
-    // element; some generators write the same name as an attribute.
-    std::string media_file = attr_string(node, "MediaFile");
-    if (media_file.empty()) {
-      media_file = xml::text(xml::child(node, xml::kOfdNs, "MediaFile"));
-    }
-    if (!media_file.empty()) {
-      media.media_file = package_path(res_dir, media_file);
-    }
-    out.multimedias[media.id] = std::move(media);
   }
 }
 

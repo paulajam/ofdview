@@ -612,8 +612,10 @@ void ViewCore::load_seals() {
       picture.width_dip = width;
       picture.height_dip = height;
       ofd::ImageRequest request;
-      request.resource_id = "seal";
+      // Two stamps in one document are two pictures, so each needs a cache entry of its own.
+      request.resource_id = "seal " + std::to_string(index);
       request.bytes = std::move(seals[index].image);
+      request.white_is_transparent = true;
       picture.images.push_back(std::move(request));
       ofd::ImageItem item;
       item.image_index = 0;

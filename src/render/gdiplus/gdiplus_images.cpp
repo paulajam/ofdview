@@ -11,6 +11,21 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+// How near white a pixel has to be before a seal impression's paper is keyed out. A scanned paper
+// is not exactly 255 after JPEG compression, and a colour the eye reads as paper is well above
+// this; a stamp's own pale ink is below it.
+constexpr BYTE kPaperThreshold = 245;
+
+// The cache key: two decodes of the same file -- keyed and not -- are two different pictures, so
+// they cannot share an entry.
+std::string cache_key(std::string_view resource_id, bool white_is_transparent) {
+  std::string key(resource_id);
+  if (white_is_transparent) {
+    key.push_back('\x01');
+  }
+  return key;
+}
+
 // SHCreateMemStream makes a read-only IStream over a block of memory and takes the length as a
 // UINT. The bytes it points at are the display list's own, which outlive the whole of the decode.
 constexpr std::size_t kMaxStreamBytes = 0xFFFFFFFFu;
@@ -20,9 +35,10 @@ constexpr std::size_t kMaxStreamBytes = 0xFFFFFFFFu;
 GdiPlusImages::GdiPlusImages(std::size_t budget_bytes) : budget_bytes_(budget_bytes) {}
 
 Gdiplus::Image* GdiPlusImages::get(std::string_view resource_id,
-                                   std::span<const std::byte> encoded) {
-  const std::unordered_map<std::string, Entry>::iterator found = entries_.find(
-      std::string(resource_id));
+                                   std::span<const std::byte> encoded,
+                                   bool white_is_transparent) {
+  const std::string key = cache_key(resource_id, white_is_transparent);
+  const std::unordered_map<std::string, Entry>::iterator found = entries_.find(key);
   if (found != entries_.end()) {
     // A hit is the whole point of the cache: the file is not looked at, and the entry becomes the
     // newest so the next eviction takes something else.
@@ -35,7 +51,7 @@ Gdiplus::Image* GdiPlusImages::get(std::string_view resource_id,
   if (encoded.empty()) {
     return nullptr;
   }
-  std::unique_ptr<Gdiplus::Image> image = decode(encoded);
+  std::unique_ptr<Gdiplus::Image> image = decode(encoded, white_is_transparent);
   if (!image) {
     return nullptr;
   }
@@ -43,7 +59,7 @@ Gdiplus::Image* GdiPlusImages::get(std::string_view resource_id,
   const std::size_t bytes = static_cast<std::size_t>(image->GetWidth()) *
                             static_cast<std::size_t>(image->GetHeight()) * 4u;
   Gdiplus::Image* const resident = image.get();
-  lru_.push_front(std::string(resource_id));
+  lru_.push_front(key);
   entries_.emplace(lru_.front(), Entry{std::move(image), bytes, lru_.begin()});
   used_bytes_ += bytes;
 
@@ -75,7 +91,8 @@ void GdiPlusImages::evict_oldest() {
   lru_.pop_back();
 }
 
-std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte> encoded) const {
+std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte> encoded,
+                                                      bool white_is_transparent) const {
   if (encoded.empty() || encoded.size() > kMaxStreamBytes) {
     return nullptr;
   }
@@ -102,7 +119,54 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte>
       image->GetHeight() == 0) {
     return nullptr;
   }
-  return image;
+  // A picture with its own alpha already says which pixels are paper, and redrawing it to key its
+  // white would round every edge: only a picture that carries no alpha -- a scan, an 8-bit bitmap,
+  // a JPEG -- is keyed out.
+  if (!white_is_transparent || Gdiplus::IsAlphaPixelFormat(image->GetPixelFormat())) {
+    return image;
+  }
+
+  // Keying needs the pixels in one known layout, so the picture is redrawn into an ARGB bitmap of
+  // its own size -- the decoded palette, 24-bit and premultiplied cases all come out the same --
+  // and its paper is then made transparent. A picture that cannot be redrawn is dropped rather than
+  // drawn with its paper: there is nothing to show it on.
+  const UINT width = image->GetWidth();
+  const UINT height = image->GetHeight();
+  std::unique_ptr<Gdiplus::Bitmap> keyed = std::make_unique<Gdiplus::Bitmap>(
+      static_cast<INT>(width), static_cast<INT>(height), PixelFormat32bppARGB);
+  if (keyed->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  {
+    Gdiplus::Graphics graphics(keyed.get());
+    if (graphics.GetLastStatus() != Gdiplus::Ok) {
+      return nullptr;
+    }
+    graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    if (graphics.DrawImage(image.get(), 0, 0, static_cast<INT>(width),
+                           static_cast<INT>(height)) != Gdiplus::Ok) {
+      return nullptr;
+    }
+  }
+  Gdiplus::Rect whole(0, 0, static_cast<INT>(width), static_cast<INT>(height));
+  Gdiplus::BitmapData data{};
+  if (keyed->LockBits(&whole, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite,
+                     PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  for (UINT row = 0; row < height; ++row) {
+    auto* const pixels = reinterpret_cast<BYTE*>(static_cast<BYTE*>(data.Scan0) + row * data.Stride);
+    for (UINT column = 0; column < width; ++column) {
+      BYTE* const pixel = pixels + column * 4u;
+      if (pixel[0] >= kPaperThreshold && pixel[1] >= kPaperThreshold &&
+          pixel[2] >= kPaperThreshold) {
+        *reinterpret_cast<DWORD*>(pixel) = 0u;
+      }
+    }
+  }
+  keyed->UnlockBits(&data);
+
+  return keyed;
 }
 
 }  // namespace ofd::render

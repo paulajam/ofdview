@@ -122,8 +122,22 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   - **对象定位的顺序是 `page = Boundary + CTM(local)`**：`CTM` 只作用于对象自身的局部坐标，
     `Boundary` 的原点在变换之后再叠加。把 Boundary 也塞进 CTM 会让印章的环形文字离开圆弧。
   - **电子签章**：签名文件（`OFD.xml/ofd:Signatures`）里的 `StampAnnot` 给出页码与 `Boundary`，
-    印章图形则作为一整个小型 OFD 包（ZIP）嵌在 `SignedValue` 的 DER 里。取出来、当作独立页排版，
+    印章图形作为一整个小型 OFD 包（ZIP）嵌在 `SignedValue` 的 DER 里。取出来、当作独立页排版，
     再按 `Boundary` 缩放叠加到该页最上层；只画章、不验签（验签仍是非目标）。
+  - **印章也可以是一张图片**：`SES_Seal` 的 `picture` 字段是一个 `SEQUENCE { 格式名, OCTET STRING }`，
+    格式名可以是 `BMP`（`n.ofd` 写 PNG，`施工许可证.ofd` 写 8 位调色板 BMP）。取图时按各自的文件头
+    定位并定界（PNG 到 `IEND`、JPEG 到 `FFD9`、BMP 按头部 `bfSize`，且校验保留位/DIB 头，
+    免得把 DER 里偶然出现的 `BM` 当成图片）；图片按外框等比缩放叠加，尺寸取自适应。
+  - **印章的"纸"要抠掉**：印章图片是盖在纸上的扫描件，纸不是章的一部分。自身没有 alpha 通道的图片
+    （8 位位图、JPEG、扫描件）在解码时把接近白色的像素置为透明；自带 alpha 的图片（PNG）按原样绘制，
+    否则章里的白字会变成洞。参考渲染（同源 PDF）的 1 位 `SMask` 恰好就是"非白"像素。
+  - **`ofd:PageBlock` 可以出现在 `Layer` 里**：`CT_Layer` 继承 `CT_PageBlock`，两者都能再套 `PageBlock`。
+    真实文件（`施工许可证.ofd`）把整页内容放在 `Layer > PageBlock > PageBlock > PageBlock` 里，
+    所以取对象时必须向下递归容器，否则整页空白。`PageBlock` 在 schema 里没有 `Boundary`，
+    位于 `Layer` 内部时只做分组、不产生裁剪。
+  - **`Res` 里每张表都可以重复**：`CT_Res` 是 `maxOccurs="unbounded"` 的 choice，生成器常常
+    一张图一个 `MultiMedias`、一个字一个 `Fonts`。只读第一张表会丢掉后面所有条目
+    （`施工许可证.ofd` 三张 `MultiMedias` 只读到一张）。
 - 资源引用统一走 `ResId → 实体` 查表，缺失资源不是致命错误：文字退化为系统字体，图片跳过并计数告警。
 
 ### 6.3 排版与渲染

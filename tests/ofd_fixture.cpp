@@ -334,11 +334,12 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
 }
 
 std::vector<std::byte> make_image_sealed_ofd(std::string_view stamp_boundary,
-                                             const std::vector<std::byte>& png) {
+                                             const std::vector<std::byte>& picture,
+                                             std::string_view page_children) {
   // The signed value is a DER blob whose payload is the stamp itself, as iOFD writes it: the
   // picture, not a package.
   std::string signed_value = "\x30\x82\x10\x00test-signature-blob";
-  signed_value.append(reinterpret_cast<const char*>(png.data()), png.size());
+  signed_value.append(reinterpret_cast<const char*>(picture.data()), picture.size());
   signed_value.append("\x00\x01trailing-signature-bytes");
 
   ZipWriter writer;
@@ -359,7 +360,8 @@ std::vector<std::byte> make_image_sealed_ofd(std::string_view stamp_boundary,
              std::string(kXmlDeclaration) + "<ofd:Page " +
                  std::string(kOfdNsDeclaration) +
                  "><ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>"
-                 "<ofd:Content/></ofd:Page>");
+                 "<ofd:Content><ofd:Layer ID=\"1\">" +
+                 std::string(page_children) + "</ofd:Layer></ofd:Content></ofd:Page>");
   writer.add("Doc_0/Signs/Signatures.xml",
              std::string(kXmlDeclaration) + "<ofd:Signatures " +
                  std::string(kOfdNsDeclaration) +
@@ -896,6 +898,55 @@ std::vector<std::byte> encode_png_red_4x4() {
 
 std::vector<std::byte> encode_jpeg_red_8x8() {
   return encode_image(GUID_ContainerFormatJpeg, 8, 8, flat_samples(8, 8, 0, 0, 255));
+}
+
+std::vector<std::byte> encode_bmp_red_4x4() {
+  return encode_image(GUID_ContainerFormatBmp, 4, 4, flat_samples(4, 4, 0, 0, 255));
+}
+
+std::vector<std::byte> encode_png_white_4x4() {
+  return encode_image(GUID_ContainerFormatPng, 4, 4, flat_samples(4, 4, 255, 255, 255));
+}
+
+std::vector<std::byte> encode_bmp_white_with_a_red_block_4x4() {
+  // A 24-bit BMP: file header, BITMAPINFOHEADER, then rows bottom-up, three bytes per pixel, each
+  // row padded to a multiple of four. 4 x 3 is already a multiple of four, so there is no padding.
+  constexpr int kWidth = 4;
+  constexpr int kHeight = 4;
+  constexpr std::size_t kPixelBytes = 14u + 40u + static_cast<std::size_t>(kWidth) * kHeight * 3u;
+  const auto le = [](std::vector<std::byte>& out, std::uint32_t value, int bytes) {
+    for (int index = 0; index < bytes; ++index) {
+      out.push_back(static_cast<std::byte>((value >> (8 * index)) & 0xFFu));
+    }
+  };
+  std::vector<std::byte> bmp;
+  bmp.push_back(std::byte{'B'});
+  bmp.push_back(std::byte{'M'});
+  le(bmp, static_cast<std::uint32_t>(kPixelBytes), 4);  // file size
+  le(bmp, 0, 2);                                        // reserved
+  le(bmp, 0, 2);
+  le(bmp, 54, 4);  // pixel data offset
+  le(bmp, 40, 4);  // BITMAPINFOHEADER size
+  le(bmp, static_cast<std::uint32_t>(kWidth), 4);
+  le(bmp, static_cast<std::uint32_t>(kHeight), 4);  // positive: rows run bottom-up
+  le(bmp, 1, 2);                                    // planes
+  le(bmp, 24, 2);                                   // bits per pixel
+  le(bmp, 0, 4);                                    // BI_RGB
+  le(bmp, static_cast<std::uint32_t>(kWidth * kHeight * 3), 4);
+  le(bmp, 2835, 4);  // pixels per metre, 72 DPI
+  le(bmp, 2835, 4);
+  le(bmp, 0, 4);
+  le(bmp, 0, 4);
+  for (int row = kHeight - 1; row >= 0; --row) {
+    for (int column = 0; column < kWidth; ++column) {
+      const bool red = (column == 1 || column == 2) && (row == 1 || row == 2);
+      const std::uint8_t ink = red ? 0u : 255u;
+      bmp.push_back(std::byte{ink});   // blue
+      bmp.push_back(std::byte{ink});   // green
+      bmp.push_back(std::byte{0xFF});  // red
+    }
+  }
+  return bmp;
 }
 
 std::vector<std::byte> encode_png_quadrants_8x8() {

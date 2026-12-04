@@ -50,6 +50,47 @@ TEST(signature_reads_the_stamp_and_its_seal) {
   CHECK_EQ(seal.pages()[0].height_mm, 20.0f);
 }
 
+// A stamped seal is a `SES_Seal`: a DER structure whose picture field is either an OFD package
+// or the impression itself, named by format -- "BMP" in the construction permits on file, which
+// is what 施工许可证.ofd carries (a 245 x 248 palette bitmap). A reader that only takes the package
+// shows no seal for it at all.
+TEST(signature_reads_an_impression_carried_as_a_bitmap) {
+  const std::vector<std::byte> bmp = ofd::test::encode_bmp_red_4x4();
+  REQUIRE(bmp.size() > 54u);
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_image_sealed_ofd("89.5 142 41 42", bmp));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK_EQ(seals[0].boundary.x, 89.5f);
+  CHECK_EQ(seals[0].boundary.w, 41.0f);
+  REQUIRE(seals[0].image.size() == bmp.size());
+  CHECK(std::memcmp(seals[0].image.data(), bmp.data(), bmp.size()) == 0);
+  CHECK_EQ(seals[0].image_width, 4);
+  CHECK_EQ(seals[0].image_height, 4);
+}
+
+// "BM" is two bytes that occur in any DER blob by chance, so the header around it is checked
+// before the bytes are taken for a picture: a signature that merely mentions those letters must
+// not produce a seal, or a document would paint garbage where nothing was signed.
+TEST(signature_does_not_take_a_bare_b_m_pair_for_a_picture) {
+  // Long enough to be a bitmap's header, so only the header's own fields can tell it apart.
+  const std::string text =
+      "BM this blob merely starts with those two letters and is not a bitmap at all, 80 bytes.";
+  std::vector<std::byte> junk;
+  for (const char c : text) {
+    junk.push_back(static_cast<std::byte>(static_cast<unsigned char>(c)));
+  }
+  const std::vector<std::byte> seal = ofd::test::make_image_sealed_ofd("89.5 142 41 42", junk);
+  const ofd::Package package = ofd::Package::open_bytes(seal);
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  // The stamp keeps its place -- it is declared -- but carries no impression.
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK(seals[0].image.empty());
+  CHECK_EQ(seals[0].image_width, 0);
+}
+
 // Some generators carry the impression as a picture rather than as a package: iOFD writes a PNG
 // into the signed value and names a Seal.esl that holds the same bytes. A reader that only looks
 // for an embedded OFD package shows no stamp at all.

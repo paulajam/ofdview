@@ -630,10 +630,43 @@ bool is_content_object(std::string_view local) {
 // block rarely sits more than two levels below `ofd:Content`.
 constexpr int kMaxContainerDepth = 64;
 
-// Collects one `ofd:Layer` and its objects. Only direct children count, so an object type
-// this viewer does not implement is skipped without disturbing its siblings.
-void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
-                     const ResourceSet& resources, PageContent& content) {
+// Collects the objects under one container -- a layer, or a `ofd:PageBlock` inside one -- into
+// `layer`, in document order. CT_Layer extends CT_PageBlock, so a block inside a layer holds the
+// layer's own objects and the walk descends into it: a generator that groups a page's content in
+// blocks would otherwise show nothing. An object type this viewer does not implement is skipped
+// without disturbing its siblings.
+void collect_objects(pugi::xml_node parent, Layer& layer, const DrawParamRes* inherited,
+                     const ResourceSet& resources, int depth) {
+  for (pugi::xml_node child = parent.first_child(); child; child = child.next_sibling()) {
+    if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
+      continue;
+    }
+    if (!object_is_visible(child)) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child);
+    if (local == "PageBlock") {
+      // A grouping container, not an object: CT_PageBlock carries no Boundary in the schema, so
+      // there is no clip to apply and nothing to place -- only children to reach. The depth bound
+      // keeps a hostile document from recursing once per wrapper (see kMaxContainerDepth).
+      if (depth < kMaxContainerDepth) {
+        collect_objects(child, layer, inherited, resources, depth + 1);
+      }
+      continue;
+    }
+    if (local == "TextObject") {
+      layer.objects.emplace_back(parse_text_object(child));
+    } else if (local == "PathObject") {
+      layer.objects.emplace_back(parse_path_object(child, resources, inherited));
+    } else if (local == "ImageObject") {
+      layer.objects.emplace_back(parse_image_object(child));
+    }
+  }
+}
+
+// Collects one `ofd:Layer` and its objects.
+void collect_layer(pugi::xml_node layer_node, std::optional<BBox> clip,
+                   const ResourceSet& resources, PageContent& content) {
   Layer layer;
   layer.clip = std::move(clip);
   // CT_Layer's own DrawParam sets the stroke style of the objects under it; an object that
@@ -648,22 +681,7 @@ void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
       }
     }
   }
-  for (pugi::xml_node child = layer_node.first_child(); child; child = child.next_sibling()) {
-    if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
-      continue;
-    }
-    if (!object_is_visible(child)) {
-      continue;
-    }
-    const std::string_view local = xml::local_name(child);
-    if (local == "TextObject") {
-      layer.objects.emplace_back(parse_text_object(child));
-    } else if (local == "PathObject") {
-      layer.objects.emplace_back(parse_path_object(child, resources, inherited));
-    } else if (local == "ImageObject") {
-      layer.objects.emplace_back(parse_image_object(child));
-    }
-  }
+  collect_objects(layer_node, layer, inherited, resources, 0);
   content.layers.push_back(std::move(layer));
 }
 
@@ -681,7 +699,7 @@ void collect_layers(pugi::xml_node parent, std::optional<BBox> clip, const Resou
     }
     const std::string_view local = xml::local_name(child);
     if (local == "Layer") {
-      collect_objects(child, clip, resources, content);
+      collect_layer(child, clip, resources, content);
       continue;
     }
     if (is_content_object(local)) {

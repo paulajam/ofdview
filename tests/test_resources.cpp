@@ -207,6 +207,44 @@ TEST(resources_multimedia_media_file_resolves_against_res_dir) {
   CHECK_EQ(media->media_file, std::string("Doc_0/Res/Images/a.png"));
 }
 
+TEST(resources_read_every_table_a_res_document_repeats) {
+  // CT_Res is a choice with maxOccurs="unbounded": a Res document may write Fonts, MultiMedias,
+  // DrawParams and ColorSpaces any number of times, and real generators do -- one MultiMedias
+  // element per picture. Reading only the first loses every entry after it.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_res_root(
+      doc,
+      "<ofd:Fonts><ofd:Font ID=\"1\" FontName=\"A\"/></ofd:Fonts>"
+      "<ofd:MultiMedias><ofd:MultiMedia ID=\"10\" Type=\"Image\" MediaFile=\"a.png\"/>"
+      "</ofd:MultiMedias>"
+      "<ofd:Fonts><ofd:Font ID=\"2\" FontName=\"B\"/></ofd:Fonts>"
+      "<ofd:MultiMedias><ofd:MultiMedia ID=\"11\" Type=\"Image\" MediaFile=\"b.png\"/>"
+      "</ofd:MultiMedias>"
+      "<ofd:DrawParams><ofd:DrawParam ID=\"20\" LineWidth=\"1\"/></ofd:DrawParams>"
+      "<ofd:DrawParams><ofd:DrawParam ID=\"21\" LineWidth=\"2\"/></ofd:DrawParams>"
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"30\" Type=\"RGB\" BitsPerComponent=\"8\"/>"
+      "</ofd:ColorSpaces>"
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"31\" Type=\"CMYK\" BitsPerComponent=\"16\"/>"
+      "</ofd:ColorSpaces>");
+  REQUIRE(root);
+  const ofd::ResourceSet resources = ofd::parse_resources(root);
+
+  REQUIRE(resources.fonts.size() == std::size_t{2});
+  CHECK(resources.font(std::string_view("1")) != nullptr);
+  CHECK(resources.font(std::string_view("2")) != nullptr);
+
+  REQUIRE(resources.multimedias.size() == std::size_t{2});
+  const ofd::MultimediaRes* second = resources.multimedia("11");
+  REQUIRE(second != nullptr);
+  CHECK_EQ(second->media_file, std::string("b.png"));
+
+  REQUIRE(resources.draw_params.size() == std::size_t{2});
+  CHECK(resources.draw_params.count(std::string("21")) == std::size_t{1});
+
+  REQUIRE(resources.color_spaces.size() == std::size_t{2});
+  CHECK_EQ(resources.color_spaces.at(std::string("31")).bits, 16);
+}
+
 TEST(resources_document_overrides_public) {
   // The two Res files sit in different directories and both declare a font BaseLoc,
   // so a merge that resolved every font against one shared directory would show up in

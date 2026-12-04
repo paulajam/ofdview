@@ -165,6 +165,10 @@ struct ClipPopItem {};
 struct ImageRequest {
   std::string resource_id;
   std::vector<std::byte> bytes;
+  // A seal impression is a picture of a stamp on its paper, and the paper is not part of the
+  // stamp: a renderer keys the near-white pixels out instead of laying a white box over whatever
+  // the stamp was put on. Everything else -- a page's own artwork -- paints as it is stored.
+  bool white_is_transparent{false};
 };
 
 // One embedded font file the renderer can register, indexed by

@@ -96,7 +96,34 @@ std::vector<std::byte> embedded_package(std::span<const std::byte> signed_value)
   return {};
 }
 
-// The size a picture declares in its own header: the PNG's IHDR, or a JPEG's frame header.
+// A BMP announces itself with "BM", but those two letters occur in any DER blob by chance, so the
+// header around them is checked before the bytes are taken for a picture: a zeroed reserved pair,
+// a plausible file size, a known DIB header size and a pixel offset inside the file.
+bool looks_like_bmp(std::span<const std::byte> blob, std::size_t at) {
+  if (at + 34 > blob.size()) {
+    return false;
+  }
+  const auto byte_at = [&blob](std::size_t index) { return static_cast<unsigned>(blob[index]); };
+  if (byte_at(at) != 'B' || byte_at(at + 1) != 'M') {
+    return false;
+  }
+  if (le16(blob, at + 6) != 0 || le16(blob, at + 8) != 0) {
+    return false;
+  }
+  const std::uint32_t file_size = le32(blob, at + 2);
+  if (file_size < 34 || file_size > blob.size() - at) {
+    return false;
+  }
+  const std::uint32_t offset = le32(blob, at + 10);
+  if (offset < 26 || offset > file_size) {
+    return false;
+  }
+  const std::uint32_t dib = le32(blob, at + 14);
+  return dib == 12 || dib == 40 || dib == 52 || dib == 56 || dib == 108 || dib == 124;
+}
+
+// The size a picture declares in its own header: the PNG's IHDR, a JPEG's frame header, or a
+// bitmap's DIB header.
 void read_image_size(std::span<const std::byte> image, int* width, int* height) {
   const auto byte_at = [&image](std::size_t at) {
     return at < image.size() ? static_cast<unsigned>(image[at]) : 0u;
@@ -106,6 +133,26 @@ void read_image_size(std::span<const std::byte> image, int* width, int* height) 
     const unsigned h = (byte_at(20) << 24) | (byte_at(21) << 16) | (byte_at(22) << 8) | byte_at(23);
     *width = static_cast<int>(w);
     *height = static_cast<int>(h);
+    return;
+  }
+  // A bitmap's DIB header holds the width and height as 32-bit fields -- 16-bit ones when the
+  // header is the old 12-byte core header -- and a top-down bitmap writes its height negative.
+  if (image.size() >= 26 && byte_at(0) == 'B' && byte_at(1) == 'M') {
+    const unsigned dib = le32(image, 14);
+    int w = 0;
+    int h = 0;
+    if (dib == 12) {
+      w = static_cast<int>(le16(image, 18));
+      h = static_cast<int>(le16(image, 20));
+    } else {
+      w = static_cast<int>(le32(image, 18));
+      h = static_cast<int>(le32(image, 22));
+    }
+    if (h < 0) {
+      h = -h;
+    }
+    *width = w;
+    *height = h;
     return;
   }
   // A JPEG's frame header (SOF0..SOF15, except the four that are not frame headers) carries the
@@ -124,8 +171,9 @@ void read_image_size(std::span<const std::byte> image, int* width, int* height) 
 }
 
 // The impression as a picture, when the DER wraps one instead of a package: a PNG bounded by its
-// IEND chunk, or a JPEG bounded by its end-of-image marker. Anything shorter than a header, or a
-// picture whose size cannot be read, is not one.
+// IEND chunk, a JPEG bounded by its end-of-image marker, or a bitmap bounded by the file size its
+// own header declares. Anything shorter than a header, or a picture whose size cannot be read, is
+// not one.
 std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* width, int* height) {
   static constexpr std::byte kPngSignature[] = {std::byte{0x89}, std::byte{'P'}, std::byte{'N'},
                                                 std::byte{'G'}};
@@ -146,6 +194,8 @@ std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* widt
           break;
         }
       }
+    } else if (looks_like_bmp(blob, at)) {
+      end = at + le32(blob, at + 2);
     }
     if (end <= at) {
       continue;

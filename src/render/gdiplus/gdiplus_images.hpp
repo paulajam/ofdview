@@ -47,7 +47,11 @@ class GdiPlusImages {
   // cleared, so a renderer draws with it immediately and keeps no copy. `encoded` may be empty on a
   // hit -- nothing is decoded a second time -- and a file that cannot be decoded answers nullptr
   // instead of throwing, because a damaged picture must not cost the rest of the page.
-  Gdiplus::Image* get(std::string_view resource_id, std::span<const std::byte> encoded);
+  // `white_is_transparent` asks for the near-white pixels to be dropped while decoding -- a seal
+  // impression's paper -- and is part of the cache key, because the same file keyed and unkeyed is
+  // two different pictures.
+  Gdiplus::Image* get(std::string_view resource_id, std::span<const std::byte> encoded,
+                      bool white_is_transparent = false);
 
   // Drops every decoded picture: what a new document is drawn from, and what keeps the images of
   // the one before it from staying resident. A pointer get() handed out is dangling afterwards.
@@ -65,7 +69,8 @@ class GdiPlusImages {
     std::list<std::string>::iterator order;  // this entry's place in lru_, newest first
   };
 
-  std::unique_ptr<Gdiplus::Image> decode(std::span<const std::byte> encoded) const;
+  std::unique_ptr<Gdiplus::Image> decode(std::span<const std::byte> encoded,
+                                         bool white_is_transparent) const;
   void evict_oldest();
 
   std::size_t budget_bytes_;
