@@ -202,8 +202,12 @@ std::vector<std::byte> make_minimal_ofd_in(std::string_view ns) {
 }
 
 std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_mm,
-                                     float h_mm) {
+                                     float h_mm, std::string_view public_res) {
   const std::string box = "0 0 " + format_real(w_mm) + " " + format_real(h_mm);
+  const std::string resource_reference =
+      public_res.empty()
+          ? std::string()
+          : "<ofd:PublicRes BaseLoc=\"Res\">PublicRes.xml</ofd:PublicRes>";
 
   ZipWriter writer;
   writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " +
@@ -214,7 +218,8 @@ std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_
              std::string(kXmlDeclaration) + "<ofd:Document " +
                  std::string(kOfdNsDeclaration) +
                  "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" + box +
-                 "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+                 "</ofd:PhysicalBox></ofd:PageArea>" + resource_reference +
+                 "</ofd:CommonData><ofd:Pages>"
                  "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
                  "</ofd:Pages></ofd:Document>");
   writer.add("Doc_0/Pages/Page_0/Content.xml",
@@ -222,6 +227,9 @@ std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_
                  std::string(kOfdNsDeclaration) + "><ofd:Area><ofd:PhysicalBox>" + box +
                  "</ofd:PhysicalBox></ofd:Area><ofd:Content>" +
                  std::string(content_children) + "</ofd:Content></ofd:Page>");
+  if (!public_res.empty()) {
+    writer.add("Doc_0/Res/PublicRes.xml", std::string(public_res));
+  }
   return writer.finish();
 }
 

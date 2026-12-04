@@ -15,60 +15,12 @@
 #include <variant>
 #include <vector>
 
+#include "ofd/paint.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/types.hpp"
 #include "pugixml.hpp"
 
 namespace ofd {
-
-// A colour as a content attribute writes it: components in the 0..1 range the file uses
-// (not converted to 8-bit and not clamped) plus a separate opacity.
-struct Color {
-  enum class Kind { Gray, Rgb, Cmyk };
-  Kind kind{Kind::Rgb};
-  float c[4]{0, 0, 0, 0};
-  float alpha{1.0f};
-};
-
-// One stop of a gradient: where it sits along the gradient's own axis, 0 to 1, and its colour.
-struct GradientStop {
-  float position{0};
-  Color color;
-};
-
-// One of CT_Color's gradient children: a linear (`AxialShd`) or concentric (`RadialShd`) ramp.
-// The points and radii are in the object's own frame -- page millimetres measured from the
-// object's `Boundary` origin, which is the space `Boundary` itself is written in -- so a
-// gradient sweeps across the page while the objects it paints stay where they are. `extend`
-// is the schema's 0..3: none, pad, repeat, reflect, with pad (1) the one a reader uses when
-// the attribute is absent.
-struct Gradient {
-  enum class Kind { Axial, Radial };
-  Kind kind{Kind::Axial};
-  std::vector<GradientStop> stops;
-  float start_x{0};
-  float start_y{0};
-  float end_x{0};
-  float end_y{0};
-  // `RadialShd` only: the radius the ramp starts and ends at.
-  float start_radius{0};
-  float end_radius{0};
-  int extend{1};
-};
-
-// A paint: a solid colour, or a gradient. `color` is the solid colour in the first case and the
-// gradient's first stop in the second, so a renderer or a view of the model that cannot draw a
-// gradient still paints the object instead of dropping it.
-struct Paint {
-  Color color;
-  std::optional<Gradient> gradient;
-
-  Paint() = default;
-  // A colour is a paint, so a solid colour reads as one where a paint is expected.
-  Paint(const Color& solid) : color(solid) {}  // NOLINT: implicit on purpose
-  Paint(const Color& solid, std::optional<Gradient> ramp)
-      : color(solid), gradient(std::move(ramp)) {}
-};
 
 // One of an object's `ofd:Clip` regions: a path and the frame it is drawn in.
 //

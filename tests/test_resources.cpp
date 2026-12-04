@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "ofd/package.hpp"
+#include "ofd/color.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/xml.hpp"
 #include "test_framework.hpp"
@@ -148,6 +149,40 @@ TEST(resources_parse_colorspace_gray_rgb_cmyk) {
   CHECK_EQ(broken->bits, 8);
 
   CHECK(resources.color_space("missing") == nullptr);
+}
+
+TEST(resources_read_the_colours_a_drawparam_carries) {
+  // CT_DrawParam holds a FillColor and a StrokeColor, not just the pen's width. A stamp writes its
+  // red there and paints every object in the layer with it.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_res_root(
+      doc,
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"1\"><ofd:FillColor Value=\"255 0 0\"/></ofd:DrawParam>"
+      "<ofd:DrawParam ID=\"2\"><ofd:StrokeColor Value=\"0 0 255\" Alpha=\"128\"/></ofd:DrawParam>"
+      "<ofd:DrawParam ID=\"3\" LineWidth=\"2\"/>"
+      "</ofd:DrawParams>");
+  REQUIRE(root);
+  const ofd::ResourceSet resources = ofd::parse_resources(root);
+
+  const auto red = resources.draw_params.find(std::string("1"));
+  REQUIRE(red != resources.draw_params.end());
+  REQUIRE(red->second.fill_color.has_value());
+  CHECK_EQ(ofd::to_bgra(red->second.fill_color->color), 0xFFFF0000u);
+  CHECK(!red->second.stroke_color.has_value());
+
+  // CT_Color's own Alpha rides along with the colour.
+  const auto blue = resources.draw_params.find(std::string("2"));
+  REQUIRE(blue != resources.draw_params.end());
+  REQUIRE(blue->second.stroke_color.has_value());
+  CHECK_EQ(ofd::to_bgra(blue->second.stroke_color->color), 0x800000FFu);
+
+  // A parameter with no colour children holds none, so nothing is invented for it.
+  const auto plain = resources.draw_params.find(std::string("3"));
+  REQUIRE(plain != resources.draw_params.end());
+  CHECK(!plain->second.fill_color.has_value());
+  CHECK(!plain->second.stroke_color.has_value());
+  CHECK_EQ(plain->second.line_width_mm, 2.0f);
 }
 
 TEST(resources_parse_drawparam_and_multimedia) {

@@ -87,9 +87,11 @@ std::vector<std::byte> make_minimal_ofd(int page_count, float w_mm, float h_mm);
 std::vector<std::byte> make_minimal_ofd_in(std::string_view ns);
 
 // One page of w_mm x h_mm whose Content holds `content_children` -- the XML that sits inside
-// `ofd:Content` -- so a test that paints a page has something on it to look at.
+// `ofd:Content` -- so a test that paints a page has something on it to look at. A non-empty
+// `public_res` is written to `Doc_0/Res/PublicRes.xml` and declared, so the page can reference the
+// fonts, draw parameters and pictures a resource document holds.
 std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_mm = 210.0f,
-                                     float h_mm = 297.0f);
+                                     float h_mm = 297.0f, std::string_view public_res = {});
 
 // One page of w_mm x h_mm that references template page "2" as its Background (or `z_order`)
 // layer, plus that template page's own content. Document.xml declares the TemplatePage with a

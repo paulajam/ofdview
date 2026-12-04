@@ -135,6 +135,15 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
     真实文件（`施工许可证.ofd`）把整页内容放在 `Layer > PageBlock > PageBlock > PageBlock` 里，
     所以取对象时必须向下递归容器，否则整页空白。`PageBlock` 在 schema 里没有 `Boundary`，
     位于 `Layer` 内部时只做分组、不产生裁剪。
+  - **绘制参数带颜色**：`CT_DrawParam` 不只有 `LineWidth`/`DashPattern`，还有 `FillColor`/`StrokeColor`
+    两个子元素和 `Relative`（指向基参数）。`draw_param_ref.ofd` 的印章把整个图层的红色写在
+    `Layer@DrawParam` 指向的参数里，文字自己不带 `FillColor`——只读线宽就会把印章文字画成黑色。
+    现在的取值顺序是：对象自己的颜色 → 对象 `DrawParam` 引用的参数 → 图层 `DrawParam` 指向的参数 →
+    （路径）默认黑色描边；`Relative` 逐级向上找，最多 32 跳以免环。
+  - **路径的填充色不随便继承**：`CT_Path` 的 `Fill` 默认是 `false`（`Stroke` 默认 `true`），所以
+    没有写 `Fill="true"` 的路径只描边。印章的双圈就是这样的路径：如果把 `DrawParam` 的填充色借给它，
+    整个圆环会被填成实心红饼。填充色只在路径自己写了 `Fill="true"` 时从参数继承；描边色总是继承，
+    除非 `Stroke="false"`。
   - **`Res` 里每张表都可以重复**：`CT_Res` 是 `maxOccurs="unbounded"` 的 choice，生成器常常
     一张图一个 `MultiMedias`、一个字一个 `Fonts`。只读第一张表会丢掉后面所有条目
     （`施工许可证.ofd` 三张 `MultiMedias` 只读到一张）。

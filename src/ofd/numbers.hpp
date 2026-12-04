@@ -20,6 +20,31 @@ constexpr bool is_space(char c) {
 
 }  // namespace numbers
 
+// One number read in full: false when the text is empty or carries trailing characters, which is how
+// "0.5mm" is rejected instead of read as 0.5. std::from_chars also accepts the "inf" and "nan"
+// spellings, which are not numbers this layer can use -- a NaN coordinate would survive any later
+// clamp -- so non-finite values are rejected here.
+inline bool parse_real(std::string_view text, float& out) {
+  const char* const first = text.data();
+  const char* const last = first + text.size();
+  if (first == last) {
+    return false;
+  }
+  const std::from_chars_result result = std::from_chars(first, last, out);
+  return result.ec == std::errc{} && result.ptr == last && std::isfinite(out);
+}
+
+// One integer read in full, with the same rule as parse_real().
+inline bool parse_int(std::string_view text, int& out) {
+  const char* const first = text.data();
+  const char* const last = first + text.size();
+  if (first == last) {
+    return false;
+  }
+  const std::from_chars_result result = std::from_chars(first, last, out);
+  return result.ec == std::errc{} && result.ptr == last;
+}
+
 // Whitespace-separated reals, each token read in full and required to be finite: "1 2.5 -3"
 // yields three values, "0.5mm" or "1e999" yields none and clears `out`. An all-or-nothing
 // answer keeps a caller from acting on half a box or half a matrix.

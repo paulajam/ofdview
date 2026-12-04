@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "ofd/numbers.hpp"
 #include "ofd/package.hpp"
 #include "ofd/path.hpp"
 #include "ofd/xml.hpp"
@@ -50,20 +51,6 @@ bool attr_is_true(pugi::xml_node n, std::string_view local) {
 
 // Reads the whole of `text` as a number; false when it is empty or carries trailing
 // characters, which is how "0.5mm" is rejected instead of read as 0.5.
-bool parse_int(std::string_view text, int& out) {
-  const char* const first = text.data();
-  const char* const last = first + text.size();
-  const std::from_chars_result result = std::from_chars(first, last, out);
-  return result.ec == std::errc{} && result.ptr == last;
-}
-
-bool parse_real(std::string_view text, float& out) {
-  const char* const first = text.data();
-  const char* const last = first + text.size();
-  const std::from_chars_result result = std::from_chars(first, last, out);
-  return result.ec == std::errc{} && result.ptr == last;
-}
-
 // The colour model of a Type attribute, matched case-insensitively. Everything this
 // viewer does not know -- including an absent Type -- reads as gray.
 ColorSpaceType color_space_type(std::string_view type) {
@@ -138,6 +125,11 @@ void parse_draw_params(pugi::xml_node res_root, ResourceSet& out) {
         param.line_width_mm = line_width;
       }
       param.dash_pattern = attr_string(node, "DashPattern");
+      // The two colours are child elements of the parameter, read by the one reader that knows
+      // how a CT_Color is spelled: a stamp writes its red here and paints the whole layer with it.
+      param.fill_color = read_paint(node, "FillColor");
+      param.stroke_color = read_paint(node, "StrokeColor");
+      param.relative = attr_string(node, "Relative");
       out.draw_params[param.id] = std::move(param);
     }
   }

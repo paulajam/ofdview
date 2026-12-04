@@ -13,10 +13,12 @@
 // back to its default. A document that references an entry the tables do not hold is the
 // content layer's problem to report, not an error of opening the package.
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
+#include "ofd/paint.hpp"
 #include "pugixml.hpp"
 
 namespace ofd {
@@ -54,6 +56,15 @@ struct DrawParamRes {
   std::string id;
   float line_width_mm{0.353f};
   std::string dash_pattern;
+  // CT_DrawParam's own two colours: what an object in the layer paints and strokes with when it
+  // names no colour of its own. Unset when the parameter carries none, so the search goes on to
+  // `relative` and then to the object's default.
+  std::optional<Paint> fill_color;
+  std::optional<Paint> stroke_color;
+  // CT_DrawParam's `Relative`: the parameter this one stands on. Whatever this one leaves out --
+  // a colour, and in the schema the pen's join, cap and miter limit too -- comes from there, and
+  // that one may stand on a third. A chain that loops finds nothing.
+  std::string relative;
 };
 
 // One `ofd:MultiMedia` entry. `media_file` is the package-relative entry name of the file

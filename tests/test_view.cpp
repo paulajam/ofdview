@@ -776,6 +776,58 @@ TEST(view_leaves_a_seal_picture_with_its_own_alpha_alone) {
   CHECK(inside[2] > 250);
 }
 
+TEST(view_paints_text_in_the_colour_a_draw_param_names) {
+  // The stamp in draw_param_ref.ofd: a layer names a draw parameter whose FillColor is red, and the
+  // text in it has no colour of its own. Read as black, the whole stamp text is the wrong colour.
+  const std::string res = ofd::test::ofd_res_xml(
+      "<ofd:Fonts><ofd:Font ID=\"1\" FontName=\"Segoe UI\" FamilyName=\"Segoe UI\"/>"
+      "</ofd:Fonts>"
+      "<ofd:DrawParams><ofd:DrawParam ID=\"2\"><ofd:FillColor Value=\"255 0 0\"/>"
+      "</ofd:DrawParam></ofd:DrawParams>");
+  const std::string page =
+      "<ofd:Layer ID=\"3\" DrawParam=\"2\">"
+      "<ofd:TextObject ID=\"4\" Boundary=\"20 20 120 25\" Font=\"1\" Size=\"18\">"
+      "<ofd:TextCode X=\"0\" Y=\"18\">INVOICE STAMP</ofd:TextCode></ofd:TextObject></ofd:Layer>";
+  const TemporaryPackage package(ofd::test::make_page_ofd(page, 210.0f, 140.0f, res));
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+  REQUIRE(bitmap.width > 0);
+
+  // Every pixel the text inks must be red ink, not one of them a neutral grey: an antialiased
+  // edge of red over white is still red-dominant, while black text has three equal channels.
+  int red_ink = 0;
+  int neutral_ink = 0;
+  for (int y = 0; y < bitmap.height; ++y) {
+    for (int x = 0; x < bitmap.width; ++x) {
+      const std::uint8_t* pixel = bitmap.at(x, y);
+      if (pixel == nullptr) {
+        continue;
+      }
+      const int blue = pixel[0];
+      const int green = pixel[1];
+      const int red = pixel[2];
+      const int lightest = red > green ? (red > blue ? red : blue) : (green > blue ? green : blue);
+      const int darkest = red < green ? (red < blue ? red : blue) : (green < blue ? green : blue);
+      if (darkest > 250) {
+        continue;  // paper
+      }
+      if (lightest - darkest < 12 && lightest < 200) {
+        ++neutral_ink;
+      } else if (red == lightest && red - green > 10 && red - blue > 10) {
+        ++red_ink;
+      }
+    }
+  }
+  CHECK(neutral_ink == 0);
+  CHECK(red_ink > 40);
+}
+
 TEST(view_keys_out_the_paper_of_a_bitmap_seal) {
   // A seal impression is scanned on white paper, and the paper is not part of the stamp: drawn
   // opaquely it lays a white box over whatever it was stamped on. The reference rendering of

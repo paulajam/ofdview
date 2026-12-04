@@ -459,6 +459,156 @@ TEST(content_collects_objects_nested_inside_a_layer_pageblock) {
   CHECK(!page.layers[0].clip.has_value());
 }
 
+// CT_DrawParam carries a FillColor and a StrokeColor, and a layer that names one gives those
+// colours to the objects in it. A stamp is written this way: the ring, the star and the curved text
+// all take the red the layer's draw parameter names, and a reader that only reads the width paints
+// the text black.
+TEST(content_text_takes_the_colour_of_the_layer_draw_param) {
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:DrawParams><ofd:DrawParam ID=\"2\"><ofd:FillColor Value=\"255 0 0\"/></ofd:DrawParam>"
+      "<ofd:DrawParam ID=\"3\"><ofd:FillColor Value=\"0 128 0\"/></ofd:DrawParam>"
+      "</ofd:DrawParams>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer ID=\"1\" DrawParam=\"2\">"
+      "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"7\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">a</ofd:TextCode></ofd:TextObject>"
+      // Its own FillColor beats the layer's draw parameter.
+      "<ofd:TextObject ID=\"3\" Font=\"1\" Size=\"7\" FillColor=\"0 0 255\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">b</ofd:TextCode></ofd:TextObject>"
+      // Its own draw parameter beats the layer's, and a `Color` element is a fill too.
+      "<ofd:TextObject ID=\"4\" Font=\"1\" Size=\"7\" DrawParam=\"3\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">c</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+  const ofd::TextObject* inherited = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(ofd::to_bgra(inherited->fill.color), 0xFFFF0000u);
+
+  const ofd::TextObject* own_colour = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(own_colour != nullptr);
+  CHECK_EQ(ofd::to_bgra(own_colour->fill.color), 0xFF0000FFu);
+
+  const ofd::TextObject* own_param = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(own_param != nullptr);
+  CHECK_EQ(ofd::to_bgra(own_param->fill.color), 0xFF008000u);
+}
+
+// A draw parameter can stand on another one: `Relative` names the base, and whatever the parameter
+// itself leaves out comes from it. The base itself may stand on a third.
+TEST(content_draw_param_relative_supplies_what_is_unset) {
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"1\"><ofd:FillColor Value=\"255 0 0\"/>"
+      "<ofd:StrokeColor Value=\"0 0 255\"/></ofd:DrawParam>"
+      "<ofd:DrawParam ID=\"2\" Relative=\"1\" LineWidth=\"2\"/>"
+      "<ofd:DrawParam ID=\"3\" Relative=\"2\"><ofd:StrokeColor Value=\"0 255 0\"/></ofd:DrawParam>"
+      // A cycle must not spin: the lookups all answer, and nothing is found.
+      "<ofd:DrawParam ID=\"4\" Relative=\"5\"/><ofd:DrawParam ID=\"5\" Relative=\"4\"/>"
+      "</ofd:DrawParams>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer ID=\"1\" DrawParam=\"2\">"
+      "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"7\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">a</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>"
+      "<ofd:Layer ID=\"2\" DrawParam=\"3\">"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>"
+      "<ofd:Layer ID=\"3\" DrawParam=\"4\">"
+      "<ofd:TextObject ID=\"4\" Font=\"1\" Size=\"7\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">b</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  // Layer 1 names a parameter with no colours of its own: the base's red and blue answer.
+  const ofd::TextObject* inherited = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(ofd::to_bgra(inherited->fill.color), 0xFFFF0000u);
+
+  // The path takes both colours through the chain, the one its own parameter sets winning.
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 1, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->stroke.has_value());
+  CHECK_EQ(ofd::to_bgra(path->stroke->color), 0xFF00FF00u);
+
+  // Two parameters that stand on each other find nothing, and the text stays black.
+  const ofd::TextObject* cycle = object_at<ofd::TextObject>(page, 2, 0);
+  REQUIRE(cycle != nullptr);
+  CHECK_EQ(ofd::to_bgra(cycle->fill.color), 0xFF000000u);
+}
+
+// A path with no stroke colour of its own takes the draw parameter's, which is what the schema's
+// `Relative` and the layer attribute are for. Its fill is a different matter: CT_Path's `Fill`
+// defaults to false, so a path that writes neither a fill colour nor the flag is the pen stroke it
+// looks like -- the rings of a stamp -- and only a path that asks to be filled takes the fill.
+TEST(content_path_takes_its_colours_from_the_draw_param) {
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:DrawParams><ofd:DrawParam ID=\"2\">"
+      "<ofd:FillColor Value=\"255 0 0\"/><ofd:StrokeColor Value=\"0 0 255\"/>"
+      "</ofd:DrawParam></ofd:DrawParams>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer ID=\"1\" DrawParam=\"2\">"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\"/>"
+      "<ofd:PathObject ID=\"4\" Data=\"M 0 0 L 1 1\" Stroke=\"false\" Fill=\"true\"/>"
+      "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\" FillColor=\"0 255 0\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  // A plain path: stroked with the parameter's blue, and not filled, because it never asked to be.
+  const ofd::PathObject* plain = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(plain != nullptr);
+  REQUIRE(plain->stroke.has_value());
+  CHECK_EQ(ofd::to_bgra(plain->stroke->color), 0xFF0000FFu);
+  CHECK(!plain->fill.has_value());
+
+  // `Fill="true"`: the parameter's red is the fill.
+  const ofd::PathObject* asked = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(asked != nullptr);
+  REQUIRE(asked->fill.has_value());
+  CHECK_EQ(ofd::to_bgra(asked->fill->color), 0xFFFF0000u);
+  REQUIRE(asked->stroke.has_value());
+
+  // `Stroke="false"` takes the inherited stroke away; the fill stays.
+  const ofd::PathObject* unstroked = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(unstroked != nullptr);
+  CHECK(!unstroked->stroke.has_value());
+  REQUIRE(unstroked->fill.has_value());
+
+  // A colour of its own wins over anything inherited; with no fill flag it is still not filled,
+  // which is what every real invoice path looks like.
+  const ofd::PathObject* own_fill = object_at<ofd::PathObject>(page, 0, 3);
+  REQUIRE(own_fill != nullptr);
+  REQUIRE(own_fill->fill.has_value());
+  CHECK_EQ(ofd::to_bgra(own_fill->fill->color), 0xFF00FF00u);
+}
+
 TEST(content_resolves_drawparam_reference) {
   pugi::xml_document res_doc;
   const pugi::xml_node res_root = parse_res_root(

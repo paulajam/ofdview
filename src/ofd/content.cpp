@@ -1,6 +1,7 @@
 #include "ofd/content.hpp"
 
 #include "ofd/numbers.hpp"
+#include "ofd/paint.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -34,30 +35,6 @@ bool ascii_iequals(std::string_view a, std::string_view b) {
 
 bool is_space(char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-// Reads the whole of `text` as a number; false when it is empty or carries trailing
-// characters, which is how "0.5mm" is rejected instead of read as 0.5. std::from_chars also
-// accepts the "inf" and "nan" spellings, which are not numbers this layer can use: a NaN
-// coordinate would survive any later clamp, so non-finite values are rejected here.
-bool parse_real(std::string_view text, float& out) {
-  const char* const first = text.data();
-  const char* const last = first + text.size();
-  if (first == last) {
-    return false;
-  }
-  const std::from_chars_result result = std::from_chars(first, last, out);
-  return result.ec == std::errc{} && result.ptr == last && std::isfinite(out);
-}
-
-bool parse_int(std::string_view text, int& out) {
-  const char* const first = text.data();
-  const char* const last = first + text.size();
-  if (first == last) {
-    return false;
-  }
-  const std::from_chars_result result = std::from_chars(first, last, out);
-  return result.ec == std::errc{} && result.ptr == last;
 }
 
 // Whitespace-separated numbers; false -- with `out` left empty -- as soon as one token is
@@ -213,258 +190,33 @@ void read_clips(pugi::xml_node n, std::vector<ClipArea>& out) {
   }
 }
 
-int hex_digit(char c) {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
-  }
-  if (c >= 'a' && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  if (c >= 'A' && c <= 'F') {
-    return c - 'A' + 10;
-  }
-  return -1;
+// `Fill="false"`/`Stroke="false"`: OFD keeps the colour in the file and switches the paint off,
+// and such a unit must not be painted -- not with a colour of its own, and not with the one its
+// draw parameter or its layer would lend it.
+bool paint_off(pugi::xml_node n, std::string_view flag_attr) {
+  const std::optional<std::string_view> flag = xml::attr(n, flag_attr);
+  return flag && (ascii_iequals(*flag, "false") || *flag == "0");
 }
 
-// `#RRGGBB`, and the `#RGB` shorthand whose digits are repeated (0xF -> 0xFF).
-bool parse_hex_color(std::string_view text, Color& out) {
-  if (text.size() != std::size_t{7} && text.size() != std::size_t{4}) {
-    return false;
-  }
-  const bool doubled = text.size() == std::size_t{7};
-  int channels[3] = {0, 0, 0};
-  std::size_t offset = 1;
-  for (int channel = 0; channel < 3; ++channel) {
-    int value = 0;
-    for (int digit = 0; digit < (doubled ? 2 : 1); ++digit) {
-      const int nibble = hex_digit(text[offset++]);
-      if (nibble < 0) {
-        return false;
-      }
-      value = value * 16 + nibble;
+// One of the two colours a paint parameter carries, following `Relative` to the parameter it
+// stands on: a document that shares one colour between several pens writes the colour once, in
+// the base. Bounded, because two parameters may name each other.
+std::optional<Paint> draw_param_paint(const DrawParamRes* param, const ResourceSet& resources,
+                                      bool fill) {
+  // The chain a document can write is short; the bound is what keeps a loop from spinning.
+  constexpr int kMaxDrawParamHops = 32;
+  for (int hop = 0; param != nullptr && hop < kMaxDrawParamHops; ++hop) {
+    const std::optional<Paint>& color = fill ? param->fill_color : param->stroke_color;
+    if (color) {
+      return color;
     }
-    channels[channel] = doubled ? value : value * 17;
-  }
-  out.kind = Color::Kind::Rgb;
-  out.c[0] = static_cast<float>(channels[0]) / 255.0f;
-  out.c[1] = static_cast<float>(channels[1]) / 255.0f;
-  out.c[2] = static_cast<float>(channels[2]) / 255.0f;
-  return true;
-}
-
-// One component written as hex, `#ee` or `#0`: some generators write every component that way
-// instead of a decimal number, and a whole colour as `#ee #20 #25`.
-bool parse_hex_component(std::string_view token, float& out) {
-  if (token.size() < std::size_t{2} || token.size() > std::size_t{3} || token.front() != '#') {
-    return false;
-  }
-  int value = 0;
-  for (std::size_t index = 1; index < token.size(); ++index) {
-    const int nibble = hex_digit(token[index]);
-    if (nibble < 0) {
-      return false;
-    }
-    value = value * 16 + nibble;
-  }
-  // `#0` is the one-digit form, repeated the way `#RGB` is: 0x0 -> 0x00, 0xF -> 0xFF.
-  out = static_cast<float>(token.size() == std::size_t{2} ? value * 17 : value);
-  return true;
-}
-
-// The OFD list form: one number is gray, `r g b` is RGB and `c m y k` is CMYK, one 0..1
-// component per number. Each component may also be written as hex (`#ee`, `#0`), which is how
-// one document writes its whole palette. The component count is what decides the model: the ColorSpace a colour
-// object names is parsed into the resource tables but never consulted (see the README's known
-// limitations), so a one-component colour has to be read as the gray it is rather than as an RGB
-// triple with no components.
-bool parse_list_color(std::string_view text, Color& out) {
-  std::vector<float> values;
-  // Hex components come first: `parse_real_list` would reject the '#', and they carry the
-  // 8-bit scale whether or not any component is above 1.
-  bool hexed = false;
-  {
-    std::size_t index = 0;
-    while (index < text.size()) {
-      while (index < text.size() && is_space(text[index])) {
-        ++index;
-      }
-      if (index >= text.size()) {
-        break;
-      }
-      std::size_t end = index;
-      while (end < text.size() && !is_space(text[end])) {
-        ++end;
-      }
-      const std::string_view token = text.substr(index, end - index);
-      float value = 0.0f;
-      if (token.front() == '#') {
-        if (!parse_hex_component(token, value)) {
-          return false;
-        }
-        hexed = true;
-        values.push_back(value);
-      } else {
-        float number = 0.0f;
-        if (hexed || !parse_real(token, number)) {
-          return false;
-        }
-        values.push_back(number);
-      }
-      index = end;
-    }
-  }
-  if (values.empty()) {
-    return false;
-  }
-  if (values.size() == std::size_t{1}) {
-    out.kind = Color::Kind::Gray;
-  } else if (values.size() == std::size_t{3}) {
-    out.kind = Color::Kind::Rgb;
-  } else if (values.size() == std::size_t{4}) {
-    out.kind = Color::Kind::Cmyk;
-  } else {
-    return false;
-  }
-  // Components above 1 are 8-bit channels, not 0..1 fractions: a real e-invoice writes
-  // `156 82 35` for the brown it uses. The object's ColorSpace is deliberately not
-  // consulted -- the invoice references an ID its package does not even declare -- so the
-  // range of the numbers is what says which of the two spellings this is.
-  const bool eight_bit = hexed || std::any_of(values.begin(), values.end(),
-                                              [](float value) { return value > 1.0f; });
-  for (std::size_t index = 0; index < values.size(); ++index) {
-    out.c[index] = eight_bit ? std::clamp(values[index] / 255.0f, 0.0f, 1.0f) : values[index];
-  }
-  return true;
-}
-
-// One colour attribute value. A value that is neither hex nor a component list falls back to
-// opaque black, so an unreadable colour shows up as black ink instead of dropping the object
-// that carries it.
-Color parse_color(std::string_view text) {
-  Color color;
-  // A whole colour in hex (`#RRGGBB`, `#RGB`) or a component list, whose components may each be
-  // hex too (`#ee #20 #25`). The whole-colour form is tried first; the list handles the rest.
-  const bool parsed = !text.empty() && text.front() == '#' && parse_hex_color(text, color)
-                          ? true
-                          : parse_list_color(text, color);
-  return parsed ? color : Color{};
-}
-
-// The `Value` of a `FillColor`/`StrokeColor`/`Color` child element, which is how OFD writes
-// a paint when the object also names its ColorSpace. A real e-invoice carries every colour
-// this way, so an attribute-only reader would paint the whole page black.
-//
-// CT_Color's own `Alpha` is read from the same element and multiplies the object's: a
-// document that writes `<ofd:StrokeColor Value="0 0 0" Alpha="0"/>` has taken that stroke
-// out, and painting it would show a line its author removed.
-std::optional<Paint> paint_color(pugi::xml_node n, std::string_view local);
-
-// The two numbers of a `StartPoint`/`EndPoint`, in the object's own frame.
-bool read_point(pugi::xml_node n, std::string_view local, float& x, float& y) {
-  const std::optional<std::string_view> text = xml::attr(n, local);
-  std::vector<float> values;
-  if (!text || !parse_real_list(*text, values) || values.size() != std::size_t{2}) {
-    return false;
-  }
-  x = values[0];
-  y = values[1];
-  return true;
-}
-
-// The stops of a gradient: one `ofd:Segment` per stop, each with a `Position` and a `Color`
-// child. A segment whose position or colour cannot be read is dropped rather than shifting
-// every stop after it, and a gradient left with fewer than two stops is not a ramp.
-void read_segments(pugi::xml_node gradient_node, Gradient& out) {
-  for (const pugi::xml_node segment : xml::children(gradient_node, xml::kOfdNs, "Segment")) {
-    float position = 0.0f;
-    const std::optional<std::string_view> at = xml::attr(segment, "Position");
-    if (at && !parse_real(*at, position)) {
-      continue;
-    }
-    const std::optional<Paint> color = paint_color(segment, "Color");
-    if (!color) {
-      continue;
-    }
-    out.stops.push_back(GradientStop{position, color->color});
-  }
-}
-
-// CT_Color's gradient children. `AxialShd` is a linear ramp between two points and `RadialShd`
-// a circular one between two radii; a `GouraudShd` or a `Pattern` this viewer cannot draw is
-// left alone, so the colour element keeps its solid fallback instead of the whole paint
-// disappearing. Everything this build cannot place exactly is a limit, not an error.
-std::optional<Gradient> read_gradient(pugi::xml_node color_element) {
-  for (const pugi::xml_node node : {xml::child(color_element, xml::kOfdNs, "AxialShd"),
-                                    xml::child(color_element, xml::kOfdNs, "RadialShd")}) {
-    if (!node) {
-      continue;
-    }
-    Gradient gradient;
-    gradient.kind = xml::local_name(node) == "RadialShd" ? Gradient::Kind::Radial
-                                                        : Gradient::Kind::Axial;
-    if (!read_point(node, "StartPoint", gradient.start_x, gradient.start_y) ||
-        !read_point(node, "EndPoint", gradient.end_x, gradient.end_y)) {
+    if (param->relative.empty()) {
       return std::nullopt;
     }
-    int extend = 0;
-    const std::optional<std::string_view> extend_attr = xml::attr(node, "Extend");
-    if (extend_attr && parse_int(*extend_attr, extend) && extend >= 0 && extend <= 3) {
-      gradient.extend = extend;
-    }
-    if (gradient.kind == Gradient::Kind::Radial) {
-      read_real_attr(node, "StartRadius", gradient.start_radius);
-      read_real_attr(node, "EndRadius", gradient.end_radius);
-    }
-    read_segments(node, gradient);
-    if (gradient.stops.size() < std::size_t{2}) {
-      return std::nullopt;
-    }
-    return gradient;
+    const auto found = resources.draw_params.find(param->relative);
+    param = found == resources.draw_params.end() ? nullptr : &found->second;
   }
   return std::nullopt;
-}
-
-std::optional<Paint> paint_color(pugi::xml_node n, std::string_view local) {
-  const std::optional<std::string_view> attribute = xml::attr(n, local);
-  if (attribute && !attribute->empty()) {
-    return Paint{parse_color(*attribute), std::nullopt};
-  }
-  const pugi::xml_node element = xml::child(n, xml::kOfdNs, local);
-  if (!element) {
-    return std::nullopt;
-  }
-  if (const std::optional<Gradient> gradient = read_gradient(element)) {
-    // The first stop is the paint's solid fallback: a renderer that cannot draw the ramp
-    // still paints the object in the colour the gradient starts with.
-    return Paint{gradient->stops.front().color, gradient};
-  }
-  const std::optional<std::string_view> value = xml::attr(element, "Value");
-  if (!value || value->empty()) {
-    return std::nullopt;
-  }
-  Color color = parse_color(*value);
-  int alpha = 0;
-  const std::optional<std::string_view> alpha_attr = xml::attr(element, "Alpha");
-  if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
-    color.alpha *= static_cast<float>(alpha) / 255.0f;
-  }
-  return Paint{color, std::nullopt};
-}
-
-// A paint attribute (`StrokeColor`, `FillColor`) together with the boolean that switches it
-// off. OFD writes `Fill="false"` on a path that only strokes and keeps the colour attribute
-// in the file, and such a path must not be filled.
-std::optional<Paint> paint_of(pugi::xml_node n, std::string_view color_attr,
-                              std::string_view flag_attr) {
-  std::optional<Paint> color = paint_color(n, color_attr);
-  if (!color) {
-    return std::nullopt;
-  }
-  const std::optional<std::string_view> flag = xml::attr(n, flag_attr);
-  if (flag && (ascii_iequals(*flag, "false") || *flag == "0")) {
-    return std::nullopt;
-  }
-  return color;
 }
 
 // `Cap` and `Join` name the end-cap and corner styles; this layer only distinguishes the
@@ -474,14 +226,37 @@ bool attr_is_round(pugi::xml_node n, std::string_view local) {
   return text && ascii_iequals(*text, "Round");
 }
 
-// The text colour: OFD writes it as `FillColor`, with `Color` as the spelling some
-// generators use. Without either, text paints opaque black.
-Paint text_fill(pugi::xml_node n) {
-  if (const std::optional<Paint> fill = paint_color(n, "FillColor")) {
+// The draw parameter a unit takes its style from: its own `DrawParam` -- or the `DrawParamID`
+// spelling some generators use -- when it carries one, and otherwise the one its layer declares,
+// since CT_Layer carries the attribute too and the schema's intent is that a layer sets the style
+// of the objects in it. A reference the tables cannot resolve answers nothing rather than the
+// layer's: the document named a parameter, and standing in another one for it would paint a
+// colour its author did not write.
+const DrawParamRes* object_draw_param(pugi::xml_node n, const ResourceSet& resources,
+                                     const DrawParamRes* inherited) {
+  for (const std::string_view spelling : {"DrawParam", "DrawParamID"}) {
+    const std::string id = attr_string(n, spelling);
+    if (!id.empty()) {
+      const auto found = resources.draw_params.find(id);
+      return found == resources.draw_params.end() ? nullptr : &found->second;
+    }
+  }
+  return inherited;
+}
+
+// The text colour: OFD writes it as `FillColor`, with `Color` as the spelling some generators use,
+// and a text with neither takes the colour of the draw parameter it answers to -- its own, or the
+// one its layer declares. A stamp leans on this: the red of the ring, the star and the curved text
+// is written once, in the layer's draw parameter. Without any of them text paints opaque black.
+Paint text_fill(pugi::xml_node n, const DrawParamRes* draw_param, const ResourceSet& resources) {
+  if (const std::optional<Paint> fill = read_paint(n, "FillColor")) {
     return *fill;
   }
-  if (const std::optional<Paint> color = paint_color(n, "Color")) {
+  if (const std::optional<Paint> color = read_paint(n, "Color")) {
     return *color;
+  }
+  if (const std::optional<Paint> inherited = draw_param_paint(draw_param, resources, true)) {
+    return *inherited;
   }
   return Paint{};
 }
@@ -508,13 +283,14 @@ TextCode parse_text_code(pugi::xml_node n) {
   return code;
 }
 
-TextObject parse_text_object(pugi::xml_node n) {
+TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
+                             const DrawParamRes* inherited) {
   TextObject text;
   text.id = attr_string(n, "ID");
   text.font_id = attr_string(n, "Font");
   text.boundary = boundary_of(n).value_or(BBox{});
   read_real_attr(n, "Size", text.size_mm);
-  text.fill = text_fill(n);
+  text.fill = text_fill(n, object_draw_param(n, resources, inherited), resources);
   // CT_Text's own weight and slant. 600 is where weight stops being regular, which is the
   // usual reading of the 400-700 pairs OFD generators emit.
   int weight = 0;
@@ -542,21 +318,6 @@ TextObject parse_text_object(pugi::xml_node n) {
   return text;
 }
 
-// The draw parameter a path takes its stroke style from: its own `DrawParam` -- or the
-// `DrawParamID` spelling some generators use -- when it carries one, and otherwise the one
-// its layer declares, since CT_Layer carries the attribute too and the schema's intent is
-// that a layer sets the style of the objects in it.
-const DrawParamRes* path_draw_param(pugi::xml_node n, const ResourceSet& resources,
-                                    const DrawParamRes* inherited) {
-  for (const std::string_view spelling : {"DrawParam", "DrawParamID"}) {
-    const std::string id = attr_string(n, spelling);
-    if (!id.empty()) {
-      const auto found = resources.draw_params.find(id);
-      return found == resources.draw_params.end() ? nullptr : &found->second;
-    }
-  }
-  return inherited;
-}
 
 PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
                              const DrawParamRes* inherited) {
@@ -571,7 +332,7 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
   }
   const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
   float line_width = 0.0f;
-  const DrawParamRes* const draw_param = path_draw_param(n, resources, inherited);
+  const DrawParamRes* const draw_param = object_draw_param(n, resources, inherited);
   if (width && parse_real(*width, line_width)) {
     path.line_width_mm = line_width;
   } else if (draw_param != nullptr) {
@@ -579,18 +340,31 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
     // an absent or unknown reference leaves the OFD default of 1 pt (0.353 mm) in place.
     path.line_width_mm = draw_param->line_width_mm;
   }
-  path.stroke = paint_of(n, "StrokeColor", "Stroke");
-  path.fill = paint_of(n, "FillColor", "Fill");
+  // The path's own colours come first; without one it takes the draw parameter's, which is how a
+  // stamp writes one red for the whole impression. The stroke is inherited the way a pen is --
+  // CT_Path strokes unless `Stroke="false"` -- but the fill only when the path asks to be filled.
+  // CT_Path's `Fill` defaults to false, so a path with no fill colour and no flag is the pen
+  // stroke it looks like: lending it the parameter's colour would fill the ring of a stamp solid.
+  path.stroke = read_paint(n, "StrokeColor");
+  if (!path.stroke) {
+    path.stroke = draw_param_paint(draw_param, resources, false);
+  }
+  if (paint_off(n, "Stroke")) {
+    path.stroke.reset();
+  }
+  path.fill = read_paint(n, "FillColor");
+  if (!path.fill && attr_is_true(n, "Fill")) {
+    path.fill = draw_param_paint(draw_param, resources, true);
+  }
+  if (paint_off(n, "Fill")) {
+    path.fill.reset();
+  }
   // A path with no colour at all is still visible in every reader: it is stroked in the
   // default ink. Real e-invoices lean on this -- the circled symbol before a capital amount is
   // one such path -- and dropping it silently leaves a gap in the line. `Stroke="false"` still
   // wins, and a path that declares a fill keeps its stroke absent.
-  if (!path.stroke && !path.fill) {
-    const std::optional<std::string_view> stroke_flag = xml::attr(n, "Stroke");
-    const bool stroked = !stroke_flag || !(ascii_iequals(*stroke_flag, "false") || *stroke_flag == "0");
-    if (stroked) {
-      path.stroke = Paint{};
-    }
+  if (!path.stroke && !path.fill && !paint_off(n, "Stroke")) {
+    path.stroke = Paint{};
   }
   path.dash_pattern = attr_string(n, "DashPattern");
   if (path.dash_pattern.empty() && draw_param != nullptr) {
@@ -655,7 +429,7 @@ void collect_objects(pugi::xml_node parent, Layer& layer, const DrawParamRes* in
       continue;
     }
     if (local == "TextObject") {
-      layer.objects.emplace_back(parse_text_object(child));
+      layer.objects.emplace_back(parse_text_object(child, resources, inherited));
     } else if (local == "PathObject") {
       layer.objects.emplace_back(parse_path_object(child, resources, inherited));
     } else if (local == "ImageObject") {
