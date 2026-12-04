@@ -1,6 +1,7 @@
 #include "ofd/resources.hpp"
 
 #include <charconv>
+#include <optional>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -35,6 +36,16 @@ bool ascii_iequals(std::string_view a, std::string_view b) {
 // An attribute as an owned string, an absent one as empty.
 std::string attr_string(pugi::xml_node n, std::string_view local) {
   return std::string(xml::attr(n, local).value_or(""));
+}
+
+// A boolean attribute as OFD writes it: "true" or "false" in any case, and 1 or 0, which is
+// what an XML schema boolean is allowed to be. Anything else is the default, false.
+bool attr_is_true(pugi::xml_node n, std::string_view local) {
+  const std::optional<std::string_view> text = xml::attr(n, local);
+  if (!text) {
+    return false;
+  }
+  return ascii_iequals(*text, "true") || *text == "1";
 }
 
 // Reads the whole of `text` as a number; false when it is empty or carries trailing
@@ -75,7 +86,15 @@ void parse_fonts(pugi::xml_node res_root, std::string_view res_dir, ResourceSet&
     }
     font.font_name = attr_string(node, "FontName");
     font.family_name = attr_string(node, "FamilyName");
-    const std::string base_loc = attr_string(node, "BaseLoc");
+    font.bold = attr_is_true(node, "Bold");
+    font.italic = attr_is_true(node, "Italic");
+    // CT_Font names its file with a FontFile child element, which is what generators write;
+    // BaseLoc is the attribute spelling some of them use instead. The file is relative to
+    // the Res document's BaseLoc directory, like every other BaseLoc here.
+    std::string base_loc = xml::text(xml::child(node, xml::kOfdNs, "FontFile"));
+    if (base_loc.empty()) {
+      base_loc = attr_string(node, "BaseLoc");
+    }
     if (!base_loc.empty()) {
       font.base_loc = package_path(res_dir, base_loc);
     }

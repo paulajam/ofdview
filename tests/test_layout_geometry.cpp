@@ -158,6 +158,43 @@ TEST(layout_path_fill_and_stroke_both) {
   CHECK(!bare_item->stroke.has_value());
 }
 
+TEST(layout_even_odd_rule_reaches_the_path_item) {
+  PathObject even_odd = path_object("M 0 0 L 1 0 L 1 1 Z M 0.2 0.2 L 0.8 0.2 L 0.8 0.8 Z");
+  even_odd.even_odd = true;
+  PathObject non_zero = path_object("M 0 0 L 1 0 L 1 1 Z");
+  non_zero.even_odd = false;
+
+  const DisplayList list =
+      layout_objects({ContentObject{even_odd}, ContentObject{non_zero}});
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const PathItem* first = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(first != nullptr);
+  CHECK(first->even_odd);
+
+  const PathItem* second = std::get_if<PathItem>(&list.items[1]);
+  REQUIRE(second != nullptr);
+  CHECK(!second->even_odd);
+}
+
+TEST(layout_colour_alpha_reaches_the_paint_word) {
+  // The colour's own Alpha multiplies the object's, and the packed word is what the
+  // renderer draws with: a stroke at alpha 0 packs to a word with no alpha in it, so the
+  // renderer paints nothing.
+  PathObject faded = path_object("M 0 0 L 1 1");
+  Color stroke = rgb(1.0f, 0.0f, 0.0f);
+  stroke.alpha = 0.0f;
+  faded.stroke = stroke;
+
+  const DisplayList list = layout_objects({ContentObject{faded}});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  REQUIRE(item->stroke.has_value());
+  CHECK_EQ((*item->stroke >> 24) & 0xFFu, 0u);
+  CHECK_EQ((*item->stroke >> 16) & 0xFFu, 0xFFu);
+}
+
 TEST(layout_path_dash_pattern_converted) {
   // DashPattern is a list of millimetre lengths; the display list holds DIP.
   PathObject dashed = path_object("M 0 0 L 10 0");

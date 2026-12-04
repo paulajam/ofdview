@@ -93,6 +93,47 @@ ResourceSet font_resources(std::string base_loc) {
 
 }  // namespace
 
+// A run is bold or slanted when the text object says so -- `Weight` above 600 and
+// `Italic` -- or when the font resource it names is itself the bold or italic face.
+TEST(layout_weight_makes_the_run_bold) {
+  TextObject text = text_object({code("ab")});
+  text.weight = 700;
+  const DisplayList list = layout_text(text, nullptr);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(run->bold);
+  CHECK(!run->italic);
+}
+
+TEST(layout_italic_text_makes_the_run_italic) {
+  TextObject text = text_object({code("ab")});
+  text.italic = true;
+  // The list outlives the run: only_run() points into it.
+  const DisplayList list = layout_text(text, nullptr);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(run->italic);
+  CHECK(!run->bold);
+}
+
+TEST(layout_a_bold_font_resource_makes_the_run_bold) {
+  // A document that names the face once in its resource table -- FontName="Verdana Bold",
+  // Bold="true" -- rather than on every object still wants bold text.
+  ResourceSet resources;
+  ofd::FontRes font;
+  font.id = "10";
+  font.font_name = "Verdana Bold";
+  font.family_name = "Verdana";
+  font.bold = true;
+  resources.fonts["10"] = std::move(font);
+
+  const DisplayList list = layout_text(text_object({code("ab")}), &resources);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(run->bold);
+  CHECK_EQ(run->font_family, std::string("Verdana"));
+}
+
 TEST(layout_text_single_code_origin_and_size) {
   const DisplayList list = layout_text(text_object({code("Hi", 10.0f, 20.0f)}));
 

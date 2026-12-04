@@ -133,6 +133,9 @@ std::vector<float> rises(const TextCode& code, float scale) {
 struct ResolvedFont {
   std::string family;
   int embedded_font{-1};
+  // The face the resource names is itself bold or slanted: `Bold`/`Italic` on CT_Font.
+  bool bold{false};
+  bool italic{false};
 };
 
 // Resolves the fonts one page's text objects reference. Each embedded file is read once
@@ -152,6 +155,8 @@ class FontStore {
     // A family name is what a system font is chosen by; FontName is the full name of the
     // face and only stands in when the document leaves FamilyName out.
     resolved.family = font->family_name.empty() ? font->font_name : font->family_name;
+    resolved.bold = font->bold;
+    resolved.italic = font->italic;
     if (font->base_loc.empty()) {
       return resolved;
     }
@@ -211,6 +216,10 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     GlyphRunItem run;
     run.font_family = font.family;
     run.embedded_font = font.embedded_font;
+    // CT_Text's `Weight` and `Italic` ask for the bold or slanted face, and so does a font
+    // resource that names one. 600 is where a weight stops being regular.
+    run.bold = text.weight >= 600 || font.bold;
+    run.italic = text.italic || font.italic;
     run.size_dip = size_dip;
     run.utf8 = code.text;
     run.advances_dip = advances(code, scale);
@@ -294,6 +303,7 @@ void add_path(const PathObject& path, DisplayList& list) {
   if (path.stroke) {
     item.stroke = to_bgra(*path.stroke);
   }
+  item.even_odd = path.even_odd;
   item.stroke_width_dip = mm_to_dip(path.line_width_mm);
   item.dash = dash_lengths(path.dash_pattern);
   item.round_join = path.join_round;

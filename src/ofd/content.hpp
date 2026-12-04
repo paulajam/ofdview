@@ -55,6 +55,10 @@ struct TextObject {
   float size_mm{3.5f};
   Color fill;
   int alpha{255};
+  // `Weight` (400 is the OFD default) and `Italic`; a face of the family that is bold or
+  // slanted is what they ask for.
+  int weight{400};
+  bool italic{false};
   std::optional<Matrix> ctm;
   std::vector<TextCode> codes;
 };
@@ -74,6 +78,8 @@ struct PathObject {
   std::string dash_pattern;
   bool join_round{false};
   bool cap_round{false};
+  // `Rule="Even-Odd"`: which of the two fill rules decides the inside of the path.
+  bool even_odd{false};
   std::optional<Matrix> ctm;
 };
 

@@ -459,6 +459,164 @@ TEST(content_resolves_drawparam_reference) {
   CHECK_EQ(plain->line_width_mm, 0.353f);
 }
 
+// The schema puts the fill rule on the path as `Rule`, with `NonZero` as the default and
+// `Even-Odd` the other value. A document that asks for even-odd and is filled nonzero has
+// its holes filled in.
+TEST(content_reads_the_even_odd_fill_rule) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Rule=\"Even-Odd\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"2\" Rule=\"NonZero\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::PathObject* even_odd = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(even_odd != nullptr);
+  CHECK(even_odd->even_odd);
+
+  const ofd::PathObject* non_zero = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(non_zero != nullptr);
+  CHECK(!non_zero->even_odd);
+
+  const ofd::PathObject* absent = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(absent != nullptr);
+  CHECK(!absent->even_odd);
+}
+
+// `Weight` and `Italic` are CT_Text's own attributes -- 400 and false by default -- and a
+// font resource carries `Bold`/`Italic` too. Both are what a bold or slanted run is made of.
+TEST(content_reads_text_weight_and_italic) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\" Weight=\"700\" Italic=\"true\">"
+      "<ofd:TextCode>a</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\"><ofd:TextCode>b</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* bold = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(bold != nullptr);
+  CHECK_EQ(bold->weight, 700);
+  CHECK(bold->italic);
+
+  const ofd::TextObject* plain = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(plain != nullptr);
+  CHECK_EQ(plain->weight, 400);
+  CHECK(!plain->italic);
+}
+
+// `Visible="false"` is how a document hides an object it still carries -- a watermark, a
+// text layer a generator left behind. Drawing it is worse than dropping it: the page shows
+// something its author took out.
+TEST(content_skips_objects_marked_invisible) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Visible=\"false\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"2\" Visible=\"true\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:TextObject ID=\"4\" Visible=\"false\" Font=\"10\" Size=\"4\">"
+      "<ofd:TextCode>hidden</ofd:TextCode></ofd:TextObject>"
+      "<ofd:ImageObject ID=\"5\" Visible=\"false\" ResourceID=\"7\" Boundary=\"0 0 1 1\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  REQUIRE(page.layers.size() == std::size_t{1});
+  // Three objects: the invisible path, text and image are gone, and the two paths that do
+  // not say are kept.
+  REQUIRE(page.layers[0].objects.size() == std::size_t{2});
+  const ofd::PathObject* first = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(first != nullptr);
+  CHECK_EQ(first->id, std::string("2"));
+}
+
+// CT_GraphicUnit's `DrawParam` names a draw parameter by ID -- the standard's spelling, on
+// a path or on the layer that holds it -- and `DrawParamID` is what some generators write
+// instead. Both name the same table entry.
+TEST(content_reads_the_standard_drawparam_attribute) {
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:DrawParams><ofd:DrawParam ID=\"10\" LineWidth=\"0.7\"/>"
+      "<ofd:DrawParam ID=\"11\" LineWidth=\"1.4\"/></ofd:DrawParams>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      // The layer's draw parameter reaches the paths that name none of their own.
+      "<ofd:Layer DrawParam=\"10\">"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"2\" DrawParam=\"11\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" LineWidth=\"0.2\" Data=\"M 0 0 L 1 1\"/>"
+      // A write-protected generator spells it DrawParamID.
+      "<ofd:PathObject ID=\"4\" DrawParamID=\"11\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+  REQUIRE(page.layers.size() == std::size_t{1});
+
+  const ofd::PathObject* from_layer = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(from_layer != nullptr);
+  CHECK_EQ(from_layer->line_width_mm, 0.7f);
+
+  const ofd::PathObject* own = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(own != nullptr);
+  CHECK_EQ(own->line_width_mm, 1.4f);
+
+  const ofd::PathObject* own_width = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(own_width != nullptr);
+  CHECK_EQ(own_width->line_width_mm, 0.2f);
+
+  const ofd::PathObject* legacy = object_at<ofd::PathObject>(page, 0, 3);
+  REQUIRE(legacy != nullptr);
+  CHECK_EQ(legacy->line_width_mm, 1.4f);
+}
+
+// CT_Color carries an `Alpha` of its own, separate from the object's: a stroke written
+// `<ofd:StrokeColor Value="0 0 0" Alpha="0"/>` is invisible, and a page that relied on that
+// would show a line the document took out.
+TEST(content_reads_a_colour_alpha) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Stroke=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor Value=\"0 0 0\" Alpha=\"0\"/>"
+      "<ofd:StrokeColor Value=\"1 0 0\" Alpha=\"128\"/>"
+      "</ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Stroke=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:StrokeColor Value=\"1 0 0\"/>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::PathObject* faded = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(faded != nullptr);
+  REQUIRE(faded->fill.has_value());
+  CHECK_EQ(faded->fill->alpha, 0.0f);
+  REQUIRE(faded->stroke.has_value());
+  CHECK(std::abs(faded->stroke->alpha - 128.0f / 255.0f) < 1e-4f);
+
+  const ofd::PathObject* opaque = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(opaque != nullptr);
+  REQUIRE(opaque->stroke.has_value());
+  CHECK_EQ(opaque->stroke->alpha, 1.0f);
+}
+
 TEST(content_rejects_wrong_root) {
   // A Res document is a resource document, never a page.
   pugi::xml_document res_doc;

@@ -25,8 +25,8 @@ struct PathSeg {
 // The renderer maps `utf8` to glyphs with whatever font it can find for `font_family`.
 struct GlyphRunItem {
   // The font request. `embedded_font` indexes DisplayList::embedded_fonts and is -1
-  // when the run has no embedded file to load. OFD's Font entry says nothing about
-  // weight or slant, so `bold` and `italic` stay false.
+  // when the run has no embedded file to load. `bold` is set by a `Weight` of 600 or more
+  // on the text object, or by a `Bold` font resource; `italic` by either `Italic`.
   std::string font_family;
   bool bold{false};
   bool italic{false};

@@ -125,6 +125,27 @@ std::string attr_string(pugi::xml_node n, std::string_view local) {
   return std::string(xml::attr(n, local).value_or(""));
 }
 
+// A boolean attribute as OFD writes it: "true"/"false" in any case, and 1/0, which is what
+// an XML schema boolean allows. Anything else is the default.
+bool attr_is_true(pugi::xml_node n, std::string_view local) {
+  const std::optional<std::string_view> text = xml::attr(n, local);
+  if (!text) {
+    return false;
+  }
+  return ascii_iequals(*text, "true") || *text == "1";
+}
+
+// `Visible="false"` hides an object the document still carries. Only the explicit false
+// hides it: an object that does not say, or says something this layer cannot read, stays
+// visible, which is what the schema's default of true means.
+bool object_is_visible(pugi::xml_node n) {
+  const std::optional<std::string_view> visible = xml::attr(n, "Visible");
+  if (!visible) {
+    return true;
+  }
+  return !(ascii_iequals(*visible, "false") || *visible == "0");
+}
+
 // Reads an attribute into `out`, leaving it untouched when the attribute is absent or is
 // not a single number: a value this layer cannot read never invalidates the object.
 void read_real_attr(pugi::xml_node n, std::string_view local, float& out) {
@@ -228,25 +249,6 @@ bool parse_list_color(std::string_view text, Color& out) {
   return true;
 }
 
-// The `Value` of a `FillColor`/`StrokeColor`/`Color` child element, which is how OFD writes
-// a paint when the object also names its ColorSpace. A real e-invoice carries every colour
-// this way, so an attribute-only reader would paint the whole page black.
-std::optional<std::string_view> paint_value(pugi::xml_node n, std::string_view local) {
-  const std::optional<std::string_view> attribute = xml::attr(n, local);
-  if (attribute && !attribute->empty()) {
-    return attribute;
-  }
-  const pugi::xml_node element = xml::child(n, xml::kOfdNs, local);
-  if (!element) {
-    return std::nullopt;
-  }
-  const std::optional<std::string_view> value = xml::attr(element, "Value");
-  if (!value || value->empty()) {
-    return std::nullopt;
-  }
-  return value;
-}
-
 // One colour attribute value. A value that is neither hex nor a component list falls back to
 // opaque black, so an unreadable colour shows up as black ink instead of dropping the object
 // that carries it.
@@ -258,20 +260,49 @@ Color parse_color(std::string_view text) {
   return parsed ? color : Color{};
 }
 
+// The `Value` of a `FillColor`/`StrokeColor`/`Color` child element, which is how OFD writes
+// a paint when the object also names its ColorSpace. A real e-invoice carries every colour
+// this way, so an attribute-only reader would paint the whole page black.
+//
+// CT_Color's own `Alpha` is read from the same element and multiplies the object's: a
+// document that writes `<ofd:StrokeColor Value="0 0 0" Alpha="0"/>` has taken that stroke
+// out, and painting it would show a line its author removed.
+std::optional<Color> paint_color(pugi::xml_node n, std::string_view local) {
+  const std::optional<std::string_view> attribute = xml::attr(n, local);
+  if (attribute && !attribute->empty()) {
+    return parse_color(*attribute);
+  }
+  const pugi::xml_node element = xml::child(n, xml::kOfdNs, local);
+  if (!element) {
+    return std::nullopt;
+  }
+  const std::optional<std::string_view> value = xml::attr(element, "Value");
+  if (!value || value->empty()) {
+    return std::nullopt;
+  }
+  Color color = parse_color(*value);
+  int alpha = 0;
+  const std::optional<std::string_view> alpha_attr = xml::attr(element, "Alpha");
+  if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
+    color.alpha *= static_cast<float>(alpha) / 255.0f;
+  }
+  return color;
+}
+
 // A paint attribute (`StrokeColor`, `FillColor`) together with the boolean that switches it
 // off. OFD writes `Fill="false"` on a path that only strokes and keeps the colour attribute
 // in the file, and such a path must not be filled.
 std::optional<Color> paint_of(pugi::xml_node n, std::string_view color_attr,
                               std::string_view flag_attr) {
-  const std::optional<std::string_view> text = paint_value(n, color_attr);
-  if (!text) {
+  std::optional<Color> color = paint_color(n, color_attr);
+  if (!color) {
     return std::nullopt;
   }
   const std::optional<std::string_view> flag = xml::attr(n, flag_attr);
   if (flag && (ascii_iequals(*flag, "false") || *flag == "0")) {
     return std::nullopt;
   }
-  return parse_color(*text);
+  return color;
 }
 
 // `Cap` and `Join` name the end-cap and corner styles; this layer only distinguishes the
@@ -284,13 +315,11 @@ bool attr_is_round(pugi::xml_node n, std::string_view local) {
 // The text colour: OFD writes it as `FillColor`, with `Color` as the spelling some
 // generators use. Without either, text paints opaque black.
 Color text_fill(pugi::xml_node n) {
-  const std::optional<std::string_view> fill = paint_value(n, "FillColor");
-  if (fill) {
-    return parse_color(*fill);
+  if (const std::optional<Color> fill = paint_color(n, "FillColor")) {
+    return *fill;
   }
-  const std::optional<std::string_view> color = paint_value(n, "Color");
-  if (color) {
-    return parse_color(*color);
+  if (const std::optional<Color> color = paint_color(n, "Color")) {
+    return *color;
   }
   return Color{};
 }
@@ -324,6 +353,14 @@ TextObject parse_text_object(pugi::xml_node n) {
   text.boundary = boundary_of(n).value_or(BBox{});
   read_real_attr(n, "Size", text.size_mm);
   text.fill = text_fill(n);
+  // CT_Text's own weight and slant. 600 is where weight stops being regular, which is the
+  // usual reading of the 400-700 pairs OFD generators emit.
+  int weight = 0;
+  const std::optional<std::string_view> weight_attr = xml::attr(n, "Weight");
+  if (weight_attr && parse_int(*weight_attr, weight) && weight >= 0 && weight <= 1000) {
+    text.weight = weight;
+  }
+  text.italic = attr_is_true(n, "Italic");
   int alpha = 0;
   const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
   if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
@@ -336,7 +373,24 @@ TextObject parse_text_object(pugi::xml_node n) {
   return text;
 }
 
-PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources) {
+// The draw parameter a path takes its stroke style from: its own `DrawParam` -- or the
+// `DrawParamID` spelling some generators use -- when it carries one, and otherwise the one
+// its layer declares, since CT_Layer carries the attribute too and the schema's intent is
+// that a layer sets the style of the objects in it.
+const DrawParamRes* path_draw_param(pugi::xml_node n, const ResourceSet& resources,
+                                    const DrawParamRes* inherited) {
+  for (const std::string_view spelling : {"DrawParam", "DrawParamID"}) {
+    const std::string id = attr_string(n, spelling);
+    if (!id.empty()) {
+      const auto found = resources.draw_params.find(id);
+      return found == resources.draw_params.end() ? nullptr : &found->second;
+    }
+  }
+  return inherited;
+}
+
+PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
+                             const DrawParamRes* inherited) {
   PathObject path;
   path.id = attr_string(n, "ID");
   path.boundary = boundary_of(n).value_or(BBox{});
@@ -348,18 +402,13 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources) {
   }
   const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
   float line_width = 0.0f;
+  const DrawParamRes* const draw_param = path_draw_param(n, resources, inherited);
   if (width && parse_real(*width, line_width)) {
     path.line_width_mm = line_width;
-  } else {
+  } else if (draw_param != nullptr) {
     // Without its own LineWidth a path takes the width of the draw parameter it references;
     // an absent or unknown reference leaves the OFD default of 1 pt (0.353 mm) in place.
-    const std::string draw_param_id = attr_string(n, "DrawParamID");
-    if (!draw_param_id.empty()) {
-      const auto param = resources.draw_params.find(draw_param_id);
-      if (param != resources.draw_params.end()) {
-        path.line_width_mm = param->second.line_width_mm;
-      }
-    }
+    path.line_width_mm = draw_param->line_width_mm;
   }
   path.stroke = paint_of(n, "StrokeColor", "Stroke");
   path.fill = paint_of(n, "FillColor", "Fill");
@@ -375,6 +424,12 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources) {
     }
   }
   path.dash_pattern = attr_string(n, "DashPattern");
+  if (path.dash_pattern.empty() && draw_param != nullptr) {
+    path.dash_pattern = draw_param->dash_pattern;
+  }
+  // `Rule` chooses the fill rule; `NonZero` is the default and `Even-Odd` the other value.
+  const std::optional<std::string_view> rule = xml::attr(n, "Rule");
+  path.even_odd = rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
   path.cap_round = attr_is_round(n, "Cap");
   path.join_round = attr_is_round(n, "Join");
   path.ctm = ctm_of(n);
@@ -410,15 +465,30 @@ void collect_objects(pugi::xml_node layer_node, std::optional<BBox> clip,
                      const ResourceSet& resources, PageContent& content) {
   Layer layer;
   layer.clip = std::move(clip);
+  // CT_Layer's own DrawParam sets the stroke style of the objects under it; an object that
+  // names one of its own overrides it.
+  const DrawParamRes* inherited = nullptr;
+  {
+    const std::string id = attr_string(layer_node, "DrawParam");
+    if (!id.empty()) {
+      const auto found = resources.draw_params.find(id);
+      if (found != resources.draw_params.end()) {
+        inherited = &found->second;
+      }
+    }
+  }
   for (pugi::xml_node child = layer_node.first_child(); child; child = child.next_sibling()) {
     if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
+      continue;
+    }
+    if (!object_is_visible(child)) {
       continue;
     }
     const std::string_view local = xml::local_name(child);
     if (local == "TextObject") {
       layer.objects.emplace_back(parse_text_object(child));
     } else if (local == "PathObject") {
-      layer.objects.emplace_back(parse_path_object(child, resources));
+      layer.objects.emplace_back(parse_path_object(child, resources, inherited));
     } else if (local == "ImageObject") {
       layer.objects.emplace_back(parse_image_object(child));
     }

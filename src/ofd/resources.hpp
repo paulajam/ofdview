@@ -36,6 +36,9 @@ struct FontRes {
   std::string font_name;
   std::string family_name;
   std::string base_loc;
+  // The face is bold or slanted: what a run that names this font asks the system for.
+  bool bold{false};
+  bool italic{false};
 };
 
 // One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel.

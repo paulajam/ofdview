@@ -233,7 +233,17 @@ These are deliberate for this version, not gaps to be discovered later:
   and `DeltaY` that real invoices use.
 - No complex OpenType features (ligatures, kerning) and no colour fonts; an embedded font
   subset that cannot be used falls back to a system font and is reported as an
-  `OFD_EVENT_ERROR`.
+  `OFD_EVENT_ERROR`. Bold and italic are asked for -- a `Weight` of 600 or more, `Italic`, or
+  a font resource's `Bold`/`Italic` -- but the face that answers may be a synthetic one.
+- The schema's `Clips` element (a path or text area that cuts an object down) is not
+  applied: an object is clipped only by the `Boundary` of the page block that holds it.
+  Neither are `MiterLimit`, `DashOffset`, an image's `Border`, `ImageMask` and
+  `Substitution`, a text object's `CGTransform`, a colour space's `Palette` and the
+  `Index` that selects a colour from it, or a layer's `Type`. A document that needs one of
+  these paints the rest of the object correctly and that detail as its default.
+- One `PublicRes` and one `DocumentRes` document are read; the schema allows any number, and
+  a package that splits its resources over several files has the ones after the first
+  invisible.
 - A page's `ofd:Template` references are painted underneath the page's own content, which is
   what `ZOrder="Background"` (and an absent `ZOrder`) means. A `ZOrder="Foreground"`
   template is not painted: no document has needed one yet.

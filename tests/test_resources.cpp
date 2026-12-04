@@ -72,6 +72,35 @@ TEST(resources_parse_fonts_with_embedded_file) {
   CHECK(resources.font("missing") == nullptr);
 }
 
+// CT_Font names its file with a `FontFile` child element, which is what every generator
+// writes; `BaseLoc` is the attribute spelling this layer also takes from the ones that use
+// it. Both resolve against the Res document's own BaseLoc directory.
+TEST(resources_font_file_element_names_the_embedded_file) {
+  const std::vector<std::byte> zip = make_resource_ofd(
+      "Res/PublicRes.xml", {},
+      {{"Doc_0/Res/PublicRes.xml",
+        ofd_res_xml("<ofd:Fonts>"
+                    "<ofd:Font ID=\"2\" FontName=\"Verdana Bold\" FamilyName=\"Verdana\" "
+                    "Bold=\"true\"><ofd:FontFile>Fonts/verdana-bold.ttf</ofd:FontFile></ofd:Font>"
+                    "<ofd:Font ID=\"3\" FontName=\"Cambria Italic\" FamilyName=\"Cambria\" "
+                    "Italic=\"true\"><ofd:FontFile>Fonts/cambria-italic.ttf</ofd:FontFile>"
+                    "</ofd:Font>"
+                    "</ofd:Fonts>")}});
+  const ofd::ResourceSet resources = load(zip);
+
+  const ofd::FontRes* bold = resources.font("2");
+  REQUIRE(bold != nullptr);
+  CHECK_EQ(bold->base_loc, std::string("Doc_0/Res/Fonts/verdana-bold.ttf"));
+  CHECK(bold->bold);
+  CHECK(!bold->italic);
+
+  const ofd::FontRes* italic = resources.font("3");
+  REQUIRE(italic != nullptr);
+  CHECK_EQ(italic->base_loc, std::string("Doc_0/Res/Fonts/cambria-italic.ttf"));
+  CHECK(!italic->bold);
+  CHECK(italic->italic);
+}
+
 TEST(resources_parse_colorspace_gray_rgb_cmyk) {
   pugi::xml_document doc;
   const pugi::xml_node root = parse_res_root(
