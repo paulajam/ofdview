@@ -235,6 +235,31 @@ TEST(gdiplus_text_advances_are_respected) {
   CHECK_EQ(box_zeroed.bottom, box_unmeasured.bottom);
 }
 
+TEST(gdiplus_text_measured_advance_survives_page_scale) {
+  // A run that writes no advances is laid out with what the font measures, and the page transform is
+  // what turns those DIP into pixels. A MeasureString that answered in device units -- one that
+  // honoured the world transform -- would return an advance already multiplied by the page scale, and
+  // every advance would then be multiplied a second time: the run at scale 2 would be four times as
+  // wide as the one at scale 1 rather than twice.
+  GlyphRunItem run = text_run("WWW", 16.0f, 0.0f, 60.0f);
+  run.advances_dip = {0.0f, 0.0f, 0.0f};
+  DisplayList list = canvas();
+  list.items.push_back(run);
+
+  const Bounds box_one = ink_bounds(render_page_with(BackendKind::GdiPlus, list, 1.0f));
+  const Bounds box_two = ink_bounds(render_page_with(BackendKind::GdiPlus, list, 2.0f));
+  REQUIRE(!box_one.empty());
+  REQUIRE(!box_two.empty());
+
+  // The run starts at x = 0, so the second page pushes the right-hand edge out by exactly the width
+  // the first page drew: right2 - right1 = right1 - left1, give or take the side bearing of the first
+  // glyph, which is all the left edge holds at this size.
+  CHECK(std::abs((box_two.right - box_one.right) - (box_one.right - box_one.left)) <= 2);
+  // The same statement in the form that would break first: the run is twice as wide at twice the
+  // scale.
+  CHECK(std::abs((box_two.right - box_two.left) - 2 * (box_one.right - box_one.left)) <= 3);
+}
+
 TEST(gdiplus_text_size_scales_height) {
   DisplayList small_list = canvas();
   small_list.items.push_back(text_run("H", 20.0f, 20.0f, 80.0f));
@@ -304,6 +329,79 @@ TEST(gdiplus_text_embedded_font_renders) {
   CHECK_EQ(repaint_box.top, box.top);
   CHECK_EQ(repaint_box.right, box.right);
   CHECK_EQ(repaint_box.bottom, box.bottom);
+}
+
+TEST(gdiplus_text_covered_embedded_face_is_used) {
+  // The other half of the coverage check: an embedded file that can draw the run must be drawn with,
+  // not passed over. Its family is fictitious, so nothing but the registration can answer for it.
+  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  ensure_gdiplus_started();
+
+  const std::string family = "Ofd Embedded Covered Sans";
+  GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
+  run.font_family = family;
+  run.embedded_font = 0;
+
+  GdiPlusFonts store;
+  store.add_embedded(family, font);
+  bool fell_back = true;
+  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  REQUIRE(face != nullptr);
+  // The document's face answered: a check that could not see an embedded font, or that asked a
+  // substitute about it, would have rejected this one and moved down the chain.
+  CHECK(!fell_back);
+  CHECK_EQ(store.degraded_count(), std::size_t{0});
+
+  DisplayList list = canvas();
+  list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
+  list.items.push_back(run);
+  CHECK(count_ink(render_page_with(BackendKind::GdiPlus, list, 1.0f)) > 200);
+
+  // And the answer came from the registration rather than from a system font that happened to match:
+  // with the registration dropped, the same family is unknown and the chain answers for it.
+  store.reset();
+  fell_back = false;
+  REQUIRE(store.face_for(run, run.utf8, &fell_back) != nullptr);
+  CHECK(fell_back);
+  CHECK(store.degraded_count() > 0);
+}
+
+TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
+  // An embedded subset that lost its `cmap`: complete enough to register, unable to map a single
+  // character. The Direct2D backend drops such a font and rescues the run from the chain, and this is
+  // the same document through GDI+ -- which can only give the same answer if it asks about the face
+  // the document shipped rather than about whatever substitute it would pick for a family it cannot
+  // see, whose glyphs are the substitute's and not the subset's.
+  const std::vector<std::byte> font = ofd::test::make_minimal_ttf_without_cmap();
+  REQUIRE(!font.empty());
+  ensure_gdiplus_started();
+
+  const std::string family = "Ofd Embedded Subset Sans";  // no system font carries it
+  GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);  // CJK
+  run.font_family = family;
+  run.embedded_font = 0;
+
+  GdiPlusFonts store;
+  store.add_embedded(family, font);
+  bool fell_back = false;
+  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  REQUIRE(face != nullptr);
+  // A subset that cannot map the run is passed over: the run is drawn with another family's face and
+  // counted, which is what the Direct2D backend reports for the same font.
+  CHECK(fell_back);
+  CHECK(store.degraded_count() > 0);
+
+  // The page keeps its text. Tofu is ink too, so the ink check is not what tells the two apart -- the
+  // two answers above are -- but a run that lost its face entirely would paint nothing at all.
+  DisplayList list = canvas();
+  list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
+  list.items.push_back(run);
+  const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 1.0f);
+  CHECK(count_ink(bitmap) > 100);
 }
 
 TEST(gdiplus_text_missing_glyphs_fall_back) {
@@ -444,3 +542,5 @@ TEST(gdiplus_text_run_transform_rotates_about_origin) {
   CHECK(std::abs(flipped_box.left - upright_box.left) <= 2);
   CHECK(std::abs(flipped_box.height() - upright_box.height()) <= 3);
 }
+
+

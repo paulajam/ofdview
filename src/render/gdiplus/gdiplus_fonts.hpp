@@ -64,8 +64,11 @@ class GdiPlusFonts {
 
   // Registers one embedded font file under `family`. A copy of the bytes is kept for as long as the
   // collection that reads them exists, and registering the same family and file size again is free --
-  // a renderer offers a page's fonts on every draw. A file GDI+ will not load, or one that adds no
-  // family to the collection, is not registered: the resolution chain answers for it instead.
+  // a renderer offers a page's fonts on every draw. The same bytes also go to GDI, which is what lets
+  // the coverage check measure the document's own face instead of a substitute. A file GDI+ will not
+  // load, or one that adds no family to the collection, is not registered at all; one GDI+ loads but
+  // GDI refuses is registered for drawing and answered for by the chain, because a face no GDI call
+  // can see is one no coverage check can vouch for.
   void add_embedded(std::string_view family, std::span<const std::byte> bytes);
 
   // The face `run` is drawn with, resolving its family through the chain, and nullptr only when the
@@ -94,7 +97,11 @@ class GdiPlusFonts {
   struct EmbeddedFont {
     std::string family;     // the name the document gave the file
     std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
-    std::vector<std::byte> bytes;  // pinned: the collection reads the font out of this
+    std::vector<std::byte> bytes;  // pinned: the collection and GDI read the font out of this
+    // What AddFontMemResourceEx returned for those same bytes: GDI's handle on the document's face,
+    // and the only way the coverage check can ask about it. Null when GDI refused the file, which
+    // leaves the registration drawable but not the family's own candidate in the chain.
+    HANDLE mem_handle{nullptr};
     // The family's own metrics, in its design units: what a face of any size measures its baseline
     // with. Read here, from the collection's own family, because a family asked of a face the
     // collection made cannot be released again -- GDI+ hands out the collection's family rather than a
@@ -122,8 +129,8 @@ class GdiPlusFonts {
   const EmbeddedFont* embedded_for(std::string_view family) const noexcept;
   const EmbeddedFont* registered(std::wstring_view family) const noexcept;
   Gdiplus::Font* font_for(std::wstring_view family, float size, int style);
-  bool covers(std::wstring_view family, std::string_view text, bool from_embedded);
-  bool check_coverage(std::wstring_view family, std::string_view text, bool from_embedded);
+  bool covers(std::wstring_view family, std::string_view text);
+  bool check_coverage(std::wstring_view family, std::string_view text);
 
   // A collection GDI+ has no way to take a font back out of, so a new document gets a new one -- and
   // it is made on first use rather than in the constructor, which may run before GDI+ is started.

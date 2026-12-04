@@ -171,6 +171,24 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // lookup.
   EmbeddedFont* const held = loaded.get();
   embedded_fonts_.push_back(std::move(loaded));
+  // GDI gets the same pinned bytes as a memory font: the coverage check below selects faces through
+  // GDI, and a font only the private collection holds is one GDI answers about with a substitute --
+  // whose verdict then lands on the document's face, in both directions. A memory font wins the name
+  // even against an installed family of the same name, which is the collision a document's font
+  // normally causes. A file GDI will not take (a subset that lost its `cmap`, say) leaves no handle,
+  // and the registration is then one the page can be drawn with but the chain cannot vouch for --
+  // face_for() does not offer it as the document's own candidate, the same verdict DirectWrite
+  // reaches on that file.
+  DWORD gdi_fonts = 0;
+  HANDLE const mem_handle = ::AddFontMemResourceEx(
+      held->bytes.data(), static_cast<DWORD>(held->bytes.size()), nullptr, &gdi_fonts);
+  if (mem_handle != nullptr) {
+    if (gdi_fonts > 0) {
+      held->mem_handle = mem_handle;
+    } else {
+      ::RemoveFontMemResourceEx(mem_handle);
+    }
+  }
   if (after <= before) {
     // The file loaded but added no family -- a collection that already held it, or a file whose
     // names are all broken. There is nothing to look up.
@@ -285,7 +303,8 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
   // there is not a candidate; one that is there but cannot map every character of the run is passed
   // over, because a face without the glyphs draws boxes where the text should be.
   std::vector<std::pair<std::wstring, bool>> candidates;  // (family, is the face the run asked for)
-  if (const EmbeddedFont* const embedded = embedded_for(run.font_family)) {
+  if (const EmbeddedFont* const embedded = embedded_for(run.font_family);
+      embedded != nullptr && embedded->mem_handle != nullptr) {
     candidates.emplace_back(embedded->resolved, true);
   }
   const std::wstring requested = decode_run_text(run.font_family).text;
@@ -303,7 +322,7 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
       continue;
     }
     last = face;
-    if (covers(candidate.first, text, candidate.second && registered(candidate.first) != nullptr)) {
+    if (covers(candidate.first, text)) {
       if (!candidate.second) {
         if (fell_back != nullptr) {
           *fell_back = true;
@@ -338,25 +357,24 @@ float GdiPlusFonts::ascent_dip(const Gdiplus::Font* face) const {
   return 0.0f;
 }
 
-bool GdiPlusFonts::covers(std::wstring_view family, std::string_view text, bool from_embedded) {
+bool GdiPlusFonts::covers(std::wstring_view family, std::string_view text) {
   const std::pair<std::wstring, std::string> key{std::wstring(family), std::string(text)};
   const std::map<std::pair<std::wstring, std::string>, bool>::iterator known = coverage_.find(key);
   if (known != coverage_.end()) {
     return known->second;
   }
-  const bool answer = check_coverage(family, text, from_embedded);
+  const bool answer = check_coverage(family, text);
   if (coverage_.size() < kMaxCoverageEntries) {
     coverage_.emplace(key, answer);
   }
   return answer;
 }
 
-bool GdiPlusFonts::check_coverage(std::wstring_view family, std::string_view text,
-                                  bool from_embedded) {
+bool GdiPlusFonts::check_coverage(std::wstring_view family, std::string_view text) {
   if (check_dc_ == nullptr) {
     check_dc_ = ::CreateCompatibleDC(nullptr);
     if (check_dc_ == nullptr) {
-      // With no device context there is no way to ask, and a face the document shipped is a better
+      // With no device context there is no way to ask, and the face the candidate names is a better
       // answer than moving down a chain on a question that could not be put.
       return true;
     }
@@ -371,28 +389,20 @@ bool GdiPlusFonts::check_coverage(std::wstring_view family, std::string_view tex
   }
   const HGDIOBJ previous = ::SelectObject(check_dc_, font);
   bool covered = true;
-  // GDI looks a family up among the installed fonts only, so an embedded font it cannot see is
-  // replaced by one it can -- and the glyphs it then reports are the substitute's, not the document's.
-  // That is the one case where the answer would be about another face, so it is the one case that is
-  // not asked: the face the document shipped draws the run, and a chain that moved on would replace
-  // the document's font with a guess.
-  WCHAR selected[LF_FACESIZE]{};
-  const int selected_length = ::GetTextFaceW(check_dc_, LF_FACESIZE, selected);
-  const bool substituted =
-      selected_length > 1 &&
-      !equals_icase(std::wstring_view(selected, static_cast<std::size_t>(selected_length) - 1),
-                    family);
-  if (!(from_embedded && substituted)) {
-    const RunText wide = decode_run_text(text);
-    if (!wide.text.empty()) {
-      std::vector<WORD> indices(wide.text.size(), 0);
-      const int mapped = ::GetGlyphIndicesW(check_dc_, wide.text.c_str(),
-                                            static_cast<int>(wide.text.size()), indices.data(),
-                                            GGI_MARK_NONEXISTING_GLYPHS);
-      if (mapped > 0) {
-        covered = std::none_of(indices.begin(), indices.end(),
-                               [](WORD index) { return index == kNoGlyph; });
-      }
+  // The question is about the candidate's own face, which is why an embedded font is registered with
+  // GDI as well as with the private collection: a family GDI cannot see is replaced by one it can,
+  // and the glyphs it would then report are the substitute's. A family that only GDI+ holds never
+  // reaches this call as a candidate of its own -- face_for() leaves it to the chain -- so what is
+  // selected here is the face the candidate names.
+  const RunText wide = decode_run_text(text);
+  if (!wide.text.empty()) {
+    std::vector<WORD> indices(wide.text.size(), 0);
+    const int mapped = ::GetGlyphIndicesW(check_dc_, wide.text.c_str(),
+                                          static_cast<int>(wide.text.size()), indices.data(),
+                                          GGI_MARK_NONEXISTING_GLYPHS);
+    if (mapped > 0) {
+      covered = std::none_of(indices.begin(), indices.end(),
+                             [](WORD index) { return index == kNoGlyph; });
     }
   }
   ::SelectObject(check_dc_, previous);
@@ -402,9 +412,16 @@ bool GdiPlusFonts::check_coverage(std::wstring_view family, std::string_view tex
 
 void GdiPlusFonts::reset() {
   // The faces were made from the collection, so they go before it does; the byte copies are what the
-  // collection read the fonts out of, so they go after it.
+  // collection read the fonts out of, so they go after it. GDI's own resource goes between the two:
+  // it was made from the same bytes, and nothing may keep reading them once this returns.
   faces_.clear();
   coverage_.clear();
+  for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
+    if (held->mem_handle != nullptr) {
+      ::RemoveFontMemResourceEx(held->mem_handle);
+      held->mem_handle = nullptr;
+    }
+  }
   embedded_.reset();
   embedded_fonts_.clear();
   degraded_count_ = 0;
