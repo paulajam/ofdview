@@ -26,6 +26,16 @@ struct Matrix {
   float f{0};
 };
 
+// The stroke's end-cap and corner styles, OFD's `Cap` and `Join`. Shared by the content model
+// (which reads them from a graphic unit or from the draw parameter it stands on) and the display
+// list (which carries them to the renderer), so the two cannot disagree on the spelling.
+enum class CapStyle { Butt, Round, Square };
+enum class JoinStyle { Miter, Round, Bevel };
+
+// Where a layer or a template paints. GB/T 33190-2016's rendering order (图16) is Background,
+// then Body, then Foreground, and a template of one kind paints beneath the layer of that kind.
+enum class PaintOrder { Background, Body, Foreground };
+
 // One page of the document, in document order. `base_loc` is already resolved against
 // the document directory, so it is a full archive entry name. The size is the
 // Document.xml PageArea, which OFD defines once per document.

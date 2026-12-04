@@ -257,8 +257,8 @@ TEST(content_parses_path_object_data) {
   CHECK_EQ(stroked->fill->color.c[1], 0.2f);
   CHECK_EQ(stroked->fill->color.c[2], 0.3f);
   CHECK_EQ(stroked->dash_pattern, std::string("1 2"));
-  CHECK(stroked->cap_round);
-  CHECK(stroked->join_round);
+  CHECK(stroked->cap == ofd::CapStyle::Round);
+  CHECK(stroked->join == ofd::JoinStyle::Round);
   CHECK(!stroked->ctm.has_value());
 
   const ofd::PathObject* not_filled = object_at<ofd::PathObject>(page, 0, 1);
@@ -269,8 +269,8 @@ TEST(content_parses_path_object_data) {
   CHECK(not_filled->stroke->color.kind == ofd::Color::Kind::Cmyk);
   CHECK_EQ(not_filled->stroke->color.c[0], 0.0f);
   CHECK_EQ(not_filled->stroke->color.c[3], 0.0f);
-  CHECK(!not_filled->cap_round);
-  CHECK(!not_filled->join_round);
+  CHECK(not_filled->cap == ofd::CapStyle::Butt);
+  CHECK(not_filled->join == ofd::JoinStyle::Miter);
   CHECK_EQ(not_filled->dash_pattern, std::string());
 
   const ofd::PathObject* shorthand = object_at<ofd::PathObject>(page, 0, 2);
@@ -289,6 +289,80 @@ TEST(content_parses_path_object_data) {
   CHECK_EQ(not_a_number->fill->color.c[1], 0.0f);
   CHECK_EQ(not_a_number->fill->color.c[2], 0.0f);
   CHECK_EQ(not_a_number->fill->color.alpha, 1.0f);
+}
+
+TEST(content_pen_style_comes_from_the_object_then_its_draw_param) {
+  // 表34: the unit's own LineWidth/Cap/Join/MiterLimit/DashOffset override the draw parameter's,
+  // and a field the parameter leaves out comes from the one its `Relative` names.
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"30\" LineWidth=\"0.9\" Cap=\"Round\" Relative=\"31\"/>"
+      "<ofd:DrawParam ID=\"31\" Join=\"Bevel\" MiterLimit=\"7\" DashPattern=\"2 3\" "
+      "DashOffset=\"0.5\"/>"
+      "</ofd:DrawParams>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer DrawParam=\"30\">"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 0\"/>"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 0\" LineWidth=\"3\" Cap=\"Square\" "
+      "Join=\"Bevel\" MiterLimit=\"2.5\" DashOffset=\"1.5\" Alpha=\"40\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  const ofd::PathObject* inherited = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(inherited->line_width_mm, 0.9f);
+  CHECK(inherited->cap == ofd::CapStyle::Round);
+  CHECK(inherited->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(inherited->miter_limit, 7.0f);
+  CHECK_EQ(inherited->dash_pattern, std::string("2 3"));
+  CHECK_EQ(inherited->dash_offset_mm, 0.5f);
+  CHECK_EQ(inherited->alpha, 255);
+
+  const ofd::PathObject* own = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(own != nullptr);
+  CHECK_EQ(own->line_width_mm, 3.0f);
+  CHECK(own->cap == ofd::CapStyle::Square);
+  CHECK(own->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(own->miter_limit, 2.5f);
+  CHECK_EQ(own->dash_offset_mm, 1.5f);
+  CHECK_EQ(own->alpha, 40);
+  // A field the object leaves out is the chain's, not the object's.
+  CHECK_EQ(own->dash_pattern, std::string("2 3"));
+}
+
+TEST(content_parses_layer_type_and_image_alpha) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer Type=\"Foreground\">"
+      "<ofd:ImageObject ID=\"1\" ResourceID=\"7\" Boundary=\"0 0 10 10\" Alpha=\"64\"/>"
+      "</ofd:Layer>"
+      "<ofd:Layer Type=\"Background\"/>"
+      "<ofd:Layer/>"
+      // `Custom` has no slot of its own and paints with the body.
+      "<ofd:Layer Type=\"Custom\"/>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  REQUIRE(page.layers.size() == std::size_t{4});
+  CHECK(page.layers[0].order == ofd::PaintOrder::Foreground);
+  CHECK(page.layers[1].order == ofd::PaintOrder::Background);
+  CHECK(page.layers[2].order == ofd::PaintOrder::Body);
+  CHECK(page.layers[3].order == ofd::PaintOrder::Body);
+
+  const ofd::ImageObject* image = object_at<ofd::ImageObject>(page, 0, 0);
+  REQUIRE(image != nullptr);
+  CHECK_EQ(image->alpha, 64);
 }
 
 TEST(content_reads_a_one_component_colour_as_gray) {
@@ -1332,6 +1406,8 @@ TEST(content_parses_template_references) {
       "<ofd:Template TemplateID=\"3\" ZOrder=\"Foreground\"/>"
       // An absent ZOrder is Background, the OFD default.
       "<ofd:Template TemplateID=\"4\"/>"
+      // Body paints between the two, under the page's own body layers.
+      "<ofd:Template TemplateID=\"5\" ZOrder=\"Body\"/>"
       // A reference with no TemplateID names nothing.
       "<ofd:Template ZOrder=\"Background\"/>"
       "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>";
@@ -1342,11 +1418,13 @@ TEST(content_parses_template_references) {
 
   const ofd::PageContent page = ofd::parse_content(root);
 
-  REQUIRE(page.templates.size() == std::size_t{3});
+  REQUIRE(page.templates.size() == std::size_t{4});
   CHECK_EQ(page.templates[0].id, std::string("2"));
-  CHECK(page.templates[0].background);
+  CHECK(page.templates[0].order == ofd::PaintOrder::Background);
   CHECK_EQ(page.templates[1].id, std::string("3"));
-  CHECK(!page.templates[1].background);
+  CHECK(page.templates[1].order == ofd::PaintOrder::Foreground);
   CHECK_EQ(page.templates[2].id, std::string("4"));
-  CHECK(page.templates[2].background);
+  CHECK(page.templates[2].order == ofd::PaintOrder::Background);
+  CHECK_EQ(page.templates[3].id, std::string("5"));
+  CHECK(page.templates[3].order == ofd::PaintOrder::Body);
 }

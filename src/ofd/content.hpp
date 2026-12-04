@@ -90,11 +90,20 @@ struct PathObject {
   std::string data;
   BBox boundary;
   float line_width_mm{0.353f};
+  // The object's `Alpha`, 0-255, multiplied into both paints: a watermark written as a path is
+  // the same ink at 40 rather than opaque black.
+  int alpha{255};
   std::optional<Paint> stroke;
   std::optional<Paint> fill;
   std::string dash_pattern;
-  bool join_round{false};
-  bool cap_round{false};
+  // `DashOffset` (millimetres) is where the dash pattern starts, and `MiterLimit` how far a
+  // mitered corner may reach. Both fall back to the draw parameter and then to the OFD default.
+  float dash_offset_mm{0};
+  float miter_limit{4.234f};
+  // `Cap` and `Join`: the end-cap and corner styles, OFD defaults Butt and Miter. Square caps and
+  // bevel joins are visibly different from Butt and Miter and are not rounded off to them.
+  CapStyle cap{CapStyle::Butt};
+  JoinStyle join{JoinStyle::Miter};
   // `Rule="Even-Odd"`: which of the two fill rules decides the inside of the path.
   bool even_odd{false};
   std::optional<Matrix> ctm;
@@ -108,6 +117,9 @@ struct ImageObject {
   std::string id;
   std::string resource_id;
   BBox boundary;
+  // The object's `Alpha`, 0-255: a picture's own pixels are unchanged, but the whole picture is
+  // laid down this transparent -- how a watermark image is written.
+  int alpha{255};
   std::optional<Matrix> ctm;
   // The object's `ofd:Clips`, as TextObject::clips describes them.
   std::vector<ClipArea> clips;
@@ -121,15 +133,18 @@ using ContentObject = std::variant<TextObject, PathObject, ImageObject>;
 struct Layer {
   std::vector<ContentObject> objects;
   std::optional<BBox> clip;
+  // `Type`: which slot of the page this layer paints in. A Background layer paints under every
+  // Body layer wherever it appears in the document, and a Foreground one over all of them.
+  PaintOrder order{PaintOrder::Body};
 };
 
 // One `ofd:Template` reference on a page: the `TemplateID` of an `ofd:TemplatePage` that
-// Document.xml declares, and whether that page paints behind the page's own content
-// (`ZOrder="Background"`, which is also the default OFD gives an absent attribute) or in
-// front of it.
+// Document.xml declares, and the slot it paints in. `ZOrder="Background"` -- also the default
+// for an absent attribute -- paints it under the page's Background layers, `Body` under the Body
+// layers, and `Foreground` over everything.
 struct TemplateRef {
   std::string id;
-  bool background{true};
+  PaintOrder order{PaintOrder::Background};
 };
 
 // One page's content in document order. A page block has no separate representation: its

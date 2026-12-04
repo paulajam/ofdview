@@ -11,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#include "ofd/types.hpp"
+
 namespace ofd {
 
 // One path segment, already in DIP. MoveTo and LineTo use x[0], x[1]; CubicTo uses two
@@ -118,8 +120,12 @@ struct PathItem {
   int stroke_gradient{-1};
   float stroke_width_dip{0};
   std::vector<float> dash;
-  bool round_join{false};
-  bool round_cap{false};
+  // Where the dash pattern starts, in the same object DIP as `dash`. A renderer converts it to
+  // its own unit -- both GDI+ and Direct2D measure the offset in stroke widths.
+  float dash_offset_dip{0};
+  CapStyle cap{CapStyle::Butt};
+  JoinStyle join{JoinStyle::Miter};
+  float miter_limit{4.234f};
   float transform[6]{1, 0, 0, 1, 0, 0};
 };
 
@@ -146,6 +152,8 @@ struct ImageItem {
   float dest_w{0};
   float dest_h{0};
   float transform[6]{1, 0, 0, 1, 0, 0};
+  // The object's `Alpha`, 0..1: how opaque the whole picture is laid down. 1 is the common case.
+  float opacity{1.0f};
 };
 
 // Pushes a clip region bounded by `segs`; the matching ClipPopItem, after the items it

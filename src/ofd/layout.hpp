@@ -37,17 +37,20 @@ namespace ofd {
 
 // Everything layout_page() reads. `content` is the page's parsed Content.xml; `page` is
 // the size Document.xml declares, used only when the content carries no usable
-// PhysicalBox. `background_template` is a template page's content whose layers paint
-// before the page's own, or null when the page references no Background template; the
-// page size always comes from `content`. A null `content` lays out an empty page, and a
-// null `page` costs only that fallback. `res` resolves Font and MultiMedia references and
-// may be null when the document declares no resources. `fetch_entry` reads one package
-// entry by name -- Package::read_entry_cached in the control, which keeps the bytes for the
-// next layout of the same page -- to load each embedded font and each image file the page
-// references.
+// PhysicalBox. The three template pointers are the content of the page's template pages,
+// one per slot the page references (`ZOrder`), and each paints directly under the layers of
+// the same slot -- GB/T 33190-2016's 图16 order: background template, background layers,
+// body template, body layers, foreground template, foreground layers. The page size always
+// comes from `content`. A null `content` lays out an empty page, and a null `page` costs only
+// that fallback. `res` resolves Font and MultiMedia references and may be null when the
+// document declares no resources. `fetch_entry` reads one package entry by name --
+// Package::read_entry_cached in the control, which keeps the bytes for the next layout of the
+// same page -- to load each embedded font and each image file the page references.
 struct LayoutInput {
   const PageContent* content{nullptr};
   const PageContent* background_template{nullptr};
+  const PageContent* body_template{nullptr};
+  const PageContent* foreground_template{nullptr};
   const PageInfo* page{nullptr};
   const ResourceSet* res{nullptr};
   std::function<std::vector<std::byte>(std::string_view)> fetch_entry;

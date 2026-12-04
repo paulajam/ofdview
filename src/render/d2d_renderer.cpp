@@ -218,6 +218,22 @@ bool dash_is_usable(const std::vector<float>& dash) {
   return true;
 }
 
+// One dash offset in the unit Direct2D measures it in -- multiples of the stroke width -- folded
+// into one pattern period, so a document that writes an offset longer than its pattern (or a
+// negative one) still starts the dashes somewhere. `total` is the pattern length in the same
+// multiples; 0 leaves the offset at the start.
+float dash_offset_in_widths(float offset_dip, float width_dip, float total_widths) {
+  if (!(width_dip > 0.0f) || !std::isfinite(offset_dip) || !std::isfinite(width_dip)) {
+    return 0.0f;
+  }
+  float offset = offset_dip / width_dip;
+  if (!(total_widths > 0.0f) || !std::isfinite(total_widths)) {
+    return (std::max)(0.0f, offset);
+  }
+  offset = std::fmod(offset, total_widths);
+  return offset < 0.0f ? offset + total_widths : offset;
+}
+
 // Direct2D's custom dash lengths are multiples of the width the geometry is stroked with,
 // not DIP. The display list's `dash` is in object DIP, so the CTM scales each entry into
 // `length * ctm_scale` page DIP, and dividing that by the DIP width itself
@@ -226,11 +242,17 @@ bool dash_is_usable(const std::vector<float>& dash) {
 ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathItem& item,
                                             float width_dip, float ctm_scale) {
   D2D1_STROKE_STYLE_PROPERTIES properties = D2D1::StrokeStyleProperties();
-  properties.startCap = item.round_cap ? D2D1_CAP_STYLE_ROUND : D2D1_CAP_STYLE_FLAT;
+  properties.startCap = item.cap == CapStyle::Round    ? D2D1_CAP_STYLE_ROUND
+                        : item.cap == CapStyle::Square ? D2D1_CAP_STYLE_SQUARE
+                                                       : D2D1_CAP_STYLE_FLAT;
   properties.endCap = properties.startCap;
   properties.dashCap = properties.startCap;
-  properties.lineJoin = item.round_join ? D2D1_LINE_JOIN_ROUND : D2D1_LINE_JOIN_MITER;
-  properties.miterLimit = 10.0f;  // the SVG and OFD default
+  properties.lineJoin = item.join == JoinStyle::Round   ? D2D1_LINE_JOIN_ROUND
+                        : item.join == JoinStyle::Bevel ? D2D1_LINE_JOIN_BEVEL
+                                                        : D2D1_LINE_JOIN_MITER;
+  // OFD's default is 4.234; Direct2D refuses a limit below 1.
+  properties.miterLimit =
+      std::isfinite(item.miter_limit) ? (std::max)(1.0f, item.miter_limit) : 4.234f;
   properties.dashOffset = 0.0f;
 
   std::vector<float> dashes;
@@ -253,6 +275,14 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
     }
   }
   properties.dashStyle = dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM;
+  if (!dashes.empty()) {
+    float total = 0.0f;
+    for (const float length : dashes) {
+      total += length;
+    }
+    properties.dashOffset =
+        dash_offset_in_widths(item.dash_offset_dip, item.stroke_width_dip, total);
+  }
 
   ComPtr<ID2D1StrokeStyle> style;
   check(factory->CreateStrokeStyle(properties, dashes.empty() ? nullptr : dashes.data(),
@@ -461,9 +491,10 @@ void draw_image(ID2D1RenderTarget* target, ImageCache& images, const DisplayList
   const D2D1_BITMAP_BRUSH_PROPERTIES bitmap_properties = D2D1::BitmapBrushProperties(
       D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
   const D2D1_BRUSH_PROPERTIES brush_properties = D2D1::BrushProperties(
-      1.0f, D2D1::Matrix3x2F::Scale((right - left) / bitmap_size.width,
-                                    (bottom - top) / bitmap_size.height) *
-                D2D1::Matrix3x2F::Translation(left, top));
+      std::clamp(item.opacity, 0.0f, 1.0f),
+      D2D1::Matrix3x2F::Scale((right - left) / bitmap_size.width,
+                              (bottom - top) / bitmap_size.height) *
+          D2D1::Matrix3x2F::Translation(left, top));
   ComPtr<ID2D1BitmapBrush> brush;
   check(target->CreateBitmapBrush(bitmap, bitmap_properties, brush_properties,
                                   brush.GetAddressOf()),

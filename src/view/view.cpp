@@ -697,15 +697,13 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   const ofd::PageContent content =
       ofd::parse_content(package->page_content_xml(page0), resources);
 
-  // The page's Background templates paint before its own content. Every background
-  // reference the page makes contributes its layers, in document order, to one content; the
-  // template's own page box is unused, because the page's own box is the canvas. A template
-  // the package names but does not ship costs that template and nothing else.
-  ofd::PageContent background_template;
+  // The page's templates, sorted into the slot their ZOrder names. Each slot's template paints
+  // under the page's own layers of that slot (GB/T 33190-2016 图16), so a Background template is
+  // the paper, a Body one sits with the body, and a Foreground one -- a stamp, typically -- stays
+  // over everything. Every reference of one slot contributes its layers in document order. A
+  // template the package names but does not ship costs that template and nothing else.
+  ofd::PageContent templates[3];
   for (const ofd::TemplateRef& reference : content.templates) {
-    if (!reference.background) {
-      continue;
-    }
     pugi::xml_node template_root;
     try {
       template_root = package->template_page_xml(reference.id);
@@ -716,16 +714,18 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
       continue;
     }
     ofd::PageContent template_content = ofd::parse_content(template_root, resources);
+    ofd::PageContent& slot = templates[static_cast<std::size_t>(reference.order)];
     for (ofd::Layer& layer : template_content.layers) {
-      background_template.layers.push_back(std::move(layer));
+      slot.layers.push_back(std::move(layer));
     }
   }
 
   ofd::Package* const document = &*package;
   ofd::LayoutInput input;
   input.content = &content;
-  input.background_template =
-      background_template.layers.empty() ? nullptr : &background_template;
+  input.background_template = templates[0].layers.empty() ? nullptr : &templates[0];
+  input.body_template = templates[1].layers.empty() ? nullptr : &templates[1];
+  input.foreground_template = templates[2].layers.empty() ? nullptr : &templates[2];
   input.page = &pages[page0];
   input.res = &resources;
   input.fetch_entry = [document](std::string_view entry) {

@@ -55,6 +55,7 @@ void append_path(DisplayList& target, PathItem path, const Placement& place, int
   for (float& length : path.dash) {
     length *= place.scale;
   }
+  path.dash_offset_dip *= place.scale;
   if (path.fill_gradient >= 0) {
     path.fill_gradient += gradient_base;
   }

@@ -564,3 +564,51 @@ TEST_REQUIRES_BACKEND(Direct2D, render_draw_composes_caller_translate) {
   CHECK(std::abs(box.height() - 40) <= kTol);
   CHECK(is_white(offset, 30, 15));
 }
+
+TEST_REQUIRES_BACKEND(Direct2D, render_alpha_paints_the_colour_translucent) {
+  // 表34's Alpha is the unit's own opacity: half-alpha red over the white page is pink.
+  DisplayList list = canvas();
+  list.items.push_back(filled_rect(10, 10, 50, 50, 0x80FF0000u));
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(pixel_near(bitmap, 30, 30, 255, 128, 128));
+  CHECK(is_white(bitmap, 5, 5));
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, render_square_cap_extends_past_the_end) {
+  // A Square cap adds half the stroke width beyond each end; a Butt cap stops at the endpoint.
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(20, 50.5f, 80);
+  line.stroke = kRed;
+  line.stroke_width_dip = 10.0f;
+  line.cap = ofd::CapStyle::Square;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(pixel_near(bitmap, 16, 50, 255, 0, 0));
+  CHECK(pixel_near(bitmap, 84, 50, 255, 0, 0));
+  CHECK(is_white(bitmap, 12, 50));
+  CHECK(is_white(bitmap, 88, 50));
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, render_dash_offset_starts_the_pattern_later) {
+  // DashOffset 10 on a 10-on/10-off pattern begins in the gap: bare to x = 20, painted 20..30.
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(10, 50.5f, 90);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  line.dash = {10.0f, 10.0f};
+  line.dash_offset_dip = 10.0f;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_white(bitmap, 12, 50));
+  CHECK(pixel_near(bitmap, 25, 50, 255, 0, 0));
+  CHECK(is_white(bitmap, 35, 50));
+  CHECK(pixel_near(bitmap, 45, 50, 255, 0, 0));
+}

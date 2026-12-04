@@ -137,19 +137,45 @@ bool build_path(const std::vector<PathSeg>& segs, bool even_odd, Gdiplus::Graphi
   return path->GetLastStatus() == Gdiplus::Ok;
 }
 
+// One dash offset in the unit a rasteriser measures it in -- multiples of the stroke width --
+// folded into a single pattern period, so a document that writes an offset longer than its
+// pattern (or a negative one) still starts the dashes somewhere. `total` is the pattern's length
+// in the same multiples; 0 leaves the offset at the start.
+float dash_offset_in_widths(float offset_dip, float width_dip, float total_widths) {
+  if (!(width_dip > 0.0f) || !std::isfinite(offset_dip) || !std::isfinite(width_dip)) {
+    return 0.0f;
+  }
+  float offset = offset_dip / width_dip;
+  if (!(total_widths > 0.0f) || !std::isfinite(total_widths)) {
+    return std::max(0.0f, offset);
+  }
+  offset = std::fmod(offset, total_widths);
+  return offset < 0.0f ? offset + total_widths : offset;
+}
+
 // The stroke's caps, joins and dash pattern. GDI+'s custom dash lengths are multiples of the pen
 // width, not DIP, and the display list's `dash` is in the same object DIP as that width -- so the
 // multiple is the ratio of the two. The item's matrix scales the geometry, the pen width and the
 // dashes together, which is what keeps a dash as long relative to the line as the document wrote
-// it, however the object is scaled. The caller has already established that the width is finite
-// and positive. False means the pen carries no stroke the item asked for.
+// it, however the object is scaled. The cap and join keep their OFD spelling: Square and Bevel
+// are not rounded off to Butt and Miter. The caller has already established that the width is
+// finite and positive. False means the pen carries no stroke the item asked for.
 bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
-  const Gdiplus::LineCap cap = item.round_cap ? Gdiplus::LineCapRound : Gdiplus::LineCapFlat;
+  const Gdiplus::LineCap cap = item.cap == CapStyle::Round   ? Gdiplus::LineCapRound
+                              : item.cap == CapStyle::Square ? Gdiplus::LineCapSquare
+                                                             : Gdiplus::LineCapFlat;
+  // GDI+ has no square dash cap; a square-ended dash is drawn flat, which differs only by the
+  // half width a square end adds to a dash a document rarely asks for.
   const Gdiplus::DashCap dash_cap =
-      item.round_cap ? Gdiplus::DashCapRound : Gdiplus::DashCapFlat;
+      item.cap == CapStyle::Round ? Gdiplus::DashCapRound : Gdiplus::DashCapFlat;
   pen.SetLineCap(cap, cap, dash_cap);
-  pen.SetLineJoin(item.round_join ? Gdiplus::LineJoinRound : Gdiplus::LineJoinMiter);
-  pen.SetMiterLimit(10.0f);  // the SVG and OFD default
+  pen.SetLineJoin(item.join == JoinStyle::Round   ? Gdiplus::LineJoinRound
+                  : item.join == JoinStyle::Bevel ? Gdiplus::LineJoinBevel
+                                                  : Gdiplus::LineJoinMiter);
+  // GDI+ refuses a miter limit below 1; OFD's default is 4.234 and its prose states 3.528.
+  static_cast<void>(
+      pen.SetMiterLimit(std::isfinite(item.miter_limit) ? std::max(1.0f, item.miter_limit)
+                                                        : 4.234f));
 
   if (item.dash.empty() || !dash_is_usable(item.dash)) {
     return true;
@@ -177,7 +203,16 @@ bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
       dashes.push_back(dashes[index]);
     }
   }
-  return pen.SetDashPattern(dashes.data(), static_cast<INT>(dashes.size())) == Gdiplus::Ok;
+  if (pen.SetDashPattern(dashes.data(), static_cast<INT>(dashes.size())) != Gdiplus::Ok) {
+    return false;
+  }
+  float total = 0.0f;
+  for (const Gdiplus::REAL length : dashes) {
+    total += length;
+  }
+  static_cast<void>(pen.SetDashOffset(
+      dash_offset_in_widths(item.dash_offset_dip, item.stroke_width_dip, total)));
+  return true;
 }
 
 // One paint as a GDI+ brush: the ramp the item points at, or its solid colour. The gradient's
@@ -349,9 +384,27 @@ void draw_image(Gdiplus::Graphics& graphics, GdiPlusImages& images, const Displa
     return;
   }
 
-  // A picture GDI+ refuses costs this item alone: the items after it still draw.
-  static_cast<void>(
-      graphics.DrawImage(image, Gdiplus::RectF(left, top, right - left, bottom - top)));
+  // A picture GDI+ refuses costs this item alone: the items after it still draw. `Alpha` is laid
+  // over the whole picture with one colour matrix, which leaves the pixels and their own alpha
+  // alone and only scales how much of them reaches the page.
+  const Gdiplus::RectF destination(left, top, right - left, bottom - top);
+  if (item.opacity < 1.0f) {
+    Gdiplus::ImageAttributes attributes;
+    Gdiplus::ColorMatrix matrix = {};
+    matrix.m[0][0] = 1.0f;
+    matrix.m[1][1] = 1.0f;
+    matrix.m[2][2] = 1.0f;
+    matrix.m[3][3] = std::clamp(item.opacity, 0.0f, 1.0f);
+    matrix.m[4][4] = 1.0f;
+    if (attributes.SetColorMatrix(&matrix, Gdiplus::ColorMatrixFlagsDefault,
+                                  Gdiplus::ColorAdjustTypeBitmap) == Gdiplus::Ok) {
+      static_cast<void>(graphics.DrawImage(
+          image, destination, 0.0f, 0.0f, static_cast<Gdiplus::REAL>(image->GetWidth()),
+          static_cast<Gdiplus::REAL>(image->GetHeight()), Gdiplus::UnitPixel, &attributes));
+    }
+  } else {
+    static_cast<void>(graphics.DrawImage(image, destination));
+  }
 
   // The item's matrix belongs to this item alone: the next one composes its own onto the page.
   static_cast<void>(graphics.SetTransform(&previous));

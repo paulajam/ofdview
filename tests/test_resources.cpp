@@ -182,7 +182,8 @@ TEST(resources_read_the_colours_a_drawparam_carries) {
   REQUIRE(plain != resources.draw_params.end());
   CHECK(!plain->second.fill_color.has_value());
   CHECK(!plain->second.stroke_color.has_value());
-  CHECK_EQ(plain->second.line_width_mm, 2.0f);
+  REQUIRE(plain->second.line_width_mm.has_value());
+  CHECK_EQ(*plain->second.line_width_mm, 2.0f);
 }
 
 TEST(resources_parse_drawparam_and_multimedia) {
@@ -203,19 +204,22 @@ TEST(resources_parse_drawparam_and_multimedia) {
   REQUIRE(resources.draw_params.size() == std::size_t{3});
   const auto dashed = resources.draw_params.find(std::string("10"));
   REQUIRE(dashed != resources.draw_params.end());
-  CHECK_EQ(dashed->second.line_width_mm, 0.5f);
-  CHECK_EQ(dashed->second.dash_pattern, std::string("1 2"));
+  CHECK(dashed->second.line_width_mm.has_value());
+  CHECK_EQ(*dashed->second.line_width_mm, 0.5f);
+  REQUIRE(dashed->second.dash_pattern.has_value());
+  CHECK_EQ(*dashed->second.dash_pattern, std::string("1 2"));
 
-  // A DrawParam without LineWidth keeps the OFD default of 1 pt (0.353 mm).
+  // A DrawParam that leaves a pen field out carries none, so content.cpp can take the value from
+  // the parameter its Relative names and only then from the OFD default.
   const auto plain = resources.draw_params.find(std::string("11"));
   REQUIRE(plain != resources.draw_params.end());
-  CHECK_EQ(plain->second.line_width_mm, 0.353f);
-  CHECK_EQ(plain->second.dash_pattern, std::string());
+  CHECK(!plain->second.line_width_mm.has_value());
+  CHECK(!plain->second.dash_pattern.has_value());
 
-  // An unparsable value keeps the default rather than failing the load.
+  // An unparsable value is a value the parameter does not carry, exactly like an absent one.
   const auto unparsable = resources.draw_params.find(std::string("12"));
   REQUIRE(unparsable != resources.draw_params.end());
-  CHECK_EQ(unparsable->second.line_width_mm, 0.353f);
+  CHECK(!unparsable->second.line_width_mm.has_value());
 
   REQUIRE(resources.multimedias.size() == std::size_t{1});
   const ofd::MultimediaRes* media = resources.multimedia("20");

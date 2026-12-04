@@ -481,3 +481,53 @@ TEST(gdiplus_dash_a_denormal_width_cannot_carry_drops_the_stroke) {
   CHECK(is_white(bitmap, 9, 9));
   CHECK(is_white(bitmap, 91, 91));
 }
+
+TEST(gdiplus_alpha_lays_the_colour_down_translucent) {
+  // 表34's Alpha is the unit's own opacity: half-alpha red over the white page is pink, not the
+  // opaque red the same FillColor draws at Alpha 255.
+  DisplayList list = canvas();
+  list.items.push_back(filled_rect(10, 10, 50, 50, 0x80FF0000u));
+
+  const Bitmap bitmap = render(list);
+
+  CHECK(pixel_is(bitmap.at(30, 30), 255, 128, 128, 3));
+  CHECK(is_white(bitmap, 5, 5));
+}
+
+TEST(gdiplus_square_cap_extends_past_the_end) {
+  // A Square cap adds half the stroke width beyond each end, which a Butt cap does not. The line
+  // runs x = 20..80 with a width of 10, so the square reaches x = 15 and the butt x = 20.
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(20, 50.5f, 80);
+  line.stroke = kRed;
+  line.stroke_width_dip = 10.0f;
+  line.cap = ofd::CapStyle::Square;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render(list);
+
+  CHECK(is_ink(bitmap, 16, 50));
+  CHECK(is_ink(bitmap, 84, 50));
+  CHECK(is_bare(bitmap, 12, 50));
+  CHECK(is_bare(bitmap, 88, 50));
+}
+
+TEST(gdiplus_dash_offset_starts_the_pattern_later) {
+  // DashOffset 10 on a 10-on/10-off pattern begins in the gap: bare to x = 20, painted 20..30.
+  DisplayList list = canvas();
+  PathItem line;
+  line.segs = line_segs(10, 50.5f, 90);
+  line.stroke = kRed;
+  line.stroke_width_dip = 1.0f;
+  line.dash = {10.0f, 10.0f};
+  line.dash_offset_dip = 10.0f;
+  list.items.push_back(line);
+
+  const Bitmap bitmap = render(list);
+
+  CHECK(is_bare(bitmap, 12, 50));
+  CHECK(is_ink(bitmap, 25, 50));
+  CHECK(is_bare(bitmap, 35, 50));
+  CHECK(is_ink(bitmap, 45, 50));
+}

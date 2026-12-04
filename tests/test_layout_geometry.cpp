@@ -161,8 +161,8 @@ TEST(layout_path_object_uses_line_width_and_colors) {
   PathObject path = path_object("M 0 0 L 10 0");
   path.line_width_mm = 2.0f;
   path.stroke = ofd::Paint{rgb(1.0f, 0.0f, 0.0f), std::nullopt};
-  path.cap_round = true;
-  path.join_round = true;
+  path.cap = ofd::CapStyle::Round;
+  path.join = ofd::JoinStyle::Round;
 
   const DisplayList list = layout_objects({path});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -176,8 +176,8 @@ TEST(layout_path_object_uses_line_width_and_colors) {
   CHECK_EQ(item->segs[0].kind, PathSeg::Kind::MoveTo);
   CHECK_EQ(item->segs[1].x[0], ofd::mm_to_dip(10.0f));
   CHECK_EQ(item->segs[1].x[1], 0.0f);
-  CHECK(item->round_cap);
-  CHECK(item->round_join);
+  CHECK(item->cap == ofd::CapStyle::Round);
+  CHECK(item->join == ofd::JoinStyle::Round);
   // A path with no CTM is drawn under the identity.
   CHECK_EQ(item->transform[0], 1.0f);
   CHECK_EQ(item->transform[1], 0.0f);
@@ -718,4 +718,82 @@ TEST(layout_image_translation_only_ctm_fills_boundary) {
   CHECK_EQ(item->transform[3], 1.0f);
   CHECK_EQ(item->transform[4], ofd::mm_to_dip(5.0f));
   CHECK_EQ(item->transform[5], ofd::mm_to_dip(6.0f));
+}
+
+TEST(layout_paints_the_three_slots_in_the_standard_order) {
+  // GB/T 33190-2016 图16, bottom to top: background template, background layers, body template,
+  // body layers, foreground template, foreground layers. The page's layers are written in the
+  // opposite order here, so document order alone cannot pass this test.
+  const auto layer_at = [](float x, std::optional<ofd::PaintOrder> order) {
+    Layer layer;
+    if (order) {
+      layer.order = *order;
+    }
+    PathObject path = path_object("M 0 0 L 1 0");
+    path.boundary.x = x;
+    layer.objects.emplace_back(path);
+    return layer;
+  };
+
+  PageContent page;
+  page.width_mm = 210.0f;
+  page.height_mm = 297.0f;
+  page.layers.push_back(layer_at(1.0f, ofd::PaintOrder::Foreground));
+  page.layers.push_back(layer_at(2.0f, ofd::PaintOrder::Body));
+  page.layers.push_back(layer_at(3.0f, ofd::PaintOrder::Background));
+
+  PageContent body_template;
+  body_template.layers.push_back(layer_at(4.0f, std::nullopt));
+  PageContent foreground_template;
+  foreground_template.layers.push_back(layer_at(5.0f, std::nullopt));
+
+  LayoutInput in;
+  in.content = &page;
+  in.body_template = &body_template;
+  in.foreground_template = &foreground_template;
+
+  const DisplayList list = ofd::layout_page(in);
+  REQUIRE(list.items.size() == std::size_t{5});
+  const float expected[] = {3.0f, 4.0f, 2.0f, 5.0f, 1.0f};
+  for (std::size_t index = 0; index < list.items.size(); ++index) {
+    const PathItem* item = std::get_if<PathItem>(&list.items[index]);
+    REQUIRE(item != nullptr);
+    CHECK_EQ(item->transform[4], ofd::mm_to_dip(expected[index]));
+  }
+}
+
+TEST(layout_alpha_and_pen_style_reach_the_display_list) {
+  PathObject path = path_object("M 0 0 L 10 0");
+  path.stroke = ofd::Paint{rgb(1.0f, 0.0f, 0.0f), std::nullopt};
+  path.alpha = 128;
+  path.cap = ofd::CapStyle::Square;
+  path.join = ofd::JoinStyle::Bevel;
+  path.miter_limit = 2.5f;
+  path.dash_pattern = "2 2";
+  path.dash_offset_mm = 0.5f;
+
+  const DisplayList list = layout_objects({path});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* item = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  // 表34's Alpha multiplies the colour's own opacity.
+  REQUIRE(item->stroke.has_value());
+  CHECK_EQ(*item->stroke, 0x80FF0000u);
+  CHECK(item->cap == ofd::CapStyle::Square);
+  CHECK(item->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(item->miter_limit, 2.5f);
+  CHECK_EQ(item->dash_offset_dip, ofd::mm_to_dip(0.5f));
+}
+
+TEST(layout_image_alpha_becomes_the_picture_opacity) {
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{0.0f, 0.0f, 10.0f, 10.0f};
+  image.alpha = 64;
+
+  const DisplayList list = layout_objects({image});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  CHECK(near(item->opacity, 64.0f / 255.0f));
 }

@@ -49,8 +49,6 @@ bool attr_is_true(pugi::xml_node n, std::string_view local) {
   return ascii_iequals(*text, "true") || *text == "1";
 }
 
-// Reads the whole of `text` as a number; false when it is empty or carries trailing
-// characters, which is how "0.5mm" is rejected instead of read as 0.5.
 // The colour model of a Type attribute, matched case-insensitively. Everything this
 // viewer does not know -- including an absent Type -- reads as gray.
 ColorSpaceType color_space_type(std::string_view type) {
@@ -124,7 +122,40 @@ void parse_draw_params(pugi::xml_node res_root, ResourceSet& out) {
       if (parse_real(attr_string(node, "LineWidth"), line_width)) {
         param.line_width_mm = line_width;
       }
-      param.dash_pattern = attr_string(node, "DashPattern");
+      // Every pen field stays unset when the attribute is absent, so the parameter can stand on
+      // its `Relative` for it; content.cpp walks that chain.
+      const std::optional<std::string_view> dash = xml::attr(node, "DashPattern");
+      if (dash && !dash->empty()) {
+        param.dash_pattern = std::string(*dash);
+      }
+      float dash_offset = 0.0f;
+      if (const std::optional<std::string_view> text = xml::attr(node, "DashOffset");
+          text && parse_real(*text, dash_offset)) {
+        param.dash_offset_mm = dash_offset;
+      }
+      float miter_limit = 0.0f;
+      if (const std::optional<std::string_view> text = xml::attr(node, "MiterLimit");
+          text && parse_real(*text, miter_limit)) {
+        param.miter_limit = miter_limit;
+      }
+      if (const std::optional<std::string_view> text = xml::attr(node, "Cap"); text) {
+        if (ascii_iequals(*text, "Round")) {
+          param.cap = CapStyle::Round;
+        } else if (ascii_iequals(*text, "Square")) {
+          param.cap = CapStyle::Square;
+        } else if (ascii_iequals(*text, "Butt")) {
+          param.cap = CapStyle::Butt;
+        }
+      }
+      if (const std::optional<std::string_view> text = xml::attr(node, "Join"); text) {
+        if (ascii_iequals(*text, "Round")) {
+          param.join = JoinStyle::Round;
+        } else if (ascii_iequals(*text, "Bevel")) {
+          param.join = JoinStyle::Bevel;
+        } else if (ascii_iequals(*text, "Miter")) {
+          param.join = JoinStyle::Miter;
+        }
+      }
       // The two colours are child elements of the parameter, read by the one reader that knows
       // how a CT_Color is spelled: a stamp writes its red here and paints the whole layer with it.
       param.fill_color = read_paint(node, "FillColor");

@@ -250,16 +250,23 @@ These are deliberate for this version, not gaps to be discovered later:
   `CTM` places it -- which is what makes a square clipped to a circle the circle on a
   timeline. A `Clip` whose area is a `Text`, and the union of several `Area` elements inside
   one `Clip`, are not: only the first path area of a `Clip` is used.
-- The schema's remaining unused fields are `MiterLimit`, `DashOffset`, an image's `Border`,
-  `ImageMask` and `Substitution`, a text object's `CGTransform`, a colour space's `Palette`
-  and the `Index` that selects a colour from it, and a layer's `Type`. A document that needs
-  one of these paints the rest of the object correctly and that detail as its default.
+- The stroke and fill of a graphic unit follow the standard: `Cap` keeps `Square` distinct from
+  `Butt`, `Join` keeps `Bevel` distinct from `Miter`, and `LineWidth`, `MiterLimit`,
+  `DashPattern` and `DashOffset` come from the unit, then from the draw parameter it names --
+  and that parameter's `Relative` chain -- and only then from the OFD default (表34, 8.2).
+  A graphic unit's `Alpha` (0-255) multiplies into its own paints: text, path fills and strokes,
+  gradients and pictures alike, so a watermark is as translucent as it says.
+- An image's `Border`, `ImageMask` and `Substitution`, a text object's `CGTransform`, and a
+  colour space's `Palette` and the `Index` that selects a colour from it are not read. A
+  document that needs one of these paints the rest of the object correctly and that detail as
+  its default.
 - One `PublicRes` and one `DocumentRes` document are read; the schema allows any number, and
   a package that splits its resources over several files has the ones after the first
   invisible.
-- A page's `ofd:Template` references are painted underneath the page's own content, which is
-  what `ZOrder="Background"` (and an absent `ZOrder`) means. A `ZOrder="Foreground"`
-  template is not painted: no document has needed one yet.
+- Layers and templates paint in the order GB/T 33190-2016 gives them (图16): a Background
+  template, then the Background layers, a Body template, the Body layers, a Foreground template
+  and finally the Foreground layers. `Layer/@Type` decides the slot (`Custom` paints with
+  `Body`), and a `Template`'s `ZOrder` decides its own; a page may carry any number of each.
 - Windows only, x64, and the control is single-threaded: every call belongs to the thread
   that owns its window.
 - The backend is fixed when the control is created: there is no switching one for another

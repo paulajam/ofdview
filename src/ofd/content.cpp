@@ -219,11 +219,61 @@ std::optional<Paint> draw_param_paint(const DrawParamRes* param, const ResourceS
   return std::nullopt;
 }
 
-// `Cap` and `Join` name the end-cap and corner styles; this layer only distinguishes the
-// round ones, which the renderer draws differently from the mitered/square default.
-bool attr_is_round(pugi::xml_node n, std::string_view local) {
-  const std::optional<std::string_view> text = xml::attr(n, local);
-  return text && ascii_iequals(*text, "Round");
+// `Cap` and `Join` name the end-cap and corner styles. Only the schema's own spellings are taken;
+// anything else reads as absent, so the draw parameter and then the OFD default answer instead of
+// a value the document did not write.
+std::optional<CapStyle> cap_of(pugi::xml_node n) {
+  const std::optional<std::string_view> text = xml::attr(n, "Cap");
+  if (!text) {
+    return std::nullopt;
+  }
+  if (ascii_iequals(*text, "Round")) {
+    return CapStyle::Round;
+  }
+  if (ascii_iequals(*text, "Square")) {
+    return CapStyle::Square;
+  }
+  if (ascii_iequals(*text, "Butt")) {
+    return CapStyle::Butt;
+  }
+  return std::nullopt;
+}
+
+std::optional<JoinStyle> join_of(pugi::xml_node n) {
+  const std::optional<std::string_view> text = xml::attr(n, "Join");
+  if (!text) {
+    return std::nullopt;
+  }
+  if (ascii_iequals(*text, "Round")) {
+    return JoinStyle::Round;
+  }
+  if (ascii_iequals(*text, "Bevel")) {
+    return JoinStyle::Bevel;
+  }
+  if (ascii_iequals(*text, "Miter")) {
+    return JoinStyle::Miter;
+  }
+  return std::nullopt;
+}
+
+// One pen field along a draw parameter's `Relative` chain: the parameter's own value, then the one
+// it stands on, and so on. Unset when no parameter in the chain writes the field, which leaves the
+// OFD default to the caller. Bounded, because two parameters may name each other.
+template <typename T>
+std::optional<T> inherited_pen(const DrawParamRes* param, const ResourceSet& resources,
+                               const std::optional<T> DrawParamRes::*field) {
+  constexpr int kMaxDrawParamHops = 32;
+  for (int hop = 0; param != nullptr && hop < kMaxDrawParamHops; ++hop) {
+    if (const std::optional<T>& value = param->*field; value) {
+      return value;
+    }
+    if (param->relative.empty()) {
+      return std::nullopt;
+    }
+    const auto found = resources.draw_params.find(param->relative);
+    param = found == resources.draw_params.end() ? nullptr : &found->second;
+  }
+  return std::nullopt;
 }
 
 // The draw parameter a unit takes its style from: its own `DrawParam` -- or the `DrawParamID`
@@ -330,15 +380,50 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
     // what some generators write instead. A path carrying both keeps the attribute.
     path.data = xml::text(xml::child(n, xml::kOfdNs, "AbbreviatedData"));
   }
-  const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
-  float line_width = 0.0f;
   const DrawParamRes* const draw_param = object_draw_param(n, resources, inherited);
-  if (width && parse_real(*width, line_width)) {
+  // The pen's width and style: the object's own attribute covers the draw parameter's, and an
+  // absent one takes the parameter's -- measured along its `Relative` chain -- before the OFD
+  // default. 表34 states the override in exactly that direction.
+  float line_width = 0.0f;
+  if (const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
+      width && parse_real(*width, line_width)) {
     path.line_width_mm = line_width;
-  } else if (draw_param != nullptr) {
-    // Without its own LineWidth a path takes the width of the draw parameter it references;
-    // an absent or unknown reference leaves the OFD default of 1 pt (0.353 mm) in place.
-    path.line_width_mm = draw_param->line_width_mm;
+  } else if (const std::optional<float> inherited_width =
+                 inherited_pen(draw_param, resources, &DrawParamRes::line_width_mm)) {
+    path.line_width_mm = *inherited_width;
+  }
+  int alpha = 0;
+  if (const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
+      alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
+    path.alpha = alpha;
+  }
+  if (const std::optional<CapStyle> cap = cap_of(n)) {
+    path.cap = *cap;
+  } else if (const std::optional<CapStyle> inherited_cap =
+                 inherited_pen(draw_param, resources, &DrawParamRes::cap)) {
+    path.cap = *inherited_cap;
+  }
+  if (const std::optional<JoinStyle> join = join_of(n)) {
+    path.join = *join;
+  } else if (const std::optional<JoinStyle> inherited_join =
+                 inherited_pen(draw_param, resources, &DrawParamRes::join)) {
+    path.join = *inherited_join;
+  }
+  float miter_limit = 0.0f;
+  if (const std::optional<std::string_view> text = xml::attr(n, "MiterLimit");
+      text && parse_real(*text, miter_limit)) {
+    path.miter_limit = miter_limit;
+  } else if (const std::optional<float> inherited_limit =
+                 inherited_pen(draw_param, resources, &DrawParamRes::miter_limit)) {
+    path.miter_limit = *inherited_limit;
+  }
+  float dash_offset = 0.0f;
+  if (const std::optional<std::string_view> text = xml::attr(n, "DashOffset");
+      text && parse_real(*text, dash_offset)) {
+    path.dash_offset_mm = dash_offset;
+  } else if (const std::optional<float> inherited_offset =
+                 inherited_pen(draw_param, resources, &DrawParamRes::dash_offset_mm)) {
+    path.dash_offset_mm = *inherited_offset;
   }
   // The path's own colours come first; without one it takes the draw parameter's, which is how a
   // stamp writes one red for the whole impression. The stroke is inherited the way a pen is --
@@ -367,15 +452,16 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
     path.stroke = Paint{};
   }
   path.dash_pattern = attr_string(n, "DashPattern");
-  if (path.dash_pattern.empty() && draw_param != nullptr) {
-    path.dash_pattern = draw_param->dash_pattern;
+  if (path.dash_pattern.empty()) {
+    if (const std::optional<std::string> inherited_pattern =
+            inherited_pen(draw_param, resources, &DrawParamRes::dash_pattern)) {
+      path.dash_pattern = *inherited_pattern;
+    }
   }
   // `Rule` chooses the fill rule; `NonZero` is the default and `Even-Odd` the other value.
   const std::optional<std::string_view> rule = xml::attr(n, "Rule");
   path.even_odd = rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
-  path.cap_round = attr_is_round(n, "Cap");
   read_clips(n, path.clips);
-  path.join_round = attr_is_round(n, "Join");
   path.ctm = ctm_of(n);
   return path;
 }
@@ -385,6 +471,11 @@ ImageObject parse_image_object(pugi::xml_node n) {
   image.id = attr_string(n, "ID");
   image.resource_id = attr_string(n, "ResourceID");
   image.boundary = boundary_of(n).value_or(BBox{});
+  int alpha = 0;
+  if (const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
+      alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
+    image.alpha = alpha;
+  }
   image.ctm = ctm_of(n);
   read_clips(n, image.clips);
   return image;
@@ -443,6 +534,17 @@ void collect_layer(pugi::xml_node layer_node, std::optional<BBox> clip,
                    const ResourceSet& resources, PageContent& content) {
   Layer layer;
   layer.clip = std::move(clip);
+  // `Type`: Background and Foreground are separate slots of the page, Body the default. `Custom`
+  // has no order of its own in the schema, so it paints where a Body layer would, in document
+  // order among them.
+  {
+    const std::string type = attr_string(layer_node, "Type");
+    if (ascii_iequals(type, "Background")) {
+      layer.order = PaintOrder::Background;
+    } else if (ascii_iequals(type, "Foreground")) {
+      layer.order = PaintOrder::Foreground;
+    }
+  }
   // CT_Layer's own DrawParam sets the stroke style of the objects under it; an object that
   // names one of its own overrides it.
   const DrawParamRes* inherited = nullptr;
@@ -505,10 +607,9 @@ void read_page_area(pugi::xml_node page_node, PageContent& content) {
   content.height_mm = values[3] - values[1];
 }
 
-// The page's `ofd:Template` references, in document order. Only Background layers are laid
-// out by this viewer, and an absent ZOrder means Background, so anything that is not
-// explicitly Foreground paints behind the page's own content. A reference with no
-// TemplateID names no template and is dropped.
+// The page's `ofd:Template` references, in document order. `ZOrder` names the slot the template
+// paints in: Background by default, Body under the body layers, Foreground over everything. A
+// reference with no TemplateID names no template and is dropped.
 void read_templates(pugi::xml_node page_node, PageContent& content) {
   for (const pugi::xml_node node : xml::children(page_node, xml::kOfdNs, "Template")) {
     TemplateRef ref;
@@ -517,7 +618,11 @@ void read_templates(pugi::xml_node page_node, PageContent& content) {
       continue;
     }
     const std::optional<std::string_view> order = xml::attr(node, "ZOrder");
-    ref.background = !order || !ascii_iequals(*order, "Foreground");
+    if (order && ascii_iequals(*order, "Foreground")) {
+      ref.order = PaintOrder::Foreground;
+    } else if (order && ascii_iequals(*order, "Body")) {
+      ref.order = PaintOrder::Body;
+    }
     content.templates.push_back(std::move(ref));
   }
 }

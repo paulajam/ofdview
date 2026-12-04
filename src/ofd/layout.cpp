@@ -88,11 +88,26 @@ std::uint32_t text_color(const TextObject& text) {
   return to_bgra(color);
 }
 
+// The same product for a paint an object strokes or fills with, and for an image's opacity.
+// `Alpha` belongs to the graphic unit, not to the colour: 表34 gives every unit the attribute.
+std::uint32_t paint_word(const Paint& paint, int alpha) {
+  Color color = paint.color;
+  color.alpha *= static_cast<float>(alpha) / 255.0f;
+  return to_bgra(color);
+}
+
+float object_opacity(int alpha) {
+  return std::clamp(static_cast<float>(alpha) / 255.0f, 0.0f, 1.0f);
+}
+
 // One paint as the display list stores it: a solid colour, plus the index of the ramp it also
 // carries in DisplayList::gradients (-1 when it is only the colour). The gradient's geometry
 // is the object's own frame -- page millimetres from the object's Boundary origin -- so the
 // Boundary is added and the CTM is not: a document writes a ramp that sweeps across the page,
 // and every object painted with it takes its own slice of that one ramp.
+//
+// `alpha` is the object's own 0..1 `Alpha`, multiplied into the colour and into every stop of
+// the ramp: a foreground watermark is the same paint, laid down this transparent.
 int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha) {
   if (!paint.gradient) {
     return -1;
@@ -347,19 +362,24 @@ void add_path(const PathObject& path, DisplayList& list) {
 
   PathItem item;
   item.segs = std::move(segs);
+  // `Alpha` on the unit multiplies both the colour and the ramp, which is what makes a
+  // translucent watermark path translucent instead of opaque black.
+  const float alpha = object_opacity(path.alpha);
   if (path.fill) {
-    item.fill = to_bgra(path.fill->color);
-    item.fill_gradient = append_paint(list, *path.fill, path.boundary, 1.0f);
+    item.fill = paint_word(*path.fill, path.alpha);
+    item.fill_gradient = append_paint(list, *path.fill, path.boundary, alpha);
   }
   if (path.stroke) {
-    item.stroke = to_bgra(path.stroke->color);
-    item.stroke_gradient = append_paint(list, *path.stroke, path.boundary, 1.0f);
+    item.stroke = paint_word(*path.stroke, path.alpha);
+    item.stroke_gradient = append_paint(list, *path.stroke, path.boundary, alpha);
   }
   item.even_odd = path.even_odd;
   item.stroke_width_dip = mm_to_dip(path.line_width_mm);
   item.dash = dash_lengths(path.dash_pattern);
-  item.round_join = path.join_round;
-  item.round_cap = path.cap_round;
+  item.dash_offset_dip = mm_to_dip(path.dash_offset_mm);
+  item.cap = path.cap;
+  item.join = path.join;
+  item.miter_limit = path.miter_limit;
   // page = Boundary + CTM(local), the same composition a text code uses: the CTM's linear part
   // rotates or scales the points, and the Boundary origin is added after it.
   const Matrix ctm = path.ctm.value_or(Matrix{});
@@ -430,6 +450,7 @@ void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) 
   }
   ImageItem item;
   item.image_index = images.index_for(image.resource_id);
+  item.opacity = object_opacity(image.alpha);
   Matrix ctm;
   if (image.ctm) {
     ctm = *image.ctm;
@@ -533,9 +554,14 @@ std::optional<ClipItem> clip_area_item(const ClipArea& area, const BBox& object_
 }
 
 // Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
-void paint_layers(const PageContent& content, FontStore& fonts, ImageStore& images,
-                  DisplayList& list) {
+// `slot` selects the layers of one `Type`; no slot paints every layer in document order, which
+// is what a template page's own content asks for (its layers keep their internal order).
+void paint_layers(const PageContent& content, std::optional<PaintOrder> slot, FontStore& fonts,
+                  ImageStore& images, DisplayList& list) {
   for (const Layer& layer : content.layers) {
+    if (slot && layer.order != *slot) {
+      continue;
+    }
     // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
     // of several blocks nests them in paint order: the pop always follows the items the
     // push covers.
@@ -594,11 +620,20 @@ DisplayList layout_page(const LayoutInput& in) {
 
   FontStore fonts(in, list);
   ImageStore images(in, list);
-  // A Background template paints first, so the page's own content sits on top of it.
-  if (in.background_template != nullptr) {
-    paint_layers(*in.background_template, fonts, images, list);
+  // GB/T 33190-2016 图16: each slot is painted bottom to top -- the template of the slot, then
+  // the page's own layers of it. Background first, Foreground last, so a foreground template (a
+  // stamp) or a foreground layer stays over the body however the document orders it.
+  const std::pair<PaintOrder, const PageContent*> slots[] = {
+      {PaintOrder::Background, in.background_template},
+      {PaintOrder::Body, in.body_template},
+      {PaintOrder::Foreground, in.foreground_template},
+  };
+  for (const auto& [slot, template_content] : slots) {
+    if (template_content != nullptr) {
+      paint_layers(*template_content, std::nullopt, fonts, images, list);
+    }
+    paint_layers(content, slot, fonts, images, list);
   }
-  paint_layers(content, fonts, images, list);
   return list;
 }
 

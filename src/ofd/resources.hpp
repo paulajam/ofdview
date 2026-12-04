@@ -19,6 +19,7 @@
 #include <unordered_map>
 
 #include "ofd/paint.hpp"
+#include "ofd/types.hpp"
 #include "pugixml.hpp"
 
 namespace ofd {
@@ -50,20 +51,25 @@ struct ColorSpaceRes {
   int bits{8};
 };
 
-// One `ofd:DrawParam` entry. OFD states LineWidth in millimetres; its default of 1 pt
-// is 0.353 mm, which stays in place when the attribute is absent or unreadable.
+// One `ofd:DrawParam` entry. Every pen field is optional: an entry that leaves one out takes it
+// from the parameter its `Relative` names, and only then from the OFD default. OFD states
+// LineWidth in millimetres; its default of 1 pt is 0.353 mm.
 struct DrawParamRes {
   std::string id;
-  float line_width_mm{0.353f};
-  std::string dash_pattern;
+  std::optional<float> line_width_mm;
+  std::optional<std::string> dash_pattern;
+  std::optional<float> dash_offset_mm;
+  std::optional<float> miter_limit;
+  std::optional<CapStyle> cap;
+  std::optional<JoinStyle> join;
   // CT_DrawParam's own two colours: what an object in the layer paints and strokes with when it
   // names no colour of its own. Unset when the parameter carries none, so the search goes on to
   // `relative` and then to the object's default.
   std::optional<Paint> fill_color;
   std::optional<Paint> stroke_color;
   // CT_DrawParam's `Relative`: the parameter this one stands on. Whatever this one leaves out --
-  // a colour, and in the schema the pen's join, cap and miter limit too -- comes from there, and
-  // that one may stand on a third. A chain that loops finds nothing.
+  // a colour, a width, or the pen's join, cap and miter limit -- comes from there, and that one
+  // may stand on a third. A chain that loops finds nothing.
   std::string relative;
 };
 
