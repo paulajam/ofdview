@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ofd/display_list.hpp"
+#include "ofd/path_data.hpp"
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
@@ -463,6 +464,39 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_a_device_without_render_ob
 
   backend.set_rebuild_failure_for_testing(false);
   CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_stroke_the_closing_edge) {
+  // A closed path's last edge is the one the `C` operator adds: the segment from the current
+  // point back to where the subpath started. intro-数科 draws every card border that way, and
+  // without the close the top edge of each card was simply not there -- a hole in a line, which
+  // no reader shows. Both rasterisers have to draw it.
+  constexpr float kScale = 1.0f;
+  DisplayList list;
+  list.width_dip = 100.0f;
+  list.height_dip = 100.0f;
+  ofd::PathItem triangle;
+  // Through the parser, because the close is what OFD's `C` has to become.
+  triangle.segs = ofd::parse_path_data("M 10 10 L 90 10 L 90 90 C");
+  triangle.stroke = 0xFFFF0000u;  // opaque red, BGRA
+  triangle.stroke_width_dip = 4.0f;
+  list.items.push_back(triangle);
+
+  for (const ofd::render::BackendKind kind :
+       {ofd::render::BackendKind::Direct2D, ofd::render::BackendKind::GdiPlus}) {
+    const ofd::test::Bitmap bitmap = ofd::test::render_page_with(kind, list, kScale);
+    REQUIRE(bitmap.w == 100);
+    REQUIRE(bitmap.h == 100);
+    // On the closing edge, which runs from (90, 90) back to (10, 10): its midpoint is (50, 50).
+    const std::uint8_t* const on_edge = bitmap.at(50, 50);
+    REQUIRE(on_edge != nullptr);
+    CHECK(on_edge[2] > 200);  // red
+    CHECK(on_edge[0] < 60);   // and not white
+    // The other two edges are inked too, so the test cannot pass on any single stroke.
+    const std::uint8_t* const top = bitmap.at(50, 10);
+    REQUIRE(top != nullptr);
+    CHECK(top[2] > 200);
+  }
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_paint_an_axial_gradient) {

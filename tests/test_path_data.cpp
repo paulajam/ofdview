@@ -51,6 +51,42 @@ bool same_segments(const std::vector<PathSeg>& actual, const std::vector<PathSeg
 
 }  // namespace
 
+// OFD's `C` closes the subpath -- it is not a cubic curve, which is `B` -- and it carries no
+// numbers. A document that ends a rounded rectangle with it gets its closing edge back; read as
+// a cubic with six operands the close was dropped, and the last edge of every such shape was
+// never drawn.
+TEST(path_data_c_closes_the_subpath) {
+  const std::vector<PathSeg> segs = parse("M 0 0 L 10 0 L 10 10 C");
+  REQUIRE(segs.size() == std::size_t{4});
+  CHECK_EQ(segs[0].kind, PathSeg::Kind::MoveTo);
+  CHECK_EQ(segs[1].kind, PathSeg::Kind::LineTo);
+  CHECK_EQ(segs[2].kind, PathSeg::Kind::LineTo);
+  CHECK_EQ(segs[3].kind, PathSeg::Kind::Close);
+
+  // Each `C` closes the subpath open at the time, and a later move starts a new one.
+  const std::vector<PathSeg> two = parse("M 0 0 L 1 1 C M 5 5 L 6 6 C");
+  REQUIRE(two.size() == std::size_t{6});
+  CHECK_EQ(two[2].kind, PathSeg::Kind::Close);
+  CHECK_EQ(two[3].kind, PathSeg::Kind::MoveTo);
+  CHECK_EQ(two[5].kind, PathSeg::Kind::Close);
+
+}
+
+// `Q` is a quadratic curve: one control point and the end point. A real manual sets 882 of
+// them, and dropping them left holes in the shapes that carry them.
+TEST(path_data_q_is_a_quadratic_curve) {
+  const std::vector<PathSeg> segs = parse("M 0 0 Q 5 10 10 0");
+  REQUIRE(segs.size() == std::size_t{2});
+  CHECK_EQ(segs[1].kind, PathSeg::Kind::CubicTo);
+  // Degree-elevated: c1 = p0 + 2/3(c - p0), c2 = p1 + 2/3(c - p1).
+  CHECK(near(segs[1].x[0], 10.0f / 3.0f));
+  CHECK(near(segs[1].x[1], 20.0f / 3.0f));
+  CHECK(near(segs[1].x[2], 20.0f / 3.0f));
+  CHECK(near(segs[1].x[3], 20.0f / 3.0f));
+  CHECK_EQ(segs[1].x[4], 10.0f);
+  CHECK_EQ(segs[1].x[5], 0.0f);
+}
+
 TEST(path_data_move_line_close) {
   const std::vector<PathSeg> segs = parse("M 10 20 L 30 40 Z");
   REQUIRE(segs.size() == std::size_t{3});
@@ -79,7 +115,7 @@ TEST(path_data_move_line_close) {
 
 TEST(path_data_cubic_chain) {
   // Repeated parameter groups belong to the operator that is still open.
-  const std::vector<PathSeg> segs = parse("M 0 0 C 1 2 3 4 5 6 7 8 9 10 11 12");
+  const std::vector<PathSeg> segs = parse("M 0 0 B 1 2 3 4 5 6 7 8 9 10 11 12");
   REQUIRE(segs.size() == std::size_t{3});
   CHECK_EQ(segs[1].kind, PathSeg::Kind::CubicTo);
   CHECK_EQ(segs[1].x[0], 1.0f);
@@ -143,9 +179,9 @@ TEST(path_data_arc_approximated) {
 }
 
 TEST(path_data_ignores_unknown_operator) {
-  // X and Q are not implemented: each is dropped together with the numbers that follow
-  // it, and the segments around them survive.
-  const std::vector<PathSeg> segs = parse("M 0 0 X 1 2 L 10 0 Q 3 4 5 6 Z");
+  // An operator this build does not implement -- `X` here -- is dropped together with the
+  // numbers that follow it, and the segments around it survive.
+  const std::vector<PathSeg> segs = parse("M 0 0 X 1 2 L 10 0 Z");
   REQUIRE(segs.size() == std::size_t{3});
   CHECK_EQ(segs[0].kind, PathSeg::Kind::MoveTo);
   CHECK_EQ(segs[1].kind, PathSeg::Kind::LineTo);
@@ -158,7 +194,7 @@ TEST(path_data_rejects_odd_parameter_count) {
   // A group with fewer numbers than its operator needs is dropped whole.
   CHECK(parse("M 10").empty());
   CHECK_EQ(parse("M 0 0 L 10").size(), std::size_t{1});
-  CHECK_EQ(parse("M 0 0 C 1 2 3 4 5").size(), std::size_t{1});
+  CHECK_EQ(parse("M 0 0 B 1 2 3 4 5").size(), std::size_t{1});
   CHECK_EQ(parse("M 0 0 A 5 5 0 0 1 10").size(), std::size_t{1});
   // ... including a group cut short by the next operator, which then starts on its own.
   const std::vector<PathSeg> interrupted = parse("M 0 0 L 10 V 20");

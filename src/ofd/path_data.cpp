@@ -31,8 +31,9 @@ struct Token {
   double value{0};
 };
 
-// How many numbers an operator consumes; `Z` takes none, and a letter this viewer does
-// not implement is reported as -1 so the numbers after it can be skipped with it.
+// How many numbers an operator consumes; `C` and `Z` take none -- in OFD `C` closes the
+// subpath, and a cubic curve is `B` -- and a letter this viewer does not implement is reported
+// as -1 so the numbers after it can be skipped with it.
 int arity(char op) {
   switch (op) {
     case 'M':
@@ -41,11 +42,13 @@ int arity(char op) {
     case 'H':
     case 'V':
       return 1;
-    case 'C':
+    case 'Q':
+      return 4;
     case 'B':
       return 6;
     case 'A':
       return 7;
+    case 'C':
     case 'Z':
       return 0;
     default:
@@ -110,6 +113,13 @@ class Pen {
     seg.x[1] = static_cast<float>(py);
     x_ = px;
     y_ = py;
+  }
+
+  // A quadratic curve, degree-elevated to the cubic the display list carries: c1 = p0 + 2/3
+  // (c - p0) and c2 = p1 + 2/3 (c - p1) describe the same curve exactly.
+  void quadratic_to(double cx, double cy, double px, double py) {
+    cubic_to(x_ + 2.0 / 3.0 * (cx - x_), y_ + 2.0 / 3.0 * (cy - y_), px + 2.0 / 3.0 * (cx - px),
+             py + 2.0 / 3.0 * (cy - py), px, py);
   }
 
   void cubic_to(double x1, double y1, double x2, double y2, double px, double py) {
@@ -269,7 +279,8 @@ std::vector<PathSeg> walk(std::string_view data) {
     const Token& token = tokens[index];
     if (token.is_operator) {
       ++index;
-      if (token.op == 'Z') {
+      if (token.op == 'Z' || token.op == 'C') {
+        // `C` is OFD's close, the way `h` closes a subpath in PDF; `B` is the cubic.
         pen.close();
         op = 0;
       } else {
@@ -311,7 +322,9 @@ std::vector<PathSeg> walk(std::string_view data) {
       case 'V':
         pen.line_to(pen.x(), values[0]);
         break;
-      case 'C':
+      case 'Q':
+        pen.quadratic_to(values[0], values[1], values[2], values[3]);
+        break;
       case 'B':
         pen.cubic_to(values[0], values[1], values[2], values[3], values[4], values[5]);
         break;
