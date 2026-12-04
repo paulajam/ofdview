@@ -154,11 +154,12 @@ ofd_view_create(hwnd, &options, &view);   // reopened from there
 
 Both backends draw the same document, but not the same pixels: GDI+ assembles text one character at
 a time and its antialiasing differs from Direct2D's, so the two agree on geometry and layout, not on
-every pixel value. They also degrade a run differently when the family the document named cannot
-draw its characters: GDI+ draws the whole run with the one face its chain settles on, while
-DirectWrite asks the system fallback chain, which maps the run's characters and may spread them over
-more than one face. A degraded run is laid out with the substitute's glyphs and advances, not the
-document's.
+every pixel value. They also settle a run on one face differently when the family the document named
+cannot draw its characters: GDI+ walks its own chain (embedded file, installed family of that name,
+a coverage check, then a CJK-capable fallback), while Direct2D asks
+`IDWriteFontFallback::MapCharacters`. Both then draw the run with that one substitute face -- the
+glyphs are the substitute's -- while any advances and offsets the document itself wrote are still
+honoured, so a document that positions its own characters keeps its layout in either backend.
 
 ### The API at a glance
 
@@ -223,8 +224,11 @@ These are deliberate for this version, not gaps to be discovered later:
   afterwards, and the two do not paint identical pixels (see "Render backends"). A GDI+ page is
   assembled from one `DrawString` per character, which is exact and more calls than DirectWrite.
   Measured on the machine this was developed on (Release, twenty runs): exporting one dense page of
-  a 4 MB invoice -- `OFDVIEW_BACKEND=gdiplus ofdview_demo.exe --export-png <file> <out.png> 40` --
-  took about 104 ms per run, with process start and PNG encode included.
+  a 4 MB invoice -- `set OFDVIEW_BACKEND=gdiplus && ofdview_demo.exe --export-png <file> <out.png> 40`
+  -- took about 104 ms per run; the same loop through Direct2D took about 195 ms. Both numbers
+  include process start, device creation and PNG encoding, so they say more about start-up than
+  about the page: what they establish is that a GDI+ export is not slower in practice, not that its
+  per-character drawing is cheap.
 - The control has no UI of its own beyond the pages: no toolbar, menu or scrollbars; the
   wheel, the page keys and the host's own controls are the navigation.
 - A `PathObject` that names no colour is stroked in the default black ink, which is what

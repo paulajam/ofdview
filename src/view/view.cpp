@@ -895,7 +895,8 @@ std::int32_t ViewCore::paint_frame() {
       }
       // The scale is the zoom itself, in DIP: the backend multiplies it by its surface's
       // dpi / 96, so handing it `zoom * dpi_scale()` here would scale a 150% display's pages
-      // twice. The offset is the target DIP the page's top goes to, and it is not scaled either.
+      // twice. The offset is passed in document DIP, and the backend scales it with the page's own
+      // coordinates -- the control does not pre-scale it.
       pages.push_back(render::PagePlacement{&frame_pages.back(), 0.0f, top - view_top, zoom});
     }
   } catch (const std::exception& error) {

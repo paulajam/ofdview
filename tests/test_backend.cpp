@@ -265,9 +265,10 @@ Frame one_page_frame(const DisplayList& list, PagePlacement* placement) {
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
-// The Direct2D backend. Every case below makes a real Direct2D device -- a D3D11 device this process
-// owns -- so it carries the Direct2D marker and is skipped by a run that is the GDI+ entry's, rather
-// than failing on the machine without Direct3D that the second backend exists for.
+// The Direct2D backend. The cases that make a real Direct2D device -- a D3D11 device this process
+// owns -- carry the Direct2D marker and are skipped by a run that is the GDI+ entry's, rather than
+// failing on the machine without Direct3D that the second backend exists for. The probe and naming
+// cases below need no device and run in both entries.
 // ---------------------------------------------------------------------------------------------
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_creates_direct2d) {
