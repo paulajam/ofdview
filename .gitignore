@@ -2,3 +2,5 @@ build/
 vcpkg_installed/
 .worktrees/
 .superpowers/
+fapiao.ofd
+/*.png
