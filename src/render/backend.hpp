@@ -1,0 +1,130 @@
+#pragma once
+
+// The render backend: everything the control and the export path need from a rasteriser,
+// without knowing which one it is. A backend owns the window surface, the recovery behind a
+// device that leaves it, and the offscreen page export; the caller only says which pages go
+// where on one frame.
+//
+// A backend is fixed for the life of the control: it is chosen once, and there is no way to
+// switch one for another afterwards, because everything drawn through it -- fonts, decoded
+// images, the surface -- belongs to it.
+//
+// The window handle puts Windows in this header, as it is in the rest of src/render; src/ofd
+// stays platform-free. min/max are kept out of the way for the same reason they are in
+// view_internal.hpp: the sources around this one use std::min and std::max.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ofd/display_list.hpp"
+
+namespace ofd::render {
+
+enum class BackendKind { Direct2D, GdiPlus };
+
+// The name a kind is reported under, "direct2d" or "gdiplus": lower case, because it is what a
+// host reads in a message and what a test run names its backend with.
+std::string_view to_string(BackendKind kind) noexcept;
+
+// One page of a frame: where its top-left goes and how much it is scaled.
+struct PagePlacement {
+  // The laid-out page. A null list paints nothing, so a caller may keep a slot for a page it
+  // failed to lay out and still paint the pages around it.
+  const ofd::DisplayList* list{nullptr};
+  // Where the page's top-left goes, in the surface's DIP. A backend whose surface works in
+  // pixels at 96 DPI -- Direct2D's, because the control scales DPI itself -- puts it at that
+  // many pixels, so a caller placing a page from a document measured in DIP stays in DIP.
+  float x_dip{0.0f};
+  float y_dip{0.0f};
+  // The page's zoom in DIP-to-DIP terms. The backend multiplies it by the surface's DPI scale,
+  // so the page is rasterised at `scale * dpi / 96` pixels per display-list DIP.
+  float scale{1.0f};
+};
+
+// One frame of the window surface: the pages to paint, in paint order, and the colour behind
+// them.
+struct Frame {
+  std::span<const PagePlacement> pages;
+  // 0xAARRGGBB, the order the display list carries, which is B,G,R,A once it is a pixel in
+  // the surface. Opaque white by default.
+  std::uint32_t background_bgra{0xFFFFFFFFu};
+};
+
+// One page rasterised for export: 4 bytes per pixel in premultiplied B,G,R,A -- the order an
+// 0xAARRGGBB word stores -- with rows `stride` bytes apart. `stride` is always width * 4, so a
+// backend reading back a surface with padded rows copies them one row at a time.
+struct Bitmap {
+  int width{0};
+  int height{0};
+  int stride{0};
+  std::vector<std::uint8_t> pixels;
+};
+
+// Test seam: return false to make create() treat `kind` as unavailable, which is the only way
+// to see the fallback on a machine that can create both backends. Null clears it; unset is the
+// production behaviour, and the seam is only ever set by a test.
+using BackendProbe = bool (*)(BackendKind);
+void set_backend_probe_for_testing(BackendProbe probe) noexcept;
+
+class Backend {
+ public:
+  virtual ~Backend() = default;
+  virtual BackendKind kind() const noexcept = 0;
+
+  // Makes the window surface for `hwnd`, `width_px` by `height_px` pixels, at `dpi`. Returns
+  // false when the surface cannot be made; a surface that already exists is replaced. An empty
+  // client area is not a failure -- there is nothing to present to yet -- and an empty surface
+  // only stops paint() from drawing.
+  virtual bool attach(HWND hwnd, int width_px, int height_px, unsigned dpi) = 0;
+  // Gives the window back: the surface presents to it and must not outlive it. Whatever was
+  // built for the window goes with it, so a control that is destroyed and attached again starts
+  // from nothing.
+  virtual void detach() noexcept = 0;
+  // The client area changed size, or the window moved to a monitor of another DPI. Returns false
+  // when the surface could not be resized; a lost device is not an error here, it is what
+  // lost() and recover() are for.
+  virtual bool resize(int width_px, int height_px, unsigned dpi) = 0;
+
+  // Paints one frame into the window surface and presents it. Returns the backend's own status:
+  // S_OK, or a failure code -- an HRESULT, for both backends that have one. Never throws.
+  virtual std::int32_t paint(const Frame& frame) = 0;
+  // Whether `status` means the device behind the surface is gone: the caller recovers and
+  // paints again. Anything else the caller reports rather than retries.
+  virtual bool lost(std::int32_t status) const noexcept = 0;
+  // Throws the device and everything built on it away and builds them again, surface included.
+  // The next paint() is on a fresh device; a rebuild that fails leaves nothing to paint on, and
+  // that paint reports the failure the way it reports any other.
+  virtual void recover() = 0;
+
+  // Drops the per-document state -- the registered embedded fonts and the decoded images --
+  // while keeping the window surface. Called on every open() and close(): font registration is
+  // append-only and images are keyed by resource id, so both would otherwise carry over from
+  // the previous document.
+  virtual void reset_document() = 0;
+
+  // Rasterises one page offscreen at `scale` DIP-to-pixel on a white background, for the export
+  // API and for the pixel tests. `dpi` is the DPI the caller measured that scale at, for a
+  // backend whose rasteriser works in DIP and must be told what the caller already folded into
+  // the scale. On failure `out` is zeroed and empty, `*error` carries the reason when it is not
+  // null, and the result is false.
+  virtual bool render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
+                           std::string* error) = 0;
+};
+
+// `requested` Direct2D or GdiPlus: exactly that backend, or nullptr -- never the other one.
+// `requested` Direct2D with `allow_fallback`: Direct2D, else GDI+, else nullptr. So GdiPlus is
+// never produced for a Direct2D request that did not allow a fallback.
+std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std::string* error);
+
+}  // namespace ofd::render
