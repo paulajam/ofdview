@@ -41,6 +41,12 @@ struct GlyphRunItem {
   float hscale{1.0f};
 
   std::string utf8;
+  // One glyph index per UTF-8 character, from the object's `CGTransform` (11.4), or empty when
+  // the document left the characters to the font's `cmap`. A glyph index addresses the file the
+  // run names directly, so a subset that lost its `cmap` can still be drawn as the document
+  // wrote it. The indices are only meaningful for `embedded_font`; a renderer that has to
+  // substitute must ignore them and map the characters instead.
+  std::vector<std::uint16_t> glyph_ids;
   // One advance per UTF-8 character -- never per byte. 0 means "let the font measure
   // this character", and an empty list means that for every character. `advances_are_absolute`
   // flips that reading for vertical text, where a 0 advance is the point: OFD writes a

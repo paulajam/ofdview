@@ -179,10 +179,13 @@ run in stretches, one per face the chain names, so a character the document's ow
 drawn by a face that has it rather than becoming a box. An embedded face is identified by the file
 a run names, never by its family name: a document may ship several subsets of one face, each holding
 a different slice of the alphabet, and a subset that cannot be used is replaced by a system face
-rather than by a same-named sibling that would draw blanks where it has no outline. Either way the
-glyphs are the substitute's
-while any advances and offsets the document itself wrote are still honoured, so a document that
-positions its own characters keeps its layout in either backend. A family that is not installed
+rather than by a same-named sibling that would draw blanks where it has no outline. A document that
+hands its glyphs over (`CGTransform`, 11.4) is drawn with exactly those indices, addressed at the
+file it names and needing no character map at all: a subset that lost its `cmap` still draws its own
+outlines, its own weight and its own advances, so a Medium face stays Medium and a narrow `@` does
+not grow into the character after it. Either way the advances and offsets the document itself wrote
+are still honoured, so a document that positions its own characters keeps its layout in either
+backend. A family that is not installed
 and whose name declares a style gets the system face of that style first -- SimSun for a Song,
 KaiTi for a Kai, FangSong for a FangSong, Microsoft YaHei for a Hei -- because the generic chain
 answers every one of those names with the same sans face and would set a 宋体 title in a 黑体 one.
@@ -269,10 +272,14 @@ These are deliberate for this version, not gaps to be discovered later:
   and that parameter's `Relative` chain -- and only then from the OFD default (表34, 8.2).
   A graphic unit's `Alpha` (0-255) multiplies into its own paints: text, path fills and strokes,
   gradients and pictures alike, so a watermark is as translucent as it says.
-- An image's `Border`, `ImageMask` and `Substitution`, a text object's `CGTransform`, and a
-  colour space's `Palette` and the `Index` that selects a colour from it are not read. A
-  document that needs one of these paints the rest of the object correctly and that detail as
-  its default.
+- An image's `Border`, `ImageMask` and `Substitution`, and a colour space's `Palette` and the
+  `Index` that selects a colour from it, are not read. A document that needs one of these paints
+  the rest of the object correctly and that detail as its default.
+- `CGTransform` is used when its ranges cover whole `TextCode`s and each range names as many glyphs
+  as it has characters. A ligature (`GlyphCount` below `CodeCount`), or a range that stops inside a
+  code, cannot be mixed with characters the font has to map in one run, so it falls back to the
+  character map -- and to the system face when the subset has no `cmap`. A bare CFF subset (a CFF
+  table with no sfnt wrapper at all) is not loadable by either backend and is always substituted.
 - One `PublicRes` and one `DocumentRes` document are read; the schema allows any number, and
   a package that splits its resources over several files has the ones after the first
   invisible.

@@ -81,7 +81,13 @@ class GdiPlusFonts {
   // and stays valid until the next reset(). `fell_back` is set when the answer is not the face the
   // run's own family names, which is also what the degradation count reports: one per run that was
   // drawn with another family's face, whether that family is missing or cannot map the characters.
-  Gdiplus::Font* face_for(const GlyphRunItem& run, std::string_view text, bool* fell_back);
+  // `glyphs_are_explicit` says the run carries the glyph indices themselves (`CGTransform`, 11.4) and
+  // will be drawn by index, so the run's own file answers without a coverage test -- that test maps
+  // characters through a `cmap` the file may not have, and it is exactly the characters the indices
+  // replace. `exact_file`, when passed, is set when the face is the file the run names rather than a
+  // substitute: only such a face may be drawn by glyph index.
+  Gdiplus::Font* face_for(const GlyphRunItem& run, std::string_view text, bool* fell_back,
+                          bool glyphs_are_explicit = false, bool* exact_file = nullptr);
 
   // How far above the top of a face's layout box its baseline lies, in DIP: GDI+ draws a string from
   // the top of the cell it lays the string out in rather than from its baseline, so this is what puts

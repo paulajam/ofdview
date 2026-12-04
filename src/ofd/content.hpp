@@ -54,6 +54,18 @@ struct TextCode {
   std::vector<float> delta_y_mm;
 };
 
+// One `ofd:CGTransform` (11.4): the `code_count` characters that start `code_position`
+// characters into the object's text are drawn with `glyphs`, which index the font's own glyph
+// table. A generator writes it to hand the glyphs over as the original layouter chose them --
+// ligatures, contextual forms, and most usefully the glyphs of a subset that lost its `cmap`.
+// `code_position` counts characters, not bytes, from the first character of the object's first
+// TextCode.
+struct GlyphMap {
+  int code_position{0};
+  int code_count{0};
+  std::vector<std::uint16_t> glyphs;
+};
+
 // One `ofd:TextObject`. `size_mm` is the OFD `Size` in millimetres, `alpha` the 0-255
 // `Alpha` attribute that multiplies the colour's own opacity. `boundary` places the object
 // on the page: its TextCode coordinates are measured from the box's corner, not from the
@@ -78,6 +90,9 @@ struct TextObject {
   // order as nested clips. Empty when the object draws to its own edge.
   std::vector<ClipArea> clips;
   std::vector<TextCode> codes;
+  // The object's `ofd:CGTransform` entries, in document order. Empty when the document left
+  // the characters to the font's `cmap`.
+  std::vector<GlyphMap> glyph_maps;
 };
 
 // One `ofd:PathObject`. `data` is the OFD path data string verbatim, from the `Data`

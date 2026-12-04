@@ -526,8 +526,8 @@ void FontProvider::add_embedded_font(std::string family_name, std::span<const st
 
 int FontProvider::load_embedded(std::string family_name, std::span<const std::byte> ttf) {
   // A renderer hands a page's fonts over on every draw, so one this provider has already refused
-  // is refused from memory: re-parsing a corrupt or `cmap`-less font every frame would cost more
-  // than the drawing, and the refusal would be counted again each time.
+  // is refused from memory: re-parsing a corrupt font every frame would cost more than the
+  // drawing, and the refusal would be counted again each time.
   for (const RejectedFont& rejected : rejected_) {
     if (rejected.byte_size == ttf.size() && equals_icase(rejected.requested, family_name)) {
       return -1;
@@ -593,10 +593,11 @@ int FontProvider::load_embedded(std::string family_name, std::span<const std::by
   }
 
   // A subset that lost its `cmap` table still loads -- DirectWrite only refuses a font whose
-  // tables are malformed -- but without a character map every character maps to .notdef, so
-  // the font can draw nothing but boxes. Registering it would hide a usable system font
-  // behind it for every run, so it is dropped and counted here instead. (A run that names the
-  // file's glyph indices through CGTransform is the case that will lift this.)
+  // tables are malformed -- but without a character map every character maps to .notdef, so the
+  // font cannot answer for characters. It is registered all the same: a run that names its glyph
+  // indices through `CGTransform` draws exactly as the document wrote it, and that is the only
+  // way such a subset can be shown at all. `has_cmap` keeps it out of the by-name lookups, so a
+  // run that has to map characters still falls back to a system face rather than to boxes.
   const void* cmap = nullptr;
   UINT32 cmap_size = 0;
   void* table_context = nullptr;
@@ -607,10 +608,7 @@ int FontProvider::load_embedded(std::string family_name, std::span<const std::by
   if (table_context != nullptr) {
     face->ReleaseFontTable(table_context);
   }
-  if (FAILED(cmap_hr) || !has_cmap) {
-    reject(family_name, ttf.size());
-    return -1;
-  }
+  const bool maps_characters = SUCCEEDED(cmap_hr) && has_cmap != FALSE;
 
   LoadedFont loaded;
   loaded.requested = std::move(family_name);
@@ -619,6 +617,7 @@ int FontProvider::load_embedded(std::string family_name, std::span<const std::by
     loaded.family = loaded.requested;
   }
   loaded.byte_size = ttf.size();
+  loaded.has_cmap = maps_characters;
   loaded.collection = std::move(collection);
   embedded_.push_back(std::move(loaded));
   return static_cast<int>(embedded_.size()) - 1;
@@ -638,6 +637,12 @@ const FontProvider::LoadedFont* FontProvider::loaded_font_at(std::size_t index) 
 const FontProvider::LoadedFont* FontProvider::loaded_font_for(
     std::string_view family) const noexcept {
   for (const LoadedFont& loaded : embedded_) {
+    // A file that cannot map characters answers no by-name lookup: it would draw boxes for every
+    // run that asked it as a family. Only the exact-file path (`loaded_font_at`) may hand it out,
+    // and only to a run that carries the glyphs themselves.
+    if (!loaded.has_cmap) {
+      continue;
+    }
     // The document asks for the name it wrote; the collection knows the font by the name the
     // font itself carries. Either spelling finds it.
     if (equals_icase(loaded.requested, family) || equals_icase(loaded.family, family)) {
@@ -847,6 +852,74 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
   }
   const ComPtr<IDWriteFontFace> requested = face_for(choice, run.bold, run.italic);
   bool degraded = false;
+
+  // The document may hand the glyphs over itself (`CGTransform`, 11.4). A glyph index addresses
+  // the face's own table, which is the one thing no character map is needed for -- and therefore
+  // the only way a subset that lost its `cmap` can draw the outlines and the weight it shipped.
+  // Glyph indices mean nothing to any other face, so this path needs the exact file the run
+  // names; when that file is not there the run keeps to the character map and the chain below.
+  // The counts must agree: `glyph_ids` holds one index per character, while `decoded.text` is
+  // UTF-16, so a run outside the basic plane would not line up and is mapped instead.
+  if (requested != nullptr && choice.used_embedded &&
+      run.glyph_ids.size() == decoded.text.size()) {
+    DWRITE_FONT_METRICS face_metrics{};
+    requested->GetMetrics(&face_metrics);
+    const float units =
+        face_metrics.designUnitsPerEm > 0 ? static_cast<float>(face_metrics.designUnitsPerEm) : 0.0f;
+    const float unit_scale = units > 0.0f ? run.size_dip / units : 0.0f;
+
+    const std::size_t count = run.glyph_ids.size();
+    std::vector<float> advances(count, 0.0f);
+    std::vector<DWRITE_GLYPH_OFFSET> offsets(count);
+    std::vector<UINT16> need_metrics;
+    std::vector<std::size_t> need_positions;
+    for (std::size_t index = 0; index < count; ++index) {
+      const float written =
+          index < run.advances_dip.size() ? run.advances_dip[index] : 0.0f;
+      const bool use_written =
+          index < run.advances_dip.size() && std::isfinite(written) &&
+          (run.advances_are_absolute || written != 0.0f);
+      if (use_written) {
+        advances[index] = written;
+      } else {
+        // A zero advance asks the face how far its glyph goes, exactly as the character path
+        // does; the answer has to come from the same design metrics the outlines are drawn with.
+        need_metrics.push_back(run.glyph_ids[index]);
+        need_positions.push_back(index);
+      }
+      const float written_y =
+          index < run.offsets_y_dip.size() ? run.offsets_y_dip[index] : 0.0f;
+      offsets[index].advanceOffset = 0.0f;
+      offsets[index].ascenderOffset = std::isfinite(written_y) ? written_y : 0.0f;
+    }
+    if (!need_metrics.empty()) {
+      std::vector<DWRITE_GLYPH_METRICS> design(need_metrics.size());
+      if (SUCCEEDED(requested->GetDesignGlyphMetrics(
+              need_metrics.data(), static_cast<UINT32>(need_metrics.size()), design.data(),
+              FALSE))) {
+        for (std::size_t index = 0; index < need_positions.size(); ++index) {
+          advances[need_positions[index]] =
+              static_cast<float>(design[index].advanceWidth) * unit_scale;
+        }
+      }
+    }
+
+    ShapedSegment segment;
+    segment.family = choice.family;
+    segment.face = requested;
+    segment.glyph_indices = run.glyph_ids;
+    segment.glyph_advances = std::move(advances);
+    segment.glyph_offsets = std::move(offsets);
+    segment.em_dip = run.size_dip;
+    read_metrics(segment);
+    shaped.em_dip = segment.em_dip;
+    shaped.ascent_dip = segment.ascent_dip;
+    shaped.descent_dip = segment.descent_dip;
+    shaped.advance_total = segment.advance_dip;
+    shaped.choice = choice;
+    shaped.segments.push_back(std::move(segment));
+    return shaped;
+  }
 
   // The face the document asked for, when it can draw the whole run: one stretch, no
   // fallback, the common case.

@@ -797,3 +797,52 @@ TEST(layout_image_alpha_becomes_the_picture_opacity) {
   REQUIRE(item != nullptr);
   CHECK(near(item->opacity, 64.0f / 255.0f));
 }
+
+TEST(layout_carries_the_glyphs_a_cgtransform_names) {
+  // The document hands the glyphs over (11.4): the run must carry them, one per character, so the
+  // renderer can draw the file's own outlines instead of mapping characters through a table the
+  // subset may not have.
+  TextObject text = text_object("abcde", 0.0f, 0.0f);
+  text.glyph_maps.push_back(ofd::GlyphMap{0, 3, {9757, 1516, 3}});
+  text.glyph_maps.push_back(ofd::GlyphMap{3, 2, {42, 7}});
+
+  const DisplayList list = layout_objects({text});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->glyph_ids.size() == std::size_t{5});
+  CHECK_EQ(run->glyph_ids[0], std::uint16_t{9757});
+  CHECK_EQ(run->glyph_ids[2], std::uint16_t{3});
+  CHECK_EQ(run->glyph_ids[3], std::uint16_t{42});
+  CHECK_EQ(run->glyph_ids[4], std::uint16_t{7});
+}
+
+TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
+  // CGTransform ranges count characters from the start of the object's text, so they can span
+  // TextCodes. A code covered only in part cannot mix named glyphs with mapped characters in one
+  // run -- one advance list, one face -- so neither code of this object is drawn by index.
+  TextObject text = text_object("ab", 0.0f, 0.0f);
+  text.codes.push_back(TextCode{"cd", 20.0f, 0.0f});
+  text.glyph_maps.push_back(ofd::GlyphMap{1, 2, {11, 12}});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{2});
+  const GlyphRunItem* first = std::get_if<GlyphRunItem>(&list.items[0]);
+  const GlyphRunItem* second = std::get_if<GlyphRunItem>(&list.items[1]);
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  CHECK(first->glyph_ids.empty());
+  CHECK(second->glyph_ids.empty());
+}
+
+TEST(layout_ignores_a_glyph_list_that_does_not_match_its_range) {
+  // A ligature writes fewer glyphs than characters; such a map cannot be drawn one glyph per
+  // character, and a list of a different length would silently shift the run.
+  TextObject text = text_object("abcd", 0.0f, 0.0f);
+  text.glyph_maps.push_back(ofd::GlyphMap{0, 4, {9, 8}});
+
+  const DisplayList list = layout_objects({text});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK(run->glyph_ids.empty());
+  CHECK_EQ(run->utf8, std::string("abcd"));
+}

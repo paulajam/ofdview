@@ -86,9 +86,10 @@ class FontProvider {
   FontProvider& operator=(const FontProvider&) = delete;
 
   // Registers `ttf` under `family_name`, the name the document asked for. A font that cannot
-  // be used -- unreadable, or a subset that lost the `cmap` table without which no character
-  // maps to a glyph -- is counted in degraded_count() and dropped, so choose() falls back to
-  // the system for it. Never throws for bad font data.
+  // be read at all is counted in degraded_count() and dropped, so choose() falls back to the
+  // system for it. A subset that lost its `cmap` is kept: it draws only for a run that names
+  // its glyphs (`GlyphRunItem::glyph_ids`), and choose() never answers with it by name.
+  // Never throws for bad font data.
   //
   // Registering a family that is already registered under the same family name and file size
   // is a no-op, so a renderer can hand a page's fonts over on every draw without re-parsing
@@ -137,6 +138,10 @@ class FontProvider {
     // The size of the file it was built from, so the same font offered again is recognised
     // without reading a byte of it.
     std::size_t byte_size{0};
+    // False for a subset that lost its `cmap`. Such a file can still draw, but only by glyph
+    // index: a run that hands the glyphs over may use it, while a run that asks it to map
+    // characters must not find it, or every character would come out as a box.
+    bool has_cmap{false};
     Microsoft::WRL::ComPtr<IDWriteFontCollection1> collection;
   };
 

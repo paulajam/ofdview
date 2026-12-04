@@ -1446,3 +1446,64 @@ TEST(content_keeps_the_spaces_around_a_text_code) {
   REQUIRE(text->codes.size() == std::size_t{1});
   CHECK_EQ(text->codes[0].text, std::string(" AI "));
 }
+
+TEST(content_parses_the_glyphs_a_cgtransform_names) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:FillColor Value=\"0 0 0\"/>"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"3\" GlyphCount=\"3\">"
+      "<ofd:Glyphs>9757 1516 3</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:CGTransform CodePosition=\"3\" CodeCount=\"2\" GlyphCount=\"2\">"
+      "<ofd:Glyphs>42 7</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:TextCode DeltaX=\"1 1 1 1\">abcde</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  REQUIRE(text->glyph_maps.size() == std::size_t{2});
+  CHECK_EQ(text->glyph_maps[0].code_position, 0);
+  CHECK_EQ(text->glyph_maps[0].code_count, 3);
+  REQUIRE(text->glyph_maps[0].glyphs.size() == std::size_t{3});
+  CHECK_EQ(text->glyph_maps[0].glyphs[0], std::uint16_t{9757});
+  CHECK_EQ(text->glyph_maps[0].glyphs[2], std::uint16_t{3});
+  CHECK_EQ(text->glyph_maps[1].code_position, 3);
+  CHECK_EQ(text->glyph_maps[1].code_count, 2);
+  REQUIRE(text->glyph_maps[1].glyphs.size() == std::size_t{2});
+  CHECK_EQ(text->glyph_maps[1].glyphs[1], std::uint16_t{7});
+}
+
+TEST(content_drops_a_cgtransform_it_cannot_read) {
+  // A glyph list that is not a list of indices would put every later character on the wrong
+  // glyph, so the entry is dropped whole and the run maps its characters instead.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"2\">"
+      "<ofd:Glyphs>12 nope</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:CGTransform CodePosition=\"-1\" CodeCount=\"2\">"
+      "<ofd:Glyphs>12 13</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:CGTransform CodePosition=\"0\">"
+      "<ofd:Glyphs>12 13</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:TextCode>ab</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  CHECK(text->glyph_maps.empty());
+}

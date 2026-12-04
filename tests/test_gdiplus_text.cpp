@@ -774,3 +774,37 @@ TEST(gdiplus_text_run_transform_rotates_about_origin) {
   CHECK(std::abs(flipped_box.left - upright_box.left) <= 2);
   CHECK(std::abs(flipped_box.height() - upright_box.height()) <= 3);
 }
+
+TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
+  // A run that names its glyphs addresses the face directly, so its own file answers even for text
+  // the character path would pass over -- a subset that lost its `cmap`, or one that only ever
+  // holds part of the alphabet. `exact_file` is what tells the renderer it may draw by index; any
+  // other face would put those indices on the wrong outlines.
+  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  ensure_gdiplus_started();
+  const std::string family = "Ofd Glyph Only Sans";
+  GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);
+  run.font_family = family;
+  run.embedded_font = 0;
+  run.glyph_ids = {1, 2};
+
+  GdiPlusFonts store;
+  store.add_embedded(family, font, 0);
+
+  bool fell_back = true;
+  bool exact_file = false;
+  Gdiplus::Font* const face =
+      store.face_for(run, run.utf8, &fell_back, /*glyphs_are_explicit=*/true, &exact_file);
+  REQUIRE(face != nullptr);
+  CHECK(exact_file);
+  CHECK(!fell_back);
+
+  // The same file on the next paint, not a second registration of it.
+  bool again_exact = false;
+  REQUIRE(store.face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
+  CHECK(again_exact);
+}

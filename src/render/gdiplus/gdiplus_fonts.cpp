@@ -281,9 +281,13 @@ Gdiplus::Font* GdiPlusFonts::font_for(const EmbeddedFont* embedded, std::wstring
 }
 
 Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view text,
-                                      bool* fell_back) {
+                                      bool* fell_back, bool glyphs_are_explicit,
+                                      bool* exact_file) {
   if (fell_back != nullptr) {
     *fell_back = false;
+  }
+  if (exact_file != nullptr) {
+    *exact_file = false;
   }
   if (text.empty() || !std::isfinite(run.size_dip) || !(run.size_dip > 0.0f)) {
     return nullptr;
@@ -308,9 +312,13 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
   std::vector<Candidate> candidates;
   const bool names_a_file = run.embedded_font >= 0;
   if (names_a_file) {
+    // A file the run names is usable here when GDI+ read it, which is the only thing a face is
+    // built from. GDI's own registration is what the coverage test needs, not the face: a subset
+    // that lost its `cmap` -- and so registered no GDI font -- can still be drawn by glyph index.
     if (const EmbeddedFont* const exact =
             embedded_at(static_cast<std::size_t>(run.embedded_font));
-        exact != nullptr && exact->mem_handle != nullptr && !exact->resolved.empty()) {
+        exact != nullptr && !exact->resolved.empty() &&
+        (exact->mem_handle != nullptr || glyphs_are_explicit)) {
       candidates.push_back(Candidate{exact, exact->resolved, true});
     }
   }
@@ -339,7 +347,15 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
       continue;
     }
     last = face;
-    if (covers(candidate.family, text)) {
+    // Glyph indices need no character map: an explicit run is answered by its own file without
+    // asking GDI whether the family can spell the text.
+    const bool usable = candidate.embedded != nullptr && glyphs_are_explicit
+                            ? true
+                            : covers(candidate.family, text);
+    if (usable) {
+      if (exact_file != nullptr) {
+        *exact_file = candidate.embedded != nullptr;
+      }
       if (!candidate.requested) {
         if (fell_back != nullptr) {
           *fell_back = true;

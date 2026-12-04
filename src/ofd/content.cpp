@@ -336,6 +336,59 @@ TextCode parse_text_code(pugi::xml_node n) {
   return code;
 }
 
+// A `Glyphs` element is a whitespace-separated list of glyph indices. One token that is not an
+// index makes the whole list unusable: a short list would shift every later glyph onto the wrong
+// character, which is worse than falling back to the character map.
+bool parse_glyph_list(std::string_view text, std::vector<std::uint16_t>& glyphs) {
+  std::size_t index = 0;
+  while (index < text.size()) {
+    if (is_space(text[index]) || text[index] == ',') {
+      ++index;
+      continue;
+    }
+    std::size_t end = index;
+    while (end < text.size() && !is_space(text[end]) && text[end] != ',') {
+      ++end;
+    }
+    int value = 0;
+    if (!parse_int(text.substr(index, end - index), value) || value < 0 || value > 0xFFFF) {
+      return false;
+    }
+    glyphs.push_back(static_cast<std::uint16_t>(value));
+    index = end;
+  }
+  return !glyphs.empty();
+}
+
+// The object's `ofd:CGTransform` entries (11.4). Tolerant like the rest of the parser: an entry
+// whose attributes or glyph list cannot be read is dropped, and the run it would have covered is
+// drawn through the character map instead.
+void read_cg_transforms(pugi::xml_node n, TextObject& text) {
+  for (const pugi::xml_node map : xml::children(n, xml::kOfdNs, "CGTransform")) {
+    int position = 0;
+    int count = 0;
+    const std::optional<std::string_view> position_attr = xml::attr(map, "CodePosition");
+    const std::optional<std::string_view> count_attr = xml::attr(map, "CodeCount");
+    if (!position_attr || !parse_int(*position_attr, position) || position < 0 ||
+        !count_attr || !parse_int(*count_attr, count) || count <= 0) {
+      continue;
+    }
+    GlyphMap entry;
+    entry.code_position = position;
+    entry.code_count = count;
+    bool usable = true;
+    for (const pugi::xml_node glyphs : xml::children(map, xml::kOfdNs, "Glyphs")) {
+      if (!parse_glyph_list(xml::text_exact(glyphs), entry.glyphs)) {
+        usable = false;
+        break;
+      }
+    }
+    if (usable && !entry.glyphs.empty()) {
+      text.glyph_maps.push_back(std::move(entry));
+    }
+  }
+}
+
 TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
                              const DrawParamRes* inherited) {
   TextObject text;
@@ -365,6 +418,7 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
     text.alpha = alpha;
   }
   text.ctm = ctm_of(n);
+  read_cg_transforms(n, text);
   for (const pugi::xml_node code : xml::children(n, xml::kOfdNs, "TextCode")) {
     text.codes.push_back(parse_text_code(code));
   }

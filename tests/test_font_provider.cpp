@@ -134,24 +134,36 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_unknown_family_marks_fallback) {
   CHECK(!again.family.empty());
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_degrades) {
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_answers_only_glyphs) {
   FontProvider provider(shared_device());
   provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
 
-  // The subset cannot map a single character, so it is dropped and counted instead of being
-  // registered as a font that would draw .notdef boxes for the whole page.
-  CHECK(provider.degraded_count() > 0);
-
+  // A subset that lost its `cmap` can draw by glyph index and by nothing else. A by-name lookup
+  // must never answer with it -- every character would come out as a box -- so the system face
+  // answers a run that has to map its characters.
   const FontChoice choice = provider.choose("Broken Sans", false, false);
   CHECK(!choice.used_embedded);
   CHECK(choice.fallback);
   CHECK(family_installed(provider, choice.family));
   CHECK(draws_something(provider, choice));
+
+  GlyphRunItem run = letter_run("Broken Sans");
+  run.embedded_font = 0;
+  const ofd::render::ShapedRun shaped = provider.shape(run);
+  REQUIRE(!shaped.segments.empty());
+  // The file's own map would answer glyph 0 for every character; the system face answers with
+  // the glyph 'A' really has, which is the difference between the run and a box.
+  CHECK(!shaped.segments.front().glyph_indices.empty());
+  CHECK(shaped.segments.front().glyph_indices.front() != 0);
+  CHECK(provider.degraded_count() > 0);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_remembers_a_font_it_refused) {
   FontProvider provider(shared_device());
-  const std::vector<std::byte> broken = ofd::test::make_minimal_ttf_without_cmap();
+  std::vector<std::byte> broken;
+  for (const char c : std::string("this is not a font at all")) {
+    broken.push_back(static_cast<std::byte>(c));
+  }
 
   provider.add_embedded_font("Broken Sans", broken, 0);
   const int after_first = provider.degraded_count();
@@ -337,12 +349,14 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_uses_the_file_a_run_names_not_its_
   provider.add_embedded_font("Twin Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
   provider.add_embedded_font("Twin Sans", complete, 1);
 
-  // Index 0 is the subset with no character map. It was refused, so the run written with it goes
-  // to the system chain instead of being drawn with index 1's file, which merely shares its name.
+  // Index 0 is the subset with no character map: it cannot map the run's characters, so the run
+  // written with it goes to the system chain instead of being drawn with index 1's file, which
+  // merely shares its name.
   GlyphRunItem refused = letter_run("Twin Sans");
   refused.embedded_font = 0;
   const ofd::render::ShapedRun degraded = provider.shape(refused);
-  CHECK(!degraded.choice.used_embedded);
+  REQUIRE(!degraded.segments.empty());
+  CHECK(degraded.segments.front().family != "Twin Sans");
 
   // Index 1 is the complete file, and it answers for a run that names it.
   GlyphRunItem exact = letter_run("Twin Sans");
@@ -351,4 +365,52 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_uses_the_file_a_run_names_not_its_
   CHECK(shaped.choice.used_embedded);
   REQUIRE(!shaped.segments.empty());
   CHECK(shaped.segments.front().face != nullptr);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_draws_the_glyphs_a_run_names) {
+  // A document that hands the glyphs over (`CGTransform`) must be drawn with exactly those glyphs:
+  // they are the layouter's own choice and the only thing a subset without a `cmap` can draw.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  FontProvider provider(shared_device());
+  provider.add_embedded_font("Index Sans", font, 0);
+
+  // What the face answers for the same text by character, so the indices below are real ones and
+  // the advances they bring can be compared.
+  GlyphRunItem probe = letter_run("Index Sans");
+  probe.embedded_font = 0;
+  probe.utf8 = "ABC";
+  const ofd::render::ShapedRun mapped = provider.shape(probe);
+  REQUIRE(!mapped.segments.empty());
+  REQUIRE(mapped.segments.front().glyph_indices.size() == std::size_t{3});
+  const std::vector<UINT16> indices = mapped.segments.front().glyph_indices;
+
+  // The same indices, with the advances the document wrote: both are handed through untouched.
+  GlyphRunItem named = probe;
+  named.glyph_ids = indices;
+  named.advances_dip = {10.0f, 20.0f, 30.0f};
+  named.advances_are_absolute = true;
+  const ofd::render::ShapedRun shaped = provider.shape(named);
+  CHECK(shaped.choice.used_embedded);
+  REQUIRE(shaped.segments.size() == std::size_t{1});
+  CHECK(shaped.segments.front().glyph_indices == indices);
+  REQUIRE(shaped.segments.front().glyph_advances.size() == std::size_t{3});
+  CHECK_EQ(shaped.segments.front().glyph_advances[0], 10.0f);
+  CHECK_EQ(shaped.segments.front().glyph_advances[1], 20.0f);
+  CHECK_EQ(shaped.segments.front().glyph_advances[2], 30.0f);
+
+  // No written advance asks the face how wide the glyph is, exactly as the character path does.
+  GlyphRunItem measured = probe;
+  measured.glyph_ids = indices;
+  measured.advances_dip.clear();
+  const ofd::render::ShapedRun by_metrics = provider.shape(measured);
+  REQUIRE(by_metrics.segments.size() == std::size_t{1});
+  REQUIRE(by_metrics.segments.front().glyph_advances.size() == std::size_t{3});
+  for (std::size_t index = 0; index < 3; ++index) {
+    CHECK_EQ(by_metrics.segments.front().glyph_advances[index],
+             mapped.segments.front().glyph_advances[index]);
+  }
 }

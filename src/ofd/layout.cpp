@@ -257,6 +257,34 @@ class FontStore {
   std::map<std::string, int> embedded_by_entry_;
 };
 
+// The glyph indices `maps` give for the `length` characters that start `position` characters into
+// the object's text, or an empty list when the maps do not cover exactly those characters.
+// CGTransform hands over glyphs for a *range* of one string; a range that stops in the middle of a
+// TextCode cannot be mixed with characters the font has to map, because the two would have to
+// share one advance list and one face. So a code is drawn by glyph index only when its characters
+// are covered whole, and each entry's list must be exactly as long as the range it claims.
+std::vector<std::uint16_t> glyph_ids_for(const std::vector<GlyphMap>& maps, std::size_t position,
+                                         std::size_t length) {
+  std::vector<std::uint16_t> ids(length);
+  std::size_t filled = 0;
+  for (const GlyphMap& map : maps) {
+    if (map.code_count <= 0 ||
+        map.glyphs.size() != static_cast<std::size_t>(map.code_count)) {
+      continue;
+    }
+    const std::size_t begin = static_cast<std::size_t>(map.code_position);
+    const std::size_t end = begin + static_cast<std::size_t>(map.code_count);
+    for (std::size_t at = std::max(begin, position); at < std::min(end, position + length); ++at) {
+      ids[at - position] = map.glyphs[at - begin];
+      ++filled;
+    }
+  }
+  if (filled != length || length == 0) {
+    return {};
+  }
+  return ids;
+}
+
 // Appends one glyph run per TextCode of `text`.
 void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   const ResolvedFont font = fonts.resolve(text);
@@ -275,7 +303,11 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   const float scale = ctm_scale(ctm);
   const float size_dip = mm_to_dip(text.size_mm * scale);
 
+  // CGTransform positions count characters from the start of the object's text, so the codes
+  // are walked with a running character position rather than each one starting over.
+  std::size_t object_position = 0;
   for (const TextCode& code : text.codes) {
+    const std::size_t code_length = utf8_length(code.text);
     GlyphRunItem run;
     run.font_family = font.family;
     run.embedded_font = font.embedded_font;
@@ -286,6 +318,7 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.size_dip = size_dip;
     run.hscale = text.hscale;
     run.utf8 = code.text;
+    run.glyph_ids = glyph_ids_for(text.glyph_maps, object_position, code_length);
     run.advances_dip = advances(code, scale);
     // A TextCode that carries DeltaY and no DeltaX is a vertical column label: its
     // characters each sit on their own row (the offsets below) and must not advance to the
@@ -307,6 +340,7 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.gradient = gradient;
     write_residual_transform(ctm, scale, run.transform);
     list.items.push_back(std::move(run));
+    object_position += code_length;
   }
 }
 

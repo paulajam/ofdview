@@ -484,15 +484,24 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
     return;
   }
 
+  const RunText text = decode_run_text(item.utf8);
+  if (text.starts.size() < 2) {
+    return;
+  }
+  // The document may hand the glyphs over itself (`CGTransform`, 11.4). They address the face's own
+  // table, which is what no `cmap` is needed for -- so the run's outlines and weight are the ones it
+  // shipped even when the subset lost the table. Glyph indices mean nothing to another face, so this
+  // needs the file the run names; the face resolution below says whether it got it.
+  const std::size_t characters = text.starts.size() - 1;
+  const bool by_index = item.glyph_ids.size() == characters;
+
   // Resolving the face decides which font can draw the characters, so a run whose requested font is
   // missing or incomplete still paints instead of vanishing.
   bool fell_back = false;
-  Gdiplus::Font* const font = fonts.face_for(item, item.utf8, &fell_back);
+  bool exact_file = false;
+  Gdiplus::Font* const font =
+      fonts.face_for(item, item.utf8, &fell_back, by_index, &exact_file);
   if (font == nullptr) {
-    return;
-  }
-  const RunText text = decode_run_text(item.utf8);
-  if (text.starts.size() < 2) {
     return;
   }
 
@@ -546,6 +555,39 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
                               item.origin_x - (a * item.origin_x + c * item.origin_y),
                               item.origin_y - (b * item.origin_x + d * item.origin_y));
   if (graphics.MultiplyTransform(&about, Gdiplus::MatrixOrderPrepend) != Gdiplus::Ok) {
+    static_cast<void>(graphics.SetTransform(&previous));
+    return;
+  }
+
+  // The glyphs the document named, drawn from its own file. GDI+ places a driver string by the
+  // glyph positions handed to it, so the pen walks the advances the document wrote (or the ones the
+  // face measures where it wrote none) and each glyph lands where its own character would have.
+  // Nothing here is inset: a driver string is placed by its glyph origins, not by the padded box
+  // DrawString lays a string out in.
+  if (by_index && exact_file) {
+    std::vector<Gdiplus::PointF> positions(characters);
+    float pen = 0.0f;
+    for (std::size_t index = 0; index < characters; ++index) {
+      const float offset_y = index < item.offsets_y_dip.size() &&
+                                     std::isfinite(item.offsets_y_dip[index])
+                                 ? item.offsets_y_dip[index]
+                                 : 0.0f;
+      positions[index] =
+          Gdiplus::PointF(item.origin_x + pen / hscale, item.origin_y + offset_y);
+      const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
+      const bool use_written = index < item.advances_dip.size() && std::isfinite(written) &&
+                               (item.advances_are_absolute || written != 0.0f);
+      pen += use_written ? written
+                         : measured_advance(graphics, font, typographic,
+                                            text.text.c_str() + text.starts[index],
+                                            static_cast<INT>(text.starts[index + 1] -
+                                                             text.starts[index]));
+    }
+    // Flags leave `CmapLookup` off, which is what tells GDI+ that the array holds glyph indices;
+    // DriverStringOptionsRealizedAdvance would read the positions as advances instead of origins.
+    static_cast<void>(graphics.DrawDriverString(
+        item.glyph_ids.data(), static_cast<INT>(characters), font, brush.get(), positions.data(), 0,
+        nullptr));
     static_cast<void>(graphics.SetTransform(&previous));
     return;
   }
