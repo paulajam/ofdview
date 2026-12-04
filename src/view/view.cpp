@@ -34,10 +34,13 @@ constexpr float kScrollNotchDip = 120.0f;
 // the page.
 constexpr float kZoomPerNotch = 1.2f;
 
-std::string hresult_text(const char* what, HRESULT hr) {
+// A failed frame's status, spelled the one way that is honest for both backends: Direct2D answers with
+// HRESULTs, GDI+ with a Gdiplus::Status whose 1 is GenericError and not S_FALSE, so the code is
+// reported as a number and not named after a type only one of the two speaks.
+std::string status_text(const char* what, std::int32_t status) {
   char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  return std::string(what) + " failed (HRESULT " + code + ')';
+  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(status));
+  return std::string(what) + " failed (status " + code + ')';
 }
 
 UINT dpi_of(HWND hwnd) noexcept {
@@ -822,7 +825,7 @@ void ViewCore::on_paint() {
     return;
   }
   if (last_error.empty()) {
-    last_error = hresult_text("painting the control", static_cast<HRESULT>(status));
+    last_error = status_text("painting the control", status);
   }
   // A frame that failed is a failure the host has no status to see: nothing was called that could
   // return one.
