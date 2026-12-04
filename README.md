@@ -194,8 +194,9 @@ The header documents each call's contract in full, including which failure class
 ## The demo
 
 `build/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
-zoom combo (50/75/100/150/200%, fit width, fit page) and a page indicator that names the
-backend doing the painting, with the control filling the rest of the window. It opens a
+zoom combo (50/75/100/150/200%, fit width, fit page), a page list to jump straight to any
+page, and an indicator that says how many pages the document has and which backend is
+painting them, with the control filling the rest of the window. It opens a
 package from the file dialog, from a path on its command line, or from a file dropped on
 the window, and it is per-monitor DPI aware.
 

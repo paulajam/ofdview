@@ -56,13 +56,15 @@ constexpr int kIdPrev = 1002;
 constexpr int kIdNext = 1003;
 constexpr int kIdZoom = 1004;
 constexpr int kIdPage = 1005;
+constexpr int kIdPageCombo = 1006;
 
 // The toolbar's metrics in DIP, scaled to the window's DPI when it is laid out.
 constexpr int kMargin = 8;
 constexpr int kToolbarHeight = 40;
 constexpr int kButtonWidth = 72;
 constexpr int kZoomWidth = 140;
-constexpr int kPageWidth = 220;
+constexpr int kPageWidth = 200;
+constexpr int kPageComboWidth = 90;
 
 // How the zoom combo maps a label to the control: a percentage is a zoom, the two fit entries are
 // the control's own fit modes.
@@ -246,6 +248,10 @@ class DemoApp {
   void open_file_dialog();
   void drop_files(HDROP drop);
   void update_page_text();
+  // Fills the page list with the open document's pages and selects the one on show. A document
+  // with a different page count -- or none -- rebuilds the list; the same document only moves the
+  // selection, so scrolling with the wheel does not rewrite it.
+  void sync_page_combo();
   void set_page_text(const std::wstring& text);
   void show_error(const wchar_t* what, const ofd::Error& error);
 
@@ -257,7 +263,11 @@ class DemoApp {
   HWND prev_button_{nullptr};
   HWND next_button_{nullptr};
   HWND zoom_combo_{nullptr};
+  HWND page_combo_{nullptr};
   HWND page_label_{nullptr};
+  // How many pages the page combo currently lists: the count it was last built for, so a repaint
+  // or a scroll does not rebuild it.
+  int combo_pages_{0};
   // The control. Optional because a view has no empty state of its own -- it is created with its
   // window -- and because the host has to destroy it before the frame it sits in.
   std::optional<ofd::View> view_;
@@ -277,12 +287,12 @@ bool DemoApp::create(int show_command) {
   }
 
   // The window's size is asked for in DIP and multiplied by the system DPI: a per-monitor-aware
-  // process is given physical pixels, so the same 960 by 760 would be two thirds of the window it
-  // is on a 100% monitor.
+  // process is given physical pixels, so the same size would be two thirds of the window it is on
+  // a 100% monitor.
   const int system_dpi = static_cast<int>(::GetDpiForSystem());
   frame_ = ::CreateWindowExW(0, kFrameClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
-                             CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(960, system_dpi, 96),
-                             ::MulDiv(760, system_dpi, 96), nullptr, nullptr, instance_, this);
+                             CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(1100, system_dpi, 96),
+                             ::MulDiv(800, system_dpi, 96), nullptr, nullptr, instance_, this);
   if (frame_ == nullptr) {
     return false;
   }
@@ -356,10 +366,12 @@ bool DemoApp::create_children(HWND frame) {
   next_button_ = create_child(frame, L"BUTTON", L"Next", BS_PUSHBUTTON, kIdNext, instance_);
   zoom_combo_ = create_child(frame, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, kIdZoom,
                              instance_);
+  page_combo_ = create_child(frame, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+                             kIdPageCombo, instance_);
   page_label_ = create_child(frame, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, kIdPage,
                              instance_);
   if (open_button_ == nullptr || prev_button_ == nullptr || next_button_ == nullptr ||
-      zoom_combo_ == nullptr || page_label_ == nullptr) {
+      zoom_combo_ == nullptr || page_combo_ == nullptr || page_label_ == nullptr) {
     return false;
   }
 
@@ -367,7 +379,6 @@ bool DemoApp::create_children(HWND frame) {
     ::SendMessageW(zoom_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.label));
   }
   ::SendMessageW(zoom_combo_, CB_SETCURSEL, kInitialZoomChoice, 0);
-  update_page_text();
 
   // The frame takes dropped files; the control is a child and would not hear about a drop itself.
   ::DragAcceptFiles(frame, TRUE);
@@ -382,6 +393,9 @@ bool DemoApp::create_children(HWND frame) {
     return false;
   }
   ofd_view_set_event_callback(view_->handle(), &DemoApp::view_event, this);
+  // A control with no document yet: the label says so and the page list starts out empty and
+  // disabled, rather than as a box that does nothing until a file is opened.
+  update_page_text();
   return true;
 }
 
@@ -393,12 +407,16 @@ void DemoApp::layout(int width, int height) {
   const int button_width = ::MulDiv(kButtonWidth, base, 96);
   const int zoom_width = ::MulDiv(kZoomWidth, base, 96);
   const int page_width = ::MulDiv(kPageWidth, base, 96);
+  const int page_combo_width = ::MulDiv(kPageComboWidth, base, 96);
   const int control_height = toolbar - margin;
   // A combo box's window height is the closed box plus the list it drops down, and only the
   // closed box is visible until it is opened: it is sized to show every zoom choice.
   const int item_height = ::MulDiv(20, base, 96);
   const int combo_height =
       control_height + item_height * static_cast<int>(std::size(kZoomChoices));
+  // The page list is as long as the document, so the box shows a handful of entries and scrolls
+  // the rest rather than hanging a 3000-pixel list off the toolbar.
+  const int page_combo_height = control_height + item_height * 12;
   const int top = margin / 2;
 
   int x = margin;
@@ -410,7 +428,13 @@ void DemoApp::layout(int width, int height) {
   x += button_width + margin;
   ::MoveWindow(zoom_combo_, x, top, zoom_width, combo_height, TRUE);
   x += zoom_width + margin;
-  ::MoveWindow(page_label_, x, top, page_width, control_height, TRUE);
+  ::MoveWindow(page_combo_, x, top, page_combo_width, page_combo_height, TRUE);
+  x += page_combo_width + margin;
+  // The label gets whatever the toolbar has left, so a narrow window clips the text it cannot show
+  // instead of hiding the whole label past the edge.
+  const int remaining = width - x - margin;
+  const int label_width = remaining < page_width ? remaining : page_width;
+  ::MoveWindow(page_label_, x, top, label_width > 0 ? label_width : 0, control_height, TRUE);
 
   if (view_.has_value()) {
     const int viewer_height = height > toolbar ? height - toolbar : 0;
@@ -439,6 +463,22 @@ void DemoApp::command(int id, int notification) {
       if (notification == CBN_SELCHANGE) {
         apply_zoom_choice(
             static_cast<int>(::SendMessageW(zoom_combo_, CB_GETCURSEL, 0, 0)));
+      }
+      return;
+    case kIdPageCombo:
+      if (notification == CBN_SELCHANGE && view_.has_value()) {
+        // The list is the document's pages in order, so the selection is the page index.
+        const int page = static_cast<int>(::SendMessageW(page_combo_, CB_GETCURSEL, 0, 0));
+        if (page >= 0 && page < view_->page_count()) {
+          try {
+            view_->go_to_page(page);
+          } catch (const ofd::Error& error) {
+            // A page the package cannot lay out leaves the control where it was, with the reason
+            // on show; the list follows the control rather than the click.
+            set_page_text(widen(error.what()));
+          }
+          update_page_text();
+        }
       }
       return;
     default:
@@ -477,6 +517,7 @@ void DemoApp::step_page(int delta) {
     // A page the package cannot lay out is left where it was, with the reason on show.
     set_page_text(widen(error.what()));
   }
+  update_page_text();
 }
 
 void DemoApp::open_file(const wchar_t* path) {
@@ -539,12 +580,36 @@ void DemoApp::update_page_text() {
   const int pages = view_->page_count();
   if (pages == 0) {
     set_page_text(L"no document");
+  } else {
+    // The page number is the combo's business now, so the label says how many there are, which
+    // backend is painting and at what zoom.
+    const int percent = static_cast<int>(std::lround(view_->zoom() * 100.0f));
+    set_page_text(L"of " + std::to_wstring(pages) + L"    " +
+                  backend_label(view_->backend()) + L"    " + std::to_wstring(percent) + L"%");
+  }
+  sync_page_combo();
+}
+
+void DemoApp::sync_page_combo() {
+  if (page_combo_ == nullptr || !view_.has_value()) {
     return;
   }
-  const int percent = static_cast<int>(std::lround(view_->zoom() * 100.0f));
-  set_page_text(L"Page " + std::to_wstring(view_->current_page() + 1) + L" of " +
-                std::to_wstring(pages) + L"    " + backend_label(view_->backend()) + L"    " +
-                std::to_wstring(percent) + L"%");
+  const int pages = view_->page_count();
+  if (pages != combo_pages_) {
+    combo_pages_ = pages;
+    ::SendMessageW(page_combo_, CB_RESETCONTENT, 0, 0);
+    for (int page = 1; page <= pages; ++page) {
+      const std::wstring label = std::to_wstring(page);
+      ::SendMessageW(page_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    }
+  }
+  if (pages == 0) {
+    ::SendMessageW(page_combo_, CB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+    ::EnableWindow(page_combo_, FALSE);
+    return;
+  }
+  ::EnableWindow(page_combo_, TRUE);
+  ::SendMessageW(page_combo_, CB_SETCURSEL, static_cast<WPARAM>(view_->current_page()), 0);
 }
 
 void DemoApp::set_page_text(const std::wstring& text) {
