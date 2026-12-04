@@ -363,6 +363,17 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources) {
   }
   path.stroke = paint_of(n, "StrokeColor", "Stroke");
   path.fill = paint_of(n, "FillColor", "Fill");
+  // A path with no colour at all is still visible in every reader: it is stroked in the
+  // default ink. Real e-invoices lean on this -- the circled symbol before a capital amount is
+  // one such path -- and dropping it silently leaves a gap in the line. `Stroke="false"` still
+  // wins, and a path that declares a fill keeps its stroke absent.
+  if (!path.stroke && !path.fill) {
+    const std::optional<std::string_view> stroke_flag = xml::attr(n, "Stroke");
+    const bool stroked = !stroke_flag || !(ascii_iequals(*stroke_flag, "false") || *stroke_flag == "0");
+    if (stroked) {
+      path.stroke = Color{};
+    }
+  }
   path.dash_pattern = attr_string(n, "DashPattern");
   path.cap_round = attr_is_round(n, "Cap");
   path.join_round = attr_is_round(n, "Join");

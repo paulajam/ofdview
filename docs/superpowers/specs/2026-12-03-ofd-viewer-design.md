@@ -115,6 +115,8 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   - `Document.xml` 的 `TemplatePage` + 页面上的 `<ofd:Template TemplateID ZOrder>`：`Background`（含缺省）
     模板先于页面内容绘制；`Foreground` 不绘制。
   - `<ofd:Res BaseLoc="Res">` 参与解析 `MediaFile`/`Font@BaseLoc` 的相对目录。
+  - **没有颜色的 `PathObject` 用默认黑色描边**：真实发票「大写金额」前的 ⊗ 符号就是一条
+    只有几何和 `LineWidth`、没有任何 `FillColor`/`StrokeColor` 的路径；`Stroke="false"` 仍然优先。
   - **对象定位的顺序是 `page = Boundary + CTM(local)`**：`CTM` 只作用于对象自身的局部坐标，
     `Boundary` 的原点在变换之后再叠加。把 Boundary 也塞进 CTM 会让印章的环形文字离开圆弧。
   - **电子签章**：签名文件（`OFD.xml/ofd:Signatures`）里的 `StampAnnot` 给出页码与 `Boundary`，

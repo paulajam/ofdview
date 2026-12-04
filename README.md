@@ -160,6 +160,9 @@ These are deliberate for this version, not gaps to be discovered later:
   that owns its window.
 - The control has no UI of its own beyond the pages: no toolbar, menu or scrollbars; the
   wheel, the page keys and the host's own controls are the navigation.
+- A `PathObject` that names no colour is stroked in the default black ink, which is what
+  readers show and what a real invoice's circled amount symbol relies on; `Stroke="false"`
+  still suppresses it.
 - `ColorSpace` tables are parsed but not consulted in v1: a colour is decoded from how many
   components it is written with -- one is gray, three RGB, four CMYK -- so a document whose
   colour space names something else paints the components as if they were one of those three,

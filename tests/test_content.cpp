@@ -6,6 +6,7 @@
 #include <variant>
 #include <vector>
 
+#include "ofd/color.hpp"
 #include "ofd/content.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/types.hpp"
@@ -176,6 +177,42 @@ TEST(content_parses_multiple_textcodes) {
   CHECK_EQ(second->codes[0].text, std::string("three"));
   CHECK_EQ(second->codes[0].x, 7.0f);
   CHECK(second->codes[0].delta_x_mm.empty());
+}
+
+TEST(content_path_without_a_colour_is_stroked_in_the_default_ink) {
+  // Real e-invoices lean on this: the circled symbol before a capital amount is a PathObject
+  // with geometry, a LineWidth and no colour at all, and every reader draws it. Losing it
+  // leaves a gap in the line -- so an unpainted path is stroked in black, while Stroke="false"
+  // still suppresses the stroke and a declared fill keeps the stroke absent.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Boundary=\"57.5 97.8 5 5\" LineWidth=\"0.5\">"
+      "<ofd:AbbreviatedData>M 10.07 5.54 B 10.07 3.04 8.04 1 5.53 1 M 2.3 2.3 L 8.7 8.7"
+      "</ofd:AbbreviatedData></ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Stroke=\"false\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" FillColor=\"#FF0000\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::PathObject* bare = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(bare != nullptr);
+  REQUIRE(bare->stroke.has_value());
+  CHECK_EQ(ofd::to_bgra(*bare->stroke), 0xFF000000u);
+  CHECK(!bare->fill.has_value());
+
+  const ofd::PathObject* suppressed = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(suppressed != nullptr);
+  CHECK(!suppressed->stroke.has_value());
+  CHECK(!suppressed->fill.has_value());
+
+  const ofd::PathObject* filled = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(filled != nullptr);
+  CHECK(!filled->stroke.has_value());
+  REQUIRE(filled->fill.has_value());
 }
 
 TEST(content_parses_path_object_data) {
