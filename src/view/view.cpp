@@ -139,11 +139,6 @@ std::vector<std::byte> read_document(const std::wstring& path) {
 
 }  // namespace
 
-bool is_device_lost(HRESULT hr) noexcept {
-  return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||
-         hr == DXGI_ERROR_DEVICE_RESET;
-}
-
 int ViewCore::page_count() const noexcept {
   return package ? static_cast<int>(package->pages().size()) : 0;
 }

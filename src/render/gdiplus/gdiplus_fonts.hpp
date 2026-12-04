@@ -66,9 +66,9 @@ class GdiPlusFonts {
   // collection that reads them exists, and registering the same family and file size again is free --
   // a renderer offers a page's fonts on every draw. The same bytes also go to GDI, which is what lets
   // the coverage check measure the document's own face instead of a substitute. A file GDI+ will not
-  // load, or one that adds no family to the collection, is not registered at all; one GDI+ loads but
-  // GDI refuses is held by the collection and never resolved, because a face no GDI call can see is
-  // one no coverage check can vouch for -- the chain answers for the family, and the run is counted.
+  // load is not registered at all; one that loads but adds no family to the collection is held and
+  // never resolved, as is one GDI+ loads but GDI refuses, because a face no GDI call can see is one
+  // no coverage check can vouch for -- the chain answers for the family, and the run is counted.
   void add_embedded(std::string_view family, std::span<const std::byte> bytes);
 
   // The face `run` is drawn with, resolving its family through the chain, and nullptr only when the
@@ -127,7 +127,9 @@ class GdiPlusFonts {
     float ascent_ratio{0.0f};
   };
 
-  const EmbeddedFont* embedded_for(std::string_view family) const noexcept;
+  // Not noexcept: it decodes the family's UTF-8 name, and a std::wstring per run in the paint path
+  // is an allocation that can fail.
+  const EmbeddedFont* embedded_for(std::string_view family) const;
   const EmbeddedFont* registered(std::wstring_view family) const noexcept;
   Gdiplus::Font* font_for(std::wstring_view family, float size, int style);
   bool covers(std::wstring_view family, std::string_view text);

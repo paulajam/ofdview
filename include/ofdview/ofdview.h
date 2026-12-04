@@ -87,7 +87,9 @@ typedef enum ofd_backend {
 // field that lies past it keeps its default instead of being read, so a caller built against
 // an older header stays compatible, and a newer one may append fields.
 //
-// `background_argb` is the colour behind the pages, 0xAARRGGBB; the default is opaque white.
+// `background_argb` is the colour behind the pages, 0xAARRGGBB; the default is opaque white. Its
+// alpha is not used -- both backends present an opaque surface -- so a caller that zeroes it still
+// gets the colour and not an invisible frame.
 // `page_gap_dip` is the space between two pages, in DIP; the default is 12.
 //
 // `backend` is an ofd_backend, and 0 -- the default a caller that zeroes the structure gets -- is
@@ -275,7 +277,8 @@ typedef struct ofd_bitmap {
 // and the CPU-readable copy it is read back from are that size each.
 //
 // Called on the control's thread, like every other function here, because the render goes
-// through the control's own device.
+// through the control's own backend -- the window surface's device on Direct2D, the GDI+ state
+// the control made on GDI+ -- with the fonts and decoded images that backend owns.
 //
 // Fails with OFD_E_INVALID_ARG -- *out zeroed -- when `view` or `out` is null, no document is
 // open, `index0` is not a page of it, or `zoom` is outside [0.1, 8.0], the range

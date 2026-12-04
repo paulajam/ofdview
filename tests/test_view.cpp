@@ -620,17 +620,6 @@ TEST(view_open_malformed_package_reports_parse_failed) {
   CHECK_EQ(ofd_view_page_count(view.get()), 1);
 }
 
-TEST(view_device_loss_codes) {
-  // The three results a disappearing device comes back with, and the failures that are not
-  // one: a paint that fails with the latter must not throw the device away.
-  CHECK(ofd::ui::is_device_lost(D2DERR_RECREATE_TARGET));
-  CHECK(ofd::ui::is_device_lost(DXGI_ERROR_DEVICE_REMOVED));
-  CHECK(ofd::ui::is_device_lost(DXGI_ERROR_DEVICE_RESET));
-  CHECK(!ofd::ui::is_device_lost(S_OK));
-  CHECK(!ofd::ui::is_device_lost(E_FAIL));
-  CHECK(!ofd::ui::is_device_lost(D2DERR_UNSUPPORTED_OPERATION));
-}
-
 TEST_REQUIRES_BACKEND(Direct2D, view_failed_paint_asks_for_another_frame) {
   // A visible host, because an update region exists only while the window is visible and the
   // retry is exactly that: a region the control asked for again.

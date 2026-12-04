@@ -56,15 +56,6 @@ struct BackendUnavailable : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// The three ways a disappearing device reaches the control, as the surface backends report them:
-// Direct2D says the target has to be recreated, DXGI says the device was removed or reset. All
-// three are answered the same way -- recover() throws the device and everything built on it away
-// and builds them again -- because the font provider and the image cache belong to the device that
-// made them. It is the backend that decides which of its statuses are these; this is the set of
-// codes the control used to test for itself, kept for the test that pins them until the backends
-// own the question.
-bool is_device_lost(HRESULT hr) noexcept;
-
 // How the control was configured, without the C API's struct_size compatibility field.
 struct ViewOptions {
   std::uint32_t background_argb{0xFFFFFFFFu};

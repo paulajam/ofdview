@@ -57,7 +57,8 @@ struct PagePlacement {
 struct Frame {
   std::span<const PagePlacement> pages;
   // 0xAARRGGBB, the order the display list carries, which is B,G,R,A once it is a pixel in
-  // the surface. Opaque white by default.
+  // the surface. Opaque white by default. The alpha is not used: both backends present an opaque
+  // surface, so a caller that leaves the byte zero still gets the colour behind its pages.
   std::uint32_t background_bgra{0xFFFFFFFFu};
 };
 
@@ -129,7 +130,9 @@ class Backend {
 
 // `requested` Direct2D or GdiPlus: exactly that backend, or nullptr -- never the other one.
 // `requested` Direct2D with `allow_fallback`: Direct2D, else GDI+, else nullptr. So GdiPlus is
-// never produced for a Direct2D request that did not allow a fallback.
+// never produced for a Direct2D request that did not allow a fallback. `requested` GdiPlus with
+// `allow_fallback`: the same as without it -- GDI+ is the end of the chain, so there is nothing
+// below it to fall back to and the flag is ignored.
 std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std::string* error);
 
 }  // namespace ofd::render

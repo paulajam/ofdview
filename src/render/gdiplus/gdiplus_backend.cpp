@@ -317,51 +317,62 @@ bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsi
     return false;
   }
 
-  const int width = canvas_pixels(list.width_dip, scale);
-  const int height = canvas_pixels(list.height_dip, scale);
-  Gdiplus::Bitmap page(width, height, PixelFormat32bppPARGB);
-  const Gdiplus::Status created = page.GetLastStatus();
-  if (created != Gdiplus::Ok) {
-    if (error != nullptr) {
-      *error = "the page bitmap could not be made" + status_text(created);
+  // Everything past this point allocates -- the page bitmap, the strings a failure carries, the
+  // pixel copy -- so it is wrapped the way D2dBackend::render_page wraps its own: one interface,
+  // one answer to a failure it does not otherwise report.
+  try {
+    const int width = canvas_pixels(list.width_dip, scale);
+    const int height = canvas_pixels(list.height_dip, scale);
+    Gdiplus::Bitmap page(width, height, PixelFormat32bppPARGB);
+    const Gdiplus::Status created = page.GetLastStatus();
+    if (created != Gdiplus::Ok) {
+      if (error != nullptr) {
+        *error = "the page bitmap could not be made" + status_text(created);
+      }
+      return false;
     }
-    return false;
-  }
 
-  Gdiplus::Status drawn = Gdiplus::Ok;
-  {
-    // The drawing session is scoped to the page: its pixels are copied out once it is closed.
-    Gdiplus::Graphics canvas(&page);
-    drawn = canvas.GetLastStatus();
-    if (drawn == Gdiplus::Ok) {
-      configure_canvas(canvas);
-      // An export is a page on paper, not a layer to be composited later: it starts from opaque
-      // white and every draw lands on that.
-      drawn = canvas.Clear(Gdiplus::Color(0xFFFFFFFFu));
+    Gdiplus::Status drawn = Gdiplus::Ok;
+    {
+      // The drawing session is scoped to the page: its pixels are copied out once it is closed.
+      Gdiplus::Graphics canvas(&page);
+      drawn = canvas.GetLastStatus();
+      if (drawn == Gdiplus::Ok) {
+        configure_canvas(canvas);
+        // An export is a page on paper, not a layer to be composited later: it starts from opaque
+        // white and every draw lands on that.
+        drawn = canvas.Clear(Gdiplus::Color(0xFFFFFFFFu));
+      }
+      if (drawn == Gdiplus::Ok) {
+        // The page's own pixels are `scale` pixels per DIP -- the caller folded the DPI into it, so
+        // no DPI is applied here -- and the page starts at the bitmap's origin.
+        const Gdiplus::Matrix place(scale, 0.0f, 0.0f, scale, 0.0f, 0.0f);
+        drawn = canvas.SetTransform(&place);
+      }
+      if (drawn == Gdiplus::Ok) {
+        draw_list(canvas, list, scale, images_, fonts_);
+      }
     }
-    if (drawn == Gdiplus::Ok) {
-      // The page's own pixels are `scale` pixels per DIP -- the caller folded the DPI into it, so
-      // no DPI is applied here -- and the page starts at the bitmap's origin.
-      const Gdiplus::Matrix place(scale, 0.0f, 0.0f, scale, 0.0f, 0.0f);
-      drawn = canvas.SetTransform(&place);
+    if (drawn != Gdiplus::Ok) {
+      if (error != nullptr) {
+        *error = "the page could not be drawn" + status_text(drawn);
+      }
+      return false;
     }
-    if (drawn == Gdiplus::Ok) {
-      draw_list(canvas, list, scale, images_, fonts_);
+    if (!read_pixels(page, out)) {
+      if (error != nullptr) {
+        *error = "the rendered page could not be read back";
+      }
+      return false;
     }
-  }
-  if (drawn != Gdiplus::Ok) {
+    return true;
+  } catch (const std::exception& failure) {
+    *out = Bitmap{};
     if (error != nullptr) {
-      *error = "the page could not be drawn" + status_text(drawn);
+      *error = failure.what();
     }
     return false;
   }
-  if (!read_pixels(page, out)) {
-    if (error != nullptr) {
-      *error = "the rendered page could not be read back";
-    }
-    return false;
-  }
-  return true;
 }
 
 bool GdiPlusBackend::surface_bitmap_for_testing(Bitmap* out) const {

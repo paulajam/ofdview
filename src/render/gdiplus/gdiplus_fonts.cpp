@@ -214,7 +214,7 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   held->cell_ascent = added.GetCellAscent(Gdiplus::FontStyleRegular);
 }
 
-const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_for(std::string_view family) const noexcept {
+const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_for(std::string_view family) const {
   if (family.empty()) {
     return nullptr;
   }
