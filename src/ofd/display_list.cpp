@@ -77,11 +77,10 @@ GradientItem placed_gradient(GradientItem gradient, const Placement& place) {
 }
 
 void append_image(DisplayList& target, ImageItem image, const Placement& place, int image_base) {
+  // The renderer draws the destination rectangle under the item's matrix, so the placement goes
+  // into that matrix and the rectangle is left alone: mapping both would move the picture twice,
+  // once in the rectangle and once through the matrix.
   place.compose(image.transform);
-  image.dest_x = place.map_x(image.dest_x);
-  image.dest_y = place.map_y(image.dest_y);
-  image.dest_w *= place.scale;
-  image.dest_h *= place.scale;
   if (image.image_index >= 0) {
     image.image_index += image_base;
   }

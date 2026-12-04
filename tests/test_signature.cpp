@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -47,6 +48,28 @@ TEST(signature_reads_the_stamp_and_its_seal) {
   REQUIRE(seal.pages().size() == std::size_t{1});
   CHECK_EQ(seal.pages()[0].width_mm, 30.0f);
   CHECK_EQ(seal.pages()[0].height_mm, 20.0f);
+}
+
+// Some generators carry the impression as a picture rather than as a package: iOFD writes a PNG
+// into the signed value and names a Seal.esl that holds the same bytes. A reader that only looks
+// for an embedded OFD package shows no stamp at all.
+TEST(signature_reads_an_impression_carried_as_an_image) {
+  const std::vector<std::byte> png = ofd::test::encode_png_red_4x4();
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_image_sealed_ofd("90 8 30 20", png));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK_EQ(seals[0].page_id, std::string("1"));
+  CHECK_EQ(seals[0].boundary.x, 90.0f);
+  CHECK(seals[0].package.empty());
+  // The picture comes back whole -- header and end chunk both, and nothing of the DER around it.
+  REQUIRE(!seals[0].image.empty());
+  CHECK_EQ(seals[0].image.size(), png.size());
+  CHECK(std::memcmp(seals[0].image.data(), png.data(), png.size()) == 0);
+  // The size a renderer needs to place it comes out of the picture's own header.
+  CHECK_EQ(seals[0].image_width, 4);
+  CHECK_EQ(seals[0].image_height, 4);
 }
 
 TEST(signature_without_a_seal_package_keeps_the_stamp_position) {
@@ -123,12 +146,19 @@ TEST(append_transformed_scales_and_moves_every_item_kind) {
   CHECK_EQ(moved_path->transform[5], 214.0f);
   CHECK_EQ(moved_path->stroke_width_dip, 4.0f);
 
+  // An image is the one item whose placement lives in its matrix rather than in its numbers:
+  // the renderer draws the destination rectangle under that matrix, so the seal's scale and
+  // offset go there and the rectangle keeps the size the document wrote.
   const auto* moved_image = std::get_if<ofd::ImageItem>(&target.items[2]);
   REQUIRE(moved_image != nullptr);
-  CHECK_EQ(moved_image->dest_x, 102.0f);
-  CHECK_EQ(moved_image->dest_y, 204.0f);
-  CHECK_EQ(moved_image->dest_w, 6.0f);
-  CHECK_EQ(moved_image->dest_h, 8.0f);
+  CHECK_EQ(moved_image->dest_x, 1.0f);
+  CHECK_EQ(moved_image->dest_y, 2.0f);
+  CHECK_EQ(moved_image->dest_w, 3.0f);
+  CHECK_EQ(moved_image->dest_h, 4.0f);
+  CHECK_EQ(moved_image->transform[0], 2.0f);
+  CHECK_EQ(moved_image->transform[3], 2.0f);
+  CHECK_EQ(moved_image->transform[4], 100.0f);
+  CHECK_EQ(moved_image->transform[5], 200.0f);
   CHECK_EQ(moved_image->image_index, 1);
 
   // The seal's image and font came across, and the page's own stayed first.

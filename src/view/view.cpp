@@ -597,7 +597,30 @@ void ViewCore::load_seals() {
   seal_packages.resize(seals.size());
   seal_lists.resize(seals.size());
   for (std::size_t index = 0; index < seals.size(); ++index) {
+    // Some signatures carry the impression as a picture rather than as a package: one image,
+    // drawn into a box of its own size, which the stamp's Boundary then scales like a seal page.
     if (seals[index].package.empty()) {
+      if (seals[index].image.empty()) {
+        continue;
+      }
+      const float width = static_cast<float>(seals[index].image_width);
+      const float height = static_cast<float>(seals[index].image_height);
+      if (!(width > 0.0f) || !(height > 0.0f)) {
+        continue;
+      }
+      ofd::DisplayList picture;
+      picture.width_dip = width;
+      picture.height_dip = height;
+      ofd::ImageRequest request;
+      request.resource_id = "seal";
+      request.bytes = std::move(seals[index].image);
+      picture.images.push_back(std::move(request));
+      ofd::ImageItem item;
+      item.image_index = 0;
+      item.dest_w = width;
+      item.dest_h = height;
+      picture.items.push_back(item);
+      seal_lists[index] = std::move(picture);
       continue;
     }
     try {

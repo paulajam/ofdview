@@ -1,11 +1,13 @@
 #include "ofd/signature.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "ofd/package.hpp"
 #include "ofd/numbers.hpp"
@@ -94,6 +96,69 @@ std::vector<std::byte> embedded_package(std::span<const std::byte> signed_value)
   return {};
 }
 
+// The size a picture declares in its own header: the PNG's IHDR, or a JPEG's frame header.
+void read_image_size(std::span<const std::byte> image, int* width, int* height) {
+  const auto byte_at = [&image](std::size_t at) {
+    return at < image.size() ? static_cast<unsigned>(image[at]) : 0u;
+  };
+  if (image.size() > 24 && byte_at(0) == 0x89 && byte_at(1) == 'P') {
+    const unsigned w = (byte_at(16) << 24) | (byte_at(17) << 16) | (byte_at(18) << 8) | byte_at(19);
+    const unsigned h = (byte_at(20) << 24) | (byte_at(21) << 16) | (byte_at(22) << 8) | byte_at(23);
+    *width = static_cast<int>(w);
+    *height = static_cast<int>(h);
+    return;
+  }
+  // A JPEG's frame header (SOF0..SOF15, except the four that are not frame headers) carries the
+  // height and width after its two-byte length and one-byte precision.
+  for (std::size_t at = 2; at + 9 < image.size(); ++at) {
+    if (byte_at(at) != 0xFF) {
+      continue;
+    }
+    const unsigned marker = byte_at(at + 1);
+    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+      *height = static_cast<int>((byte_at(at + 5) << 8) | byte_at(at + 6));
+      *width = static_cast<int>((byte_at(at + 7) << 8) | byte_at(at + 8));
+      return;
+    }
+  }
+}
+
+// The impression as a picture, when the DER wraps one instead of a package: a PNG bounded by its
+// IEND chunk, or a JPEG bounded by its end-of-image marker. Anything shorter than a header, or a
+// picture whose size cannot be read, is not one.
+std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* width, int* height) {
+  static constexpr std::byte kPngSignature[] = {std::byte{0x89}, std::byte{'P'}, std::byte{'N'},
+                                                std::byte{'G'}};
+  for (std::size_t at = 0; at + 8 <= blob.size(); ++at) {
+    std::size_t end = 0;
+    if (std::memcmp(blob.data() + at, kPngSignature, sizeof kPngSignature) == 0) {
+      // The end chunk is what bounds the picture; the DER's own framing follows it.
+      for (std::size_t scan = at; scan + 8 <= blob.size(); ++scan) {
+        if (std::memcmp(blob.data() + scan, "IEND", 4) == 0) {
+          end = scan + 8;
+          break;
+        }
+      }
+    } else if (at + 2 <= blob.size() && le16(blob, at) == 0xFFD8) {
+      for (std::size_t scan = at + 2; scan + 2 <= blob.size(); ++scan) {
+        if (le16(blob, scan) == 0xFFD9) {
+          end = scan + 2;
+          break;
+        }
+      }
+    }
+    if (end <= at) {
+      continue;
+    }
+    const std::span<const std::byte> candidate = blob.subspan(at, end - at);
+    read_image_size(candidate, width, height);
+    if (*width > 0 && *height > 0) {
+      return std::vector<std::byte>(candidate.begin(), candidate.end());
+    }
+  }
+  return {};
+}
+
 // One signature document: the stamps it declares, each carrying the seal it found.
 void append_signature(const Package& package, std::string_view entry,
                       std::vector<SealStamp>& out) {
@@ -115,16 +180,37 @@ void append_signature(const Package& package, std::string_view entry,
     return;
   }
 
-  // The artwork is one package for the whole signature, shared by every stamp it declares.
+  // The artwork is one package -- or one picture -- for the whole signature, shared by every
+  // stamp it declares. The signed value is where GB/T 33190 puts it; a generator that keeps the
+  // impression in `Seal@BaseLoc` instead is read from there, and whichever entry yields an
+  // artwork first answers for the signature.
   std::vector<std::byte> seal;
+  std::vector<std::byte> image;
+  int image_width = 0;
+  int image_height = 0;
+  std::vector<std::string> sources;
   const std::string signed_value_entry(without_leading_slashes(
       xml::text(xml::child(root, xml::kOfdNs, "SignedValue"))));
   if (!signed_value_entry.empty()) {
+    sources.push_back(signed_value_entry);
+  }
+  const std::string seal_entry(without_leading_slashes(xml::text(
+      xml::child(xml::child(signed_info, xml::kOfdNs, "Seal"), xml::kOfdNs, "BaseLoc"))));
+  if (!seal_entry.empty() && seal_entry != signed_value_entry) {
+    sources.push_back(seal_entry);
+  }
+  for (const std::string& source : sources) {
+    if (!seal.empty() || !image.empty()) {
+      break;
+    }
     try {
-      const std::vector<std::byte> bytes = package.read_entry_cached(signed_value_entry);
+      const std::vector<std::byte> bytes = package.read_entry_cached(source);
       seal = embedded_package(bytes);
+      if (seal.empty()) {
+        image = embedded_image(bytes, &image_width, &image_height);
+      }
     } catch (const PackageError&) {
-      seal.clear();
+      continue;
     }
   }
 
@@ -141,6 +227,9 @@ void append_signature(const Package& package, std::string_view entry,
       continue;
     }
     stamp.package = seal;
+    stamp.image = image;
+    stamp.image_width = image_width;
+    stamp.image_height = image_height;
     out.push_back(std::move(stamp));
   }
 }

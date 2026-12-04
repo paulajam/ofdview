@@ -747,6 +747,36 @@ TEST(view_paints_the_seal_its_signature_carries) {
   CHECK(outside[2] > 250);
 }
 
+TEST(view_paints_a_seal_carried_as_an_image) {
+  // The same stamp, with the impression carried as a picture: the seal is one image scaled into
+  // the StampAnnot's Boundary, drawn over the page for the same reason a package seal is.
+  const std::vector<std::byte> sealed =
+      ofd::test::make_image_sealed_ofd("90 8 30 20", ofd::test::encode_png_red_4x4());
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+
+  const float scale = static_cast<float>(bitmap.width) / 210.0f;
+  const auto at_mm = [&bitmap, scale](float x_mm, float y_mm) {
+    return bitmap.at(static_cast<int>(x_mm * scale), static_cast<int>(y_mm * scale));
+  };
+  const std::uint8_t* inside = at_mm(100.0f, 18.0f);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);
+  CHECK(inside[0] < 60);
+  const std::uint8_t* outside = at_mm(10.0f, 100.0f);
+  REQUIRE(outside != nullptr);
+  CHECK(outside[0] > 250);
+  CHECK(outside[1] > 250);
+  CHECK(outside[2] > 250);
+}
+
 TEST(view_paints_background_template_before_page_content) {
   MessageWindow host;
   View view(host.get());

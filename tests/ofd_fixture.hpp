@@ -111,6 +111,12 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                                        std::string_view stamp_boundary, bool with_seal = true);
 
+// The same page and stamp, with the impression carried as a picture instead of a package: the
+// signed value wraps `png` in DER junk, and the signature names it with a `Seal` element the way
+// iOFD writes its stamps. No `Seal.esl` entry is written, so the signed value is what answers.
+std::vector<std::byte> make_image_sealed_ofd(std::string_view stamp_boundary,
+                                             const std::vector<std::byte>& png);
+
 // Wraps `children` in an `ofd:Res` root, the shape of both a PublicRes and a
 // DocumentRes document.
 std::string ofd_res_xml(std::string_view children);

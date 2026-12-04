@@ -28,6 +28,13 @@ struct SealStamp {
   // The seal's own OFD package (a ZIP holding OFD.xml), empty when the signature carries no
   // embedded package or the one it carries cannot be found.
   std::vector<std::byte> package;
+  // Some generators carry the impression as a picture instead: a PNG or JPEG wrapped in the same
+  // DER, with no package at all (iOFD writes the round stamp that way). Empty when the artwork is
+  // a package, and when there is none.
+  std::vector<std::byte> image;
+  // The picture's own size in pixels; 0 when `image` is empty.
+  int image_width{0};
+  int image_height{0};
 };
 
 // Every `StampAnnot` the package's signatures declare, in signature order. Never throws: a
