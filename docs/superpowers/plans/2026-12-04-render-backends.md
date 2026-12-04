@@ -187,7 +187,7 @@ Expected: 编译失败。
 
 - `ViewCore`：`std::unique_ptr<render::Backend> backend;`（替换 `device`/`fonts`/`images`/`renderer`/`swap_chain`/`buffer_width`/`buffer_height`）。
 - `create_device_objects()` → `ensure_backend()`：首次 `render::create(BackendKind::Direct2D, false, &err)`（Task 7 再接 options）。
-- `paint_frame()`：收集可见页 `std::vector<PagePlacement>`（沿用现有 cull 逻辑与 `scale = zoom * dpi_scale()`），`backend->paint({pages, background})`；`backend->lost(hr)` 时 `backend->recover()` 后重试一次。
+- `paint_frame()`：收集可见页 `std::vector<PagePlacement>`（沿用现有 cull 逻辑；**`PagePlacement::scale` 传 `zoom`，DIP→DIP**——后端自己乘 `dpi/96`，传 `zoom * dpi_scale()` 会在 96 DPI 的测试里看不出来、在 150% 屏上放大 1.5 倍两次），`backend->paint({pages, background})`；`backend->lost(hr)` 时 `backend->recover()` 后重试一次。
 - `on_size`/`on_dpi_changed` → `backend->resize(width, height, dpi)`。
 - `on_window_destroyed` → `backend->detach()`。
 - `open`/`close` → `backend->reset_document()`。
