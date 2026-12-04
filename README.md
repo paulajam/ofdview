@@ -43,6 +43,15 @@ The preset configures a multi-config Visual Studio build in `./build`; artifacts
 `ofdview_demo.exe`. Nothing is installed and no DLL is produced: the static library, the
 two vendored libraries and the headers are the whole deliverable.
 
+The CRT is selected once for every target, the vendored ones included. The default links the
+DLL runtime (`/MD`), so a host needs the Visual C++ redistributable; `-DOFDVIEW_STATIC_RUNTIME=ON`
+links it statically (`/MT`, `/MTd` in Debug) and the demo and tests stand alone:
+
+```bash
+cmake --preset vs2026-x64 -DOFDVIEW_STATIC_RUNTIME=ON
+cmake --build build --config Release --parallel
+```
+
 `ctest` runs the test suite twice, once under each render backend: `ofdview_tests_direct2d`
 and `ofdview_tests_gdiplus` are the same executable with `OFDVIEW_BACKEND` naming the
 backend, and both have to pass. The cases that assert on Direct2D's own objects are marked

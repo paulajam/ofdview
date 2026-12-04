@@ -5,6 +5,20 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The CRT, chosen once for the whole build: the vendored zlib and pugixml are compiled here, so
+# they must agree with ofdview, and an executable cannot link one library built against the
+# static runtime and another against the DLL one. OFF links the DLL runtime (/MD, the default)
+# and needs the VC++ redistributable on the target machine; ON links it statically (/MT) and the
+# demo.exe stands alone. CMAKE_MSVC_RUNTIME_LIBRARY seeds every target defined below.
+option(OFDVIEW_STATIC_RUNTIME "Link the Visual C++ runtime statically (/MT)" OFF)
+if(MSVC)
+  if(OFDVIEW_STATIC_RUNTIME)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  else()
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+  endif()
+endif()
+
 add_library(ofd_zlib STATIC
   third_party/zlib/adler32.c third_party/zlib/compress.c third_party/zlib/crc32.c
   third_party/zlib/deflate.c third_party/zlib/gzclose.c third_party/zlib/gzlib.c
