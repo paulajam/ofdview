@@ -237,7 +237,7 @@ std::int32_t GdiPlusBackend::paint(const Frame& frame) {
       if (surface_->canvas->SetTransform(&place) != Gdiplus::Ok) {
         continue;
       }
-      draw_list(*surface_->canvas, *page.list, pixel_scale);
+      draw_list(*surface_->canvas, *page.list, pixel_scale, images_);
       // The placement is the page's alone. The canvas keeps its transform between pages, so it goes
       // back to none once the page is done with it.
       static_cast<void>(surface_->canvas->SetTransform(&identity));
@@ -282,8 +282,11 @@ void GdiPlusBackend::recover() {
 }
 
 void GdiPlusBackend::reset_document() {
-  // The surface holds nothing that belongs to a document: no registered embedded font, no decoded
-  // image. The window surface stays, which is what this call is for.
+  // The pictures decoded out of the document that was open go with it; the new document decodes its
+  // own bytes the first time a page shows one. Nothing else on this backend belongs to a document:
+  // there is no registered embedded font and no device resource, and the surface outlives documents
+  // because what it holds -- a blank buffer -- belongs to the window.
+  images_.clear();
 }
 
 bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsigned dpi,
@@ -337,7 +340,7 @@ bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsi
       drawn = canvas.SetTransform(&place);
     }
     if (drawn == Gdiplus::Ok) {
-      draw_list(canvas, list, scale);
+      draw_list(canvas, list, scale, images_);
     }
   }
   if (drawn != Gdiplus::Ok) {

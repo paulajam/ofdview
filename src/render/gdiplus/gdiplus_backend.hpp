@@ -25,6 +25,8 @@
 
 #include <gdiplus.h>
 
+#include "render/gdiplus/gdiplus_images.hpp"
+
 namespace ofd::render {
 
 class GdiPlusBackend final : public Backend {
@@ -77,6 +79,9 @@ class GdiPlusBackend final : public Backend {
   void rebuild_surface() noexcept;
 
   std::unique_ptr<GdiPlusSurface> surface_;
+  // The decoded pictures of the document being shown. They belong to no device -- which is why they
+  // outlive a rebuilt surface -- and belong to their document, so a new one drops them.
+  GdiPlusImages images_;
   HWND hwnd_{nullptr};
   // The client area in pixels as the caller last reported it -- the buffer is exactly this size,
   // which is what makes a resize a new buffer rather than a stretched one -- and the DPI of those

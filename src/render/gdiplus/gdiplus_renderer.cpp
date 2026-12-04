@@ -6,6 +6,8 @@
 #include <variant>
 #include <vector>
 
+#include "render/gdiplus/gdiplus_images.hpp"
+
 namespace ofd::render {
 namespace {
 
@@ -204,6 +206,68 @@ void draw_path(Gdiplus::Graphics& graphics, const PathItem& item) {
   static_cast<void>(graphics.SetTransform(&previous));
 }
 
+// One picture, stretched over its boundary and turned by the object CTM, the way the Direct2D
+// renderer draws the same item: the whole decoded picture is mapped onto the destination
+// rectangle, so one smaller than its box is scaled up rather than tiled, and nothing of it is
+// cropped.
+void draw_image(Gdiplus::Graphics& graphics, GdiPlusImages& images, const DisplayList& list,
+                const ImageItem& item) {
+  if (!all_finite(item.transform) || !std::isfinite(item.dest_x) ||
+      !std::isfinite(item.dest_y) || !std::isfinite(item.dest_w) ||
+      !std::isfinite(item.dest_h)) {
+    return;
+  }
+  if (item.image_index < 0 ||
+      static_cast<std::size_t>(item.image_index) >= list.images.size()) {
+    return;
+  }
+  // A boundary with no area paints nothing, and so does a picture the cache could not decode: the
+  // page keeps the rest of its content either way.
+  if (item.dest_w == 0.0f || item.dest_h == 0.0f) {
+    return;
+  }
+
+  const ImageRequest& request = list.images[static_cast<std::size_t>(item.image_index)];
+  Gdiplus::Image* const image = images.get(request.resource_id, request.bytes);
+  if (image == nullptr) {
+    return;
+  }
+
+  // A Boundary is a corner and two lengths, and a damaged document can write a negative one;
+  // folding the two corners into left/top/right/bottom keeps the rectangle drawable without moving
+  // it. The picture's own mirroring comes from its CTM, never from the sign of the boundary.
+  const float other_x = item.dest_x + item.dest_w;
+  const float other_y = item.dest_y + item.dest_h;
+  const float left = item.dest_w < 0.0f ? other_x : item.dest_x;
+  const float top = item.dest_h < 0.0f ? other_y : item.dest_y;
+  const float right = item.dest_w < 0.0f ? item.dest_x : other_x;
+  const float bottom = item.dest_h < 0.0f ? item.dest_y : other_y;
+  if (!(right > left) || !(bottom > top)) {
+    return;
+  }
+
+  // The item's matrix goes inside the caller's page placement rather than replacing it, exactly as
+  // it does for a path: the rectangle stays in the list's own DIP space and the matrix carries it
+  // onto the page.
+  Gdiplus::Matrix previous;
+  if (graphics.GetTransform(&previous) != Gdiplus::Ok) {
+    return;
+  }
+  const Gdiplus::Matrix transform(item.transform[0], item.transform[1], item.transform[2],
+                                  item.transform[3], item.transform[4], item.transform[5]);
+  if (graphics.MultiplyTransform(&transform, Gdiplus::MatrixOrderPrepend) != Gdiplus::Ok) {
+    static_cast<void>(graphics.SetTransform(&previous));
+    return;
+  }
+
+  // A picture GDI+ refuses costs this item alone: the items after it still draw.
+  static_cast<void>(
+      graphics.DrawImage(image, Gdiplus::RectF(left, top, right - left, bottom - top)));
+
+  // The item's matrix belongs to this item alone: the next one composes its own onto the page.
+  static_cast<void>(graphics.SetTransform(&previous));
+}
+
 // Pushes one clip region, recording the state it was saved in so a later pop -- or the end of the
 // list -- can restore it. A clip's segments are page DIP like every other figure here, so they are
 // clipped under the caller's transform.
@@ -231,9 +295,10 @@ void push_clip(Gdiplus::Graphics& graphics, const ClipItem& item,
 
 }  // namespace
 
-void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale) {
-  // Paths and clips are laid out in DIP and the caller's transform already maps that to pixels, so
-  // this half of the renderer has nothing of its own to scale.
+void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale,
+               GdiPlusImages& images) {
+  // Paths, clips and pictures are laid out in DIP and the caller's transform already maps that to
+  // pixels, so this half of the renderer has nothing of its own to scale.
   static_cast<void>(scale);
 
   // The open clips, innermost last. Popping is driven by this stack rather than by the item stream
@@ -243,6 +308,8 @@ void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float 
   for (const auto& item : list.items) {
     if (const auto* path = std::get_if<PathItem>(&item)) {
       draw_path(graphics, *path);
+    } else if (const auto* image = std::get_if<ImageItem>(&item)) {
+      draw_image(graphics, images, list, *image);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       push_clip(graphics, *clip, clips);
     } else if (std::holds_alternative<ClipPopItem>(item)) {

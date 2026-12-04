@@ -25,6 +25,7 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/image_cache.cpp src/render/d2d_backend.cpp
                              src/render/gdiplus/gdiplus_backend.cpp
+                             src/render/gdiplus/gdiplus_images.cpp
                              src/render/gdiplus/gdiplus_renderer.cpp
                              src/view/view.cpp src/api/ofdview_api.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -33,9 +34,10 @@ target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 # Direct2D, DirectWrite, WIC and the D3D11/DXGI device they sit on are Windows system
 # libraries; ole32 is COM, which WIC and the imaging formats need. user32 and gdi32 are the
 # window itself, gdi32 the BeginPaint/EndPaint pair around a frame. gdiplus is the GDI+ backend's
-# rasteriser and the GDI+ font collection its text will come from.
+# rasteriser and the GDI+ font collection its text will come from. shlwapi is SHCreateMemStream, the
+# stream a picture is decoded from when its bytes are already in memory.
 target_link_libraries(ofdview PUBLIC ofd_pugixml d2d1 dwrite windowscodecs ole32 d3d11 dxgi
-                              user32 gdi32 gdiplus PRIVATE ofd_zlib)
+                              user32 gdi32 gdiplus PRIVATE ofd_zlib shlwapi)
 if(MSVC)
   # /utf-8: sources are pure ASCII, but the compiler's default code page would still
   # turn one stray non-ASCII byte into a C4819 diagnostic that /WX rejects.
@@ -64,7 +66,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_render_image.cpp tests/test_view.cpp
                            tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
-                           tests/test_gdiplus_path.cpp)
+                           tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
 # One of the test cases runs the demo executable, so building the tests has to build it too.

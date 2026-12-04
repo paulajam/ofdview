@@ -1,8 +1,8 @@
 #pragma once
 
 // The GDI+ renderer: turns a platform-independent DisplayList into GDI+ draw calls, one page at a
-// time. Paths and the clip regions they sit inside are drawn here; the backend owns the surface the
-// calls land on and the page's place on it.
+// time. Paths, the clip regions they sit inside and the pictures it places are drawn here; the
+// backend owns the surface the calls land on and the page's place on it.
 //
 // Everything is drawn in display-list DIP: the caller sets a transform on `graphics` that maps DIP
 // to the surface's pixels, and each item's own matrix is composed on top of it and taken off again.
@@ -28,15 +28,19 @@
 
 namespace ofd::render {
 
-// Draws the list's paths and clips into `graphics`, whose transform already maps display-list DIP
-// to pixels. `scale` is the DIP-to-pixel factor that transform carries: paths and clips are laid
-// out in DIP and are scaled by the transform, so they need nothing from it -- it is what the items
-// whose geometry arrives in pixels will be measured with.
+class GdiPlusImages;
+
+// Draws the list's paths, clips and images into `graphics`, whose transform already maps
+// display-list DIP to pixels. `images` is the cache the image items are decoded through. `scale`
+// is the DIP-to-pixel factor that transform carries: paths, clips and images are laid out in DIP
+// and are scaled by the transform, so they need nothing from it -- it is what the items whose
+// geometry arrives in pixels will be measured with.
 //
-// An item that cannot be drawn -- a coordinate no rasteriser should see, or a GDI+ call that
-// refuses it -- is dropped, and the items after it still draw: a damaged item must never cost the
-// page around it. A clip left open at the end of the list is closed here, so an unbalanced list
-// never leaks a clip into whatever the caller draws next.
-void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale);
+// An item that cannot be drawn -- a coordinate no rasteriser should see, a picture that cannot be
+// decoded, or a GDI+ call that refuses it -- is dropped, and the items after it still draw: a
+// damaged item must never cost the page around it. A clip left open at the end of the list is
+// closed here, so an unbalanced list never leaks a clip into whatever the caller draws next.
+void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale,
+               GdiPlusImages& images);
 
 }  // namespace ofd::render
