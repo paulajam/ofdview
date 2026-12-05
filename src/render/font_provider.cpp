@@ -1,5 +1,7 @@
 #include "render/font_provider.hpp"
 
+#include "render/system_module.hpp"
+
 #include "render/font_style.hpp"
 
 #include <algorithm>
@@ -474,9 +476,17 @@ std::size_t code_point_index(const std::vector<std::uint32_t>& offsets,
 
 FontProvider::FontProvider() {
   // A shared factory is the process-wide one, so every view's provider sees the same system
-  // font collection and the same registered loaders.
-  check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
-                            reinterpret_cast<IUnknown**>(factory_.GetAddressOf())),
+  // font collection and the same registered loaders. DirectWrite is resolved at run time rather
+  // than linked: a host that paints through GDI+ never maps the text engine it does not use.
+  using CreateFactoryFn = HRESULT(STDMETHODCALLTYPE*)(DWRITE_FACTORY_TYPE factory_type, REFIID iid,
+                                                      IUnknown** factory);
+  const auto create_factory = reinterpret_cast<CreateFactoryFn>(
+      system_proc(L"DWrite.dll", "DWriteCreateFactory"));
+  if (create_factory == nullptr) {
+    throw RenderError("DirectWrite is not available (DWrite.dll could not be loaded)");
+  }
+  check(create_factory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
+                       reinterpret_cast<IUnknown**>(factory_.GetAddressOf())),
         "DWriteCreateFactory");
   check(factory_->GetSystemFontCollection(system_.GetAddressOf(), TRUE),
         "IDWriteFactory::GetSystemFontCollection");

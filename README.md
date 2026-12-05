@@ -164,6 +164,16 @@ bitmap, and nothing in this project creates a Direct3D device or a DXGI swap cha
 asserts that against the executables' own import tables. What `d2d1.dll` does inside itself is
 Microsoft's business; the requirement here is that this project does not depend on Direct3D.
 
+`d2d1.dll` and `DWrite.dll` are not imported either. The two entry points this library needs,
+`D2D1CreateFactory` and `DWriteCreateFactory`, are resolved through `LoadLibrary` the first time a
+run actually builds that backend, so a host that paints through GDI+ never maps `d2d1.dll` at all
+-- `tests/test_no_d3d_imports.cpp` reads both executables' import tables, and the demo reports what
+a run really loaded with `--report-modules`. GDI+ pulls `DWrite.dll` in by itself as soon as it
+creates a font family (measured on Windows 11), so a page with text has that DLL in the process
+whichever backend drew it; what this project guarantees is that it does not ask for it. A machine
+without Direct2D is a backend that cannot be created, which `ofd_view_create` reports as
+`OFD_E_BACKEND_UNAVAILABLE` for a host that will fall back to GDI+.
+
 A backend that fails for good -- the surface is gone and cannot be rebuilt, or it cannot be made
 again -- is reported like any other failure that has no status to return it from: an
 `OFD_EVENT_ERROR`. There is no way to move a control to the other backend, and that is deliberate:
@@ -244,7 +254,10 @@ It also runs headless, which is what the smoke test drives:
 That opens the package, renders its first page to a PNG and exits with 0 (1 when the page
 cannot be opened or written, 2 for a command line it cannot read), without showing a window
 or a message box. It reports the backend it ended up with on stderr -- `ofdview_demo:
-backend gdiplus` -- so a wrapped or refused request is visible rather than silent.
+backend gdiplus` -- so a wrapped or refused request is visible rather than silent. Adding
+`--report-modules` lists which system DLLs the run really mapped, when the backend was built
+and again after the page was drawn (`ofdview_demo: rendered, d2d1.dll not loaded`), which is
+what the module guard in the suite reads.
 
 ## Known limitations
 

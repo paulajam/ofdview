@@ -297,6 +297,49 @@ TEST(demo_backend_flag_picks_the_backend) {
   }
 }
 
+// Which system DLLs the run actually mapped, on its own report (`--report-modules`). Direct2D is
+// reached through `LoadLibrary`, so a run that paints through GDI+ must not have mapped d2d1.dll
+// at any point -- neither when the backend was built nor after the page was drawn.
+//
+// DirectWrite is a weaker claim: this library only reaches it through LoadLibrary too, but GDI+
+// loads it on its own the moment a font family is created (measured on Windows 11), so a page with
+// text in it drags the DLL in whoever draws. Its absence from the *import table* is what the guard
+// in test_no_d3d_imports.cpp reads; here only the GDI+ run's d2d1.dll is asserted, and the D2D
+// run's DWrite is asserted as the proof that the on-demand load really happens.
+TEST(demo_reports_the_modules_it_loaded) {
+  const std::filesystem::path demo = demo_binary();
+  REQUIRE(!demo.empty());
+  TemporaryFile package(L".ofd");
+  package.write(ofd::test::make_page_ofd(kBlueRectPage));
+  const std::filesystem::path here = std::filesystem::temp_directory_path();
+
+  struct Case {
+    const wchar_t* flag;
+    const wchar_t* expected[4];
+  };
+  const Case cases[] = {
+      {L"--backend gdiplus",
+       {L"built, d2d1.dll not loaded", L"rendered, d2d1.dll not loaded",
+        L"built, DWrite.dll not loaded", L"rendered, gdiplus.dll loaded"}},
+      {L"--backend direct2d",
+       {L"rendered, d2d1.dll loaded", L"rendered, DWrite.dll loaded", L"built, gdiplus.dll loaded",
+        L"rendered, gdiplus.dll loaded"}},
+  };
+  for (const Case& one : cases) {
+    TemporaryFile png(L".png");
+    std::error_code ignored;
+    std::filesystem::remove(png.path(), ignored);
+    const std::wstring arguments = std::wstring(one.flag) + L" --report-modules --export-png \"" +
+                                   package.path().wstring() + L"\" \"" + png.path().wstring() +
+                                   L"\"";
+    const DemoRun run = run_demo(demo, arguments, here / "ofdview_demo_modules.err");
+    CHECK_EQ(run.exit_code, 0u);
+    for (const wchar_t* wanted : one.expected) {
+      CHECK(run.error_output.find(wanted) != std::wstring::npos);
+    }
+  }
+}
+
 TEST(demo_unknown_backend_is_a_usage_error) {
   // A name the demo does not know is a mistake the command line should report, not a quiet
   // fallback to AUTO: a run that asked for one rasteriser and got another is the one thing the

@@ -4,9 +4,16 @@
 #include <string>
 
 #include "render/d2d_renderer.hpp"  // RenderError
+#include "render/system_module.hpp"
 
 namespace ofd::render {
 namespace {
+
+// `D2D1CreateFactory` as d2d1.dll exports it. The function is resolved at run time rather than
+// linked, so a host that never creates this backend never maps the DLL (see system_module.hpp).
+using CreateFactoryFn = HRESULT(STDMETHODCALLTYPE*)(D2D1_FACTORY_TYPE factory_type, REFIID iid,
+                                                    const D2D1_FACTORY_OPTIONS* options,
+                                                    void** factory);
 
 [[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
   char code[16];
@@ -30,9 +37,14 @@ D2dFactory D2dFactory::create() {
   initialise_com_once();
 
   D2dFactory factory;
+  const auto create_factory =
+      reinterpret_cast<CreateFactoryFn>(system_proc(L"d2d1.dll", "D2D1CreateFactory"));
+  if (create_factory == nullptr) {
+    throw RenderError("Direct2D is not available (d2d1.dll could not be loaded)");
+  }
   const HRESULT hr =
-      ::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr,
-                          reinterpret_cast<void**>(factory.factory_.GetAddressOf()));
+      create_factory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr,
+                     reinterpret_cast<void**>(factory.factory_.GetAddressOf()));
   if (FAILED(hr)) {
     throw_hresult("Direct2D factory creation", hr);
   }

@@ -567,7 +567,13 @@ void draw_turned_glyphs(ID2D1RenderTarget* target, ID2D1Factory* factory, const 
     return;
   }
   const bool sideways = item.turn == 90 || item.turn == 270;
-  const D2D1::Matrix3x2F rotation = D2D1::Matrix3x2F::Rotation(static_cast<float>(item.turn));
+  // The rotation the turn names, written out rather than asked of `Matrix3x2F::Rotation`: that
+  // helper calls `D2D1MakeRotateMatrix` in d2d1.dll, and an import for a 2x2 matrix is a DLL this
+  // library only loads when a run really paints through Direct2D.
+  const float radians = static_cast<float>(item.turn) * 3.14159265358979323846f / 180.0f;
+  const float cos_turn = std::cos(radians);
+  const float sin_turn = std::sin(radians);
+  const D2D1::Matrix3x2F rotation(cos_turn, sin_turn, -sin_turn, cos_turn, 0.0f, 0.0f);
   const DWRITE_GLYPH_OFFSET no_offset{0.0f, 0.0f};
   float pen = 0.0f;
   for (UINT32 glyph = 0; glyph < glyphs.glyphCount; ++glyph) {

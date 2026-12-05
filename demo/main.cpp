@@ -6,8 +6,10 @@
 // The export mode is what the smoke test drives:
 //
 //   ofdview_demo.exe [--backend auto|direct2d|gdiplus] [<file.ofd>]
-//   ofdview_demo.exe [--backend ...] --export-png <in.ofd> <out.png> [page]
-//   (page is 1-based; without it the first page is exported; the run prints the backend it used)
+//   ofdview_demo.exe [--backend ...] [--report-modules] --export-png <in.ofd> <out.png> [page]
+//   (page is 1-based; without it the first page is exported; the run prints the backend it used,
+//    and with --report-modules what it actually loaded -- a GDI+ run must have loaded neither
+//    d2d1.dll nor DWrite.dll, which this library resolves at run time rather than imports)
 //
 // opens the package, renders its first page to a PNG and exits without showing a window or a
 // message box. That runs the whole chain -- the control's window and device, the package, the
@@ -636,11 +638,23 @@ int DemoApp::run() {
   return static_cast<int>(message.wParam);
 }
 
+// What the process has mapped so far, on stderr: the guard the module test reads. The two system
+// DLLs this library reaches through `LoadLibrary` (d2d1.dll, DWrite.dll) are printed beside GDI+,
+// which is linked the ordinary way -- so the report says both which rasteriser was built and which
+// DLLs the run actually pulled in.
+void report_loaded_modules(const wchar_t* when) {
+  const wchar_t* const modules[] = {L"d2d1.dll", L"DWrite.dll", L"gdiplus.dll"};
+  for (const wchar_t* module : modules) {
+    ::fwprintf(stderr, L"ofdview_demo: %ls %ls %ls\n", when, module,
+               ::GetModuleHandleW(module) != nullptr ? L"loaded" : L"not loaded");
+  }
+}
+
 // Opens `input`, renders its first page to `output` as a PNG and says whether it worked. Nothing
 // is shown and nothing is asked: this is the mode a script drives, and a modal box here would be
 // a process that never exits.
 int export_png(const std::wstring& input, const std::wstring& output, int page0,
-               ofd_backend requested) {
+               ofd_backend requested, bool report_modules) {
   MessageHost host;
   if (host.get() == nullptr) {
     return 1;
@@ -653,6 +667,9 @@ int export_png(const std::wstring& input, const std::wstring& output, int page0,
     // Which rasteriser drew the file, on the run's own report: a flag that asked for one backend
     // and got another is the thing this mode exists to show.
     ::fwprintf(stderr, L"ofdview_demo: backend %hs\n", backend_name(view.backend()));
+    if (report_modules) {
+      report_loaded_modules(L"built,");
+    }
     view.open(input.c_str());
     if (page0 > 0) {
       view.go_to_page(page0);
@@ -660,6 +677,13 @@ int export_png(const std::wstring& input, const std::wstring& output, int page0,
     // 100%: the export is the page, not the window a host happened to open it in.
     view.fit(OFD_FIT_ACTUAL);
     view.render_to_png(output.c_str());
+    // What the run really mapped, for the guard that reads it: the library reaches Direct2D
+    // through LoadLibrary, so a run that painted through GDI+ never maps it. (DirectWrite can
+    // arrive inside GDI+ itself: creating a `Gdiplus::FontFamily` loads it, measured here on
+    // Windows 11, so only its *static* import is a property of this library.)
+    if (report_modules) {
+      report_loaded_modules(L"rendered,");
+    }
   } catch (const std::exception& error) {
     // A command-line run has no window to put the reason in, and a demo that exits 1 in
     // silence is useless for exactly the case it is used for: a document that will not open.
@@ -687,6 +711,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
   std::wstring output;
   int export_page = 0;
   bool export_mode = false;
+  bool report_modules = false;
   ofd_backend requested = OFD_BACKEND_AUTO;
   for (std::size_t index = 1; index < arguments.size(); ++index) {
     if (arguments[index] == L"--backend") {
@@ -701,6 +726,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
       }
       requested = *parsed;
       ++index;
+    } else if (arguments[index] == L"--report-modules") {
+      report_modules = true;
     } else if (arguments[index] == L"--export-png") {
       if (index + 2 >= arguments.size()) {
         return 2;
@@ -723,7 +750,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
     if (input.empty() || output.empty()) {
       return 2;
     }
-    return export_png(input, output, export_page - 1, requested);
+    return export_png(input, output, export_page - 1, requested, report_modules);
   }
 
   DemoApp app(instance, requested);

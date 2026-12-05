@@ -159,6 +159,32 @@ TEST(the_executable_imports_no_direct3d) {
   }
 }
 
+// Direct2D and DirectWrite are reached through `LoadLibrary` the first time a run needs them, not
+// through the import table. A static import maps them into every process that links this library --
+// a host painting through GDI+ alone would pay for a rasteriser it never asked for, and for the
+// text engine behind it.
+TEST(the_executable_does_not_import_direct2d_or_directwrite) {
+  const std::vector<std::string> modules = imported_modules(current_executable());
+  REQUIRE(!modules.empty());
+  for (const std::string& module : modules) {
+    CHECK(module != "d2d1.dll");
+    CHECK(module != "dwrite.dll");
+  }
+}
+
+TEST(the_demo_does_not_import_direct2d_or_directwrite) {
+  const std::filesystem::path demo = current_executable().parent_path() / "ofdview_demo.exe";
+  if (!std::filesystem::exists(demo)) {
+    return;
+  }
+  const std::vector<std::string> modules = imported_modules(demo);
+  REQUIRE(!modules.empty());
+  for (const std::string& module : modules) {
+    CHECK(module != "d2d1.dll");
+    CHECK(module != "dwrite.dll");
+  }
+}
+
 TEST(the_demo_imports_no_direct3d) {
   // The demo links the same library and nothing else that draws: it is the executable a host
   // ships, so it is worth looking at separately.
