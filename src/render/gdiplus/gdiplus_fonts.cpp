@@ -164,20 +164,41 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   loaded->bytes.assign(bytes.begin(), bytes.end());
   // One collection per file: two subsets of one face report the same family name, and a face has
   // to be built from *this* file's collection to be that file at all.
-  loaded->collection = std::make_unique<Gdiplus::PrivateFontCollection>();
-  if (loaded->collection->AddMemoryFont(loaded->bytes.data(),
-                                        static_cast<INT>(loaded->bytes.size())) != Gdiplus::Ok) {
-    // A file GDI+ refuses is no registration at all: the family stays unknown, and the resolution
-    // chain answers for the run the way it does for any family the document did not ship.
-    return;
+  //
+  // GDI+ answers Ok and adds no family often enough to matter: measured on this machine at roughly
+  // one attempt in five for a file the process has already been handed, and occasionally for a file
+  // it has not. Nothing in the call tells the two apart, so the collection is simply built again --
+  // a fresh collection per attempt, because the empty one is not going to change its mind -- and the
+  // file is left to the chain only when every attempt comes back empty.
+  constexpr int kRegistrationAttempts = 4;
+  INT after = 0;
+  for (int attempt = 0; attempt < kRegistrationAttempts && after <= 0; ++attempt) {
+    loaded->collection = std::make_unique<Gdiplus::PrivateFontCollection>();
+    if (loaded->collection->AddMemoryFont(loaded->bytes.data(),
+                                          static_cast<INT>(loaded->bytes.size())) !=
+        Gdiplus::Ok) {
+      loaded->collection.reset();
+      continue;
+    }
+    after = loaded->collection->GetFamilyCount();
+    if (after <= 0) {
+      loaded->collection.reset();
+    }
   }
-  const INT after = loaded->collection->GetFamilyCount();
-  // The collection now reads the font out of `loaded->bytes`, so that copy has to stay alive for as
-  // long as the collection does -- whatever is learned about the file below. It is therefore recorded
-  // before anything can fail, and a file nothing could be learned about simply never answers a
-  // lookup.
+  // The registration is recorded whether or not GDI+ took the file, and its story ends there: a file
+  // refused after every attempt is not offered again, because a refusal that is retried on the next
+  // frame can turn into an acceptance on it -- the same document then draws its text in a substitute
+  // face for one frame and in its own face the next. The copy of the bytes has to stay alive for as
+  // long as the collection that reads them, which is why it is recorded before anything below can
+  // fail; a file that was refused records them too, so the next offer of it is a no-op.
   EmbeddedFont* const held = loaded.get();
   embedded_fonts_.push_back(std::move(loaded));
+  if (held->collection == nullptr) {
+    // A file GDI+ refuses -- or never takes, which looks the same from here -- leaves the family
+    // unknown, and the resolution chain answers for the run the way it does for any family the
+    // document did not ship.
+    return;
+  }
   // GDI gets the same pinned bytes as a memory font: the coverage check below selects faces through
   // GDI, and a font only the private collection holds is one GDI answers about with a substitute --
   // whose verdict then lands on the document's face, in both directions. A memory font wins the name

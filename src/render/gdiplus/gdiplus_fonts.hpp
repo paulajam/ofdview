@@ -104,6 +104,11 @@ class GdiPlusFonts {
   // fonts are missing, incomplete, or unable to draw what it puts them to.
   std::size_t degraded_count() const noexcept { return degraded_count_; }
 
+  // How many files have been offered and decided -- taken or refused. A file is decided once: GDI+
+  // can answer Ok and add no family, and a refusal retried on the next frame can become an
+  // acceptance on it, which would change a page's face between two paints of it.
+  std::size_t decided_files_for_testing() const noexcept { return embedded_fonts_.size(); }
+
  private:
   struct EmbeddedFont {
     // Every display-list position the file was offered at: the same file may be listed twice, and

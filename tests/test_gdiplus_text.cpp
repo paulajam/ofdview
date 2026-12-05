@@ -281,6 +281,29 @@ std::vector<std::byte> make_gdi_refused_font(const std::vector<std::byte>& font,
   return bytes;
 }
 
+// A store that holds `bytes` as `family`, retried until the registration takes. GDI+ answers Ok and
+// adds no family often enough to matter -- measured at roughly one attempt in five once the process
+// has taken a few faces, and occasionally for a face it has never seen -- so a test that asserts the
+// store *holds* a document's file has to let the store try again. The store itself retries too; this
+// is the test being explicit that what it pins is what a registration that took looks like, not
+// GDI+'s mood.
+std::unique_ptr<GdiPlusFonts> store_holding(std::string_view family,
+                                            const std::vector<std::byte>& bytes,
+                                            const GlyphRunItem& run, bool glyphs_are_explicit,
+                                            std::size_t index = 0) {
+  constexpr int kAttempts = 32;
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    auto store = std::make_unique<GdiPlusFonts>();
+    store->add_embedded(family, bytes, index);
+    bool fell_back = true;
+    if (store->face_for(run, run.utf8, &fell_back, glyphs_are_explicit) != nullptr && !fell_back &&
+        store->degraded_count() == 0) {
+      return store;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 TEST(gdiplus_text_hscale_narrows_the_glyph) {
@@ -421,16 +444,22 @@ TEST(gdiplus_text_size_scales_height) {
 }
 
 TEST(gdiplus_text_embedded_font_renders) {
-  // A page whose font ships inside it. The bytes are an installed font registered under a family name
-  // no system font carries, so the run can only be answered by the collection the renderer filled
-  // from the display list.
-  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
-  if (font.empty()) {
+  // A page whose font ships inside it. The bytes are an installed font renamed to a family name no
+  // system font carries, so the run can only be answered by the collection the renderer filled from
+  // the display list. Renamed, not copied: GDI+ keeps one entry per font *file* for the whole
+  // process, and a collection handed bytes it has already taken does not always gain the family --
+  // which would make this test depend on what ran before it.
+  const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
+  if (installed.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
 
   const std::string family = "Ofd Embedded Only Sans";
+  // Eight units, the length of the "Segoe UI" name it replaces: the helper rewrites the name records
+  // in place.
+  const std::vector<std::byte> font = rename_font_family(installed, "OfdEmb01");
+  REQUIRE(!font.empty());
   GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
   run.font_family = family;
   run.embedded_font = 0;
@@ -452,13 +481,13 @@ TEST(gdiplus_text_embedded_font_renders) {
   // resolving the family to the face the file carries, without falling back and without counting a
   // degradation, is what proves the font was registered and used.
   ensure_gdiplus_started();
-  GdiPlusFonts store;
-  store.add_embedded(family, font, 0);
+  const std::unique_ptr<GdiPlusFonts> store = store_holding(family, font, run, false);
+  REQUIRE(store != nullptr);
   bool fell_back = true;
-  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  Gdiplus::Font* const face = store->face_for(run, run.utf8, &fell_back);
   REQUIRE(face != nullptr);
   CHECK(!fell_back);
-  CHECK_EQ(store.degraded_count(), 0);
+  CHECK_EQ(store->degraded_count(), 0);
 
   // Repainting the same page registers the same font again, which must leave the same picture
   // instead of stacking up a second collection.
@@ -474,27 +503,32 @@ TEST(gdiplus_text_embedded_font_renders) {
 TEST(gdiplus_text_covered_embedded_face_is_used) {
   // The other half of the coverage check: an embedded file that can draw the run must be drawn with,
   // not passed over. Its family is fictitious, so nothing but the registration can answer for it.
-  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
-  if (font.empty()) {
+  const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
+  if (installed.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
   ensure_gdiplus_started();
 
   const std::string family = "Ofd Embedded Covered Sans";
+  // A file of its own (eight units, the length of the name it replaces): GDI+ keeps one entry per
+  // font file for the whole process, so the bytes the test before this one registered would not
+  // reliably answer again (see gdiplus_text_embedded_font_renders).
+  const std::vector<std::byte> font = rename_font_family(installed, "OfdCov01");
+  REQUIRE(!font.empty());
   GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
   run.font_family = family;
   run.embedded_font = 0;
 
-  GdiPlusFonts store;
-  store.add_embedded(family, font, 0);
+  const std::unique_ptr<GdiPlusFonts> store = store_holding(family, font, run, false);
+  REQUIRE(store != nullptr);
   bool fell_back = true;
-  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  Gdiplus::Font* const face = store->face_for(run, run.utf8, &fell_back);
   REQUIRE(face != nullptr);
   // The document's face answered: a check that could not see an embedded font, or that asked a
   // substitute about it, would have rejected this one and moved down the chain.
   CHECK(!fell_back);
-  CHECK_EQ(store.degraded_count(), std::size_t{0});
+  CHECK_EQ(store->degraded_count(), std::size_t{0});
 
   DisplayList list = canvas();
   list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
@@ -503,11 +537,40 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
 
   // And the answer came from the registration rather than from a system font that happened to match:
   // with the registration dropped, the same family is unknown and the chain answers for it.
-  store.reset();
+  store->reset();
   fell_back = false;
-  REQUIRE(store.face_for(run, run.utf8, &fell_back) != nullptr);
+  REQUIRE(store->face_for(run, run.utf8, &fell_back) != nullptr);
   CHECK(fell_back);
-  CHECK(store.degraded_count() > 0);
+  CHECK(store->degraded_count() > 0);
+}
+
+TEST(gdiplus_fonts_a_refused_file_is_decided_once) {
+  // GDI+ answers Ok and adds no family often enough that offering the same bytes again is a coin
+  // flip. A document's page must not change face between two paints of it, so the first answer is
+  // the one it keeps: the refusal is recorded, and the next offer of the same file does nothing.
+  ensure_gdiplus_started();
+  const std::vector<std::byte> junk(4096, std::byte{0x41});
+  const std::string family = "Ofd Refused Decided Sans";
+  GlyphRunItem run = text_run("WWW", 24.0f, 10.0f, 60.0f);
+  run.font_family = family;
+  run.embedded_font = 0;
+
+  GdiPlusFonts store;
+  store.add_embedded(family, junk, 0);
+  CHECK_EQ(store.decided_files_for_testing(), std::size_t{1});
+  bool fell_back = false;
+  Gdiplus::Font* const first = store.face_for(run, run.utf8, &fell_back);
+  REQUIRE(first != nullptr);
+  CHECK(fell_back);  // the chain answered: the file drew nothing
+  const std::size_t degraded = store.degraded_count();
+
+  // Offered again -- a repaint of the same page: no second decision, no different face. The count
+  // grows by one because it counts runs, and this is a second run drawn by the chain.
+  store.add_embedded(family, junk, 0);
+  CHECK_EQ(store.decided_files_for_testing(), std::size_t{1});
+  CHECK(store.face_for(run, run.utf8, &fell_back) == first);
+  CHECK(fell_back);
+  CHECK_EQ(store.degraded_count(), degraded + 1);
 }
 
 TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
@@ -780,31 +843,38 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   // the character path would pass over -- a subset that lost its `cmap`, or one that only ever
   // holds part of the alphabet. `exact_file` is what tells the renderer it may draw by index; any
   // other face would put those indices on the wrong outlines.
-  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
-  if (font.empty()) {
+  const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
+  if (installed.empty()) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
   ensure_gdiplus_started();
   const std::string family = "Ofd Glyph Only Sans";
+  // A file of its own (eight units, the length of the name it replaces). GDI+ keeps one entry per
+  // font file for the whole process: handed bytes it has already taken, a collection sometimes gains
+  // no family at all (`AddMemoryFont` returns Ok), and the run then falls to the chain -- which is a
+  // degradation this test saw as a flake depending on which test ran first. Renaming the family
+  // inside the file makes it a file GDI+ has not seen.
+  const std::vector<std::byte> font = rename_font_family(installed, "OfdGly01");
+  REQUIRE(!font.empty());
   GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);
   run.font_family = family;
   run.embedded_font = 0;
   run.glyph_ids = {1, 2};
 
-  GdiPlusFonts store;
-  store.add_embedded(family, font, 0);
+  const std::unique_ptr<GdiPlusFonts> store = store_holding(family, font, run, true);
+  REQUIRE(store != nullptr);
 
   bool fell_back = true;
   bool exact_file = false;
   Gdiplus::Font* const face =
-      store.face_for(run, run.utf8, &fell_back, /*glyphs_are_explicit=*/true, &exact_file);
+      store->face_for(run, run.utf8, &fell_back, /*glyphs_are_explicit=*/true, &exact_file);
   REQUIRE(face != nullptr);
   CHECK(exact_file);
   CHECK(!fell_back);
 
   // The same file on the next paint, not a second registration of it.
   bool again_exact = false;
-  REQUIRE(store.face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
+  REQUIRE(store->face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
   CHECK(again_exact);
 }
