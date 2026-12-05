@@ -324,14 +324,19 @@ Paint text_fill(pugi::xml_node n, const DrawParamRes* draw_param, const Resource
   return Paint{};
 }
 
-TextCode parse_text_code(pugi::xml_node n) {
+TextCode parse_text_code(pugi::xml_node n, float& x, float& y) {
   TextCode code;
   // Whitespace is part of the run: OFD's TextCode is `xs:string`, which preserves it, and a run
   // written as " AI " has an advance for the leading and trailing space in `DeltaX`. Trimming it
   // would apply the space's advance to the first real character, shifting the whole run.
   code.text = xml::text_exact(n);
-  read_real_attr(n, "X", code.x);
-  read_real_attr(n, "Y", code.y);
+  // 表 46: an X or a Y the code leaves out is the one the code before it carried -- a block of
+  // text writes one code per row, each naming only the coordinate that moved. `x` and `y` are the
+  // running values, so a read that finds nothing leaves them at the code before.
+  read_real_attr(n, "X", x);
+  read_real_attr(n, "Y", y);
+  code.x = x;
+  code.y = y;
   // A list with one dropped entry would shift every later glyph, so an unusable DeltaX is
   // reported as no list at all and the layout layer falls back to font metrics.
   const std::optional<std::string_view> delta = xml::attr(n, "DeltaX");
@@ -471,8 +476,10 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
   }
   text.ctm = ctm_of(n);
   read_cg_transforms(n, text);
+  float x = 0.0f;
+  float y = 0.0f;
   for (const pugi::xml_node code : xml::children(n, xml::kOfdNs, "TextCode")) {
-    text.codes.push_back(parse_text_code(code));
+    text.codes.push_back(parse_text_code(code, x, y));
   }
   return text;
 }

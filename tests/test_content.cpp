@@ -179,6 +179,41 @@ TEST(content_parses_multiple_textcodes) {
   CHECK(second->codes[0].delta_x_mm.empty());
 }
 
+TEST(content_textcode_takes_the_x_and_y_it_leaves_out) {
+  // 表 46: “当 X 不出现，则采用上一个 TextCode 的 X 值”，Y 同。A block of text is written as one
+  // code per line, each carrying only the coordinate that moved -- so a code that leaves X out
+  // starts where the code before it started, not at the object's corner.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"3\" Y=\"5\">ab</ofd:TextCode>"
+      "<ofd:TextCode Y=\"9\">cd</ofd:TextCode>"
+      "<ofd:TextCode>ef</ofd:TextCode>"
+      "<ofd:TextCode X=\"7\">gh</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  REQUIRE(text->codes.size() == std::size_t{4});
+
+  CHECK_EQ(text->codes[0].x, 3.0f);
+  CHECK_EQ(text->codes[0].y, 5.0f);
+  // Only Y moved, so the new row starts at the column the row above started at.
+  CHECK_EQ(text->codes[1].x, 3.0f);
+  CHECK_EQ(text->codes[1].y, 9.0f);
+  // Neither attribute: both come from the code before it.
+  CHECK_EQ(text->codes[2].x, 3.0f);
+  CHECK_EQ(text->codes[2].y, 9.0f);
+  // Only X moved: the row stays where the code before it put it.
+  CHECK_EQ(text->codes[3].x, 7.0f);
+  CHECK_EQ(text->codes[3].y, 9.0f);
+}
+
 TEST(content_path_without_a_colour_is_stroked_in_the_default_ink) {
   // Real e-invoices lean on this: the circled symbol before a capital amount is a PathObject
   // with geometry, a LineWidth and no colour at all, and every reader draws it. Losing it
