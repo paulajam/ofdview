@@ -210,8 +210,13 @@ struct ImageItem {
 // Pushes a clip region bounded by `segs`; the matching ClipPopItem, after the items it
 // clips, pops it. The two always come in pairs.
 struct ClipItem {
+  // Every path area of the clip, in one geometry: two contours under one winding rule are the
+  // union 8.4 asks for, which nested clips (one per area) would not be.
   std::vector<PathSeg> segs;
   bool even_odd{false};
+  // The areas the document wrote as a text object: the region is the outline of their glyphs, which
+  // only a renderer can build. Their contours join the paths above the same way.
+  std::vector<GlyphRunItem> texts;
 };
 
 struct ClipPopItem {};

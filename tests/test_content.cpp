@@ -1036,9 +1036,9 @@ TEST(content_parses_object_clips) {
       "<ofd:Path Boundary=\"0 0 10.722 7.803\" Rule=\"Even-Odd\" CTM=\"2 0 0 2 1 1\">"
       "<ofd:AbbreviatedData>M 0 7.803 L 10.722 3.902 L 0 0 C</ofd:AbbreviatedData>"
       "</ofd:Path></ofd:Area></ofd:Clip>"
-      // A text area is not geometry this build can make, so the clip contributes nothing.
-      "<ofd:Clip><ofd:Area><ofd:Text Boundary=\"0 0 1 1\" Font=\"9\" Size=\"1\"/>"
-      "</ofd:Area></ofd:Clip>"
+      // 8.4 lets an area be a text object: the region is the outline of its glyphs.
+      "<ofd:Clip><ofd:Area><ofd:Text Boundary=\"0 0 1 1\" Font=\"9\" Size=\"1\">"
+      "<ofd:TextCode X=\"0\" Y=\"1\">A</ofd:TextCode></ofd:Text></ofd:Area></ofd:Clip>"
       "</ofd:Clips>"
       "</ofd:PathObject>"
       "</ofd:Layer>");
@@ -1047,14 +1047,23 @@ TEST(content_parses_object_clips) {
   const ofd::PageContent page = ofd::parse_content(root);
   const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(path != nullptr);
-  REQUIRE(path->clips.size() == std::size_t{1});
+  REQUIRE(path->clips.size() == std::size_t{2});
   const ofd::ClipArea& area = path->clips.front();
-  CHECK_EQ(area.data, std::string("M 0 7.803 L 10.722 3.902 L 0 0 C"));
-  CHECK_EQ(area.boundary.w, 10.722f);
-  CHECK_EQ(area.boundary.h, 7.803f);
-  CHECK(area.even_odd);
-  REQUIRE(area.area_ctm.has_value());
-  CHECK_EQ(area.area_ctm->a, 0.3528f);
+  REQUIRE(area.paths.size() == std::size_t{1});
+  CHECK_EQ(area.paths.front().data, std::string("M 0 7.803 L 10.722 3.902 L 0 0 C"));
+  CHECK_EQ(area.paths.front().boundary.w, 10.722f);
+  CHECK_EQ(area.paths.front().boundary.h, 7.803f);
+  CHECK(area.paths.front().even_odd);
+  REQUIRE(area.paths.front().area_ctm.has_value());
+  CHECK_EQ(area.paths.front().area_ctm->a, 0.3528f);
+
+  // The second clip is the one written as text: its area kept as the run of glyphs it names.
+  const ofd::ClipArea& text_clip = path->clips[1];
+  CHECK(text_clip.paths.empty());
+  REQUIRE(text_clip.texts.size() == std::size_t{1});
+  CHECK_EQ(text_clip.texts.front().font_id, std::string("9"));
+  REQUIRE(text_clip.texts.front().codes.size() == std::size_t{1});
+  CHECK_EQ(text_clip.texts.front().codes.front().text, std::string("A"));
 }
 
 // The same clip written the way GB/T 33190 writes it, and the way the documents in the wild carry
@@ -1080,9 +1089,11 @@ TEST(content_parses_object_clips_written_as_path_objects) {
   const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
   REQUIRE(path != nullptr);
   REQUIRE(path->clips.size() == std::size_t{1});
-  CHECK_EQ(path->clips.front().data, std::string("M 40 3 B 51.8 3 61.6 10.5 61.6 17 C"));
-  CHECK_EQ(path->clips.front().boundary.w, 80.0f);
-  CHECK_EQ(path->clips.front().boundary.h, 34.0f);
+  REQUIRE(path->clips.front().paths.size() == std::size_t{1});
+  CHECK_EQ(path->clips.front().paths.front().data,
+           std::string("M 40 3 B 51.8 3 61.6 10.5 61.6 17 C"));
+  CHECK_EQ(path->clips.front().paths.front().boundary.w, 80.0f);
+  CHECK_EQ(path->clips.front().paths.front().boundary.h, 34.0f);
 }
 
 // A vertical label says so on the object: `ReadDirection="1"` sets its characters one per row

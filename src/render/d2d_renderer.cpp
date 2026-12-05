@@ -78,19 +78,11 @@ D2D1_POINT_2F point_at(const PathSeg& seg, int index, const D2D1::Matrix3x2F& tr
   return transform.TransformPoint(D2D1::Point2F(seg.x[index], seg.x[index + 1]));
 }
 
-// Builds the item's segments as one geometry, with `transform` folded into the points so
-// the geometry is already in page DIP. Figures that the item leaves open stay open -- the
-// fill rule closes them implicitly when filled, and a stroke correctly leaves them open.
-ComPtr<ID2D1PathGeometry> build_geometry(ID2D1Factory* factory,
-                                         const std::vector<PathSeg>& segs,
-                                         const D2D1::Matrix3x2F& transform, bool even_odd) {
-  ComPtr<ID2D1PathGeometry> geometry;
-  check(factory->CreatePathGeometry(geometry.GetAddressOf()),
-        "ID2D1Factory::CreatePathGeometry");
-  ComPtr<ID2D1GeometrySink> sink;
-  check(geometry->Open(&sink), "ID2D1PathGeometry::Open");
-  sink->SetFillMode(even_odd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
-
+// Appends the item's segments to `sink`, with `transform` folded into the points so they are
+// already in page DIP. Figures that the item leaves open stay open -- the fill rule closes them
+// implicitly when filled, and a stroke correctly leaves them open.
+void add_figures(ID2D1GeometrySink* sink, const std::vector<PathSeg>& segs,
+                 const D2D1::Matrix3x2F& transform) {
   bool figure_open = false;
   for (const PathSeg& seg : segs) {
     switch (seg.kind) {
@@ -133,6 +125,19 @@ ComPtr<ID2D1PathGeometry> build_geometry(ID2D1Factory* factory,
   if (figure_open) {
     sink->EndFigure(D2D1_FIGURE_END_OPEN);
   }
+}
+
+// Builds the item's segments as one geometry, in page DIP.
+ComPtr<ID2D1PathGeometry> build_geometry(ID2D1Factory* factory,
+                                         const std::vector<PathSeg>& segs,
+                                         const D2D1::Matrix3x2F& transform, bool even_odd) {
+  ComPtr<ID2D1PathGeometry> geometry;
+  check(factory->CreatePathGeometry(geometry.GetAddressOf()),
+        "ID2D1Factory::CreatePathGeometry");
+  ComPtr<ID2D1GeometrySink> sink;
+  check(geometry->Open(&sink), "ID2D1PathGeometry::Open");
+  sink->SetFillMode(even_odd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+  add_figures(sink.Get(), segs, transform);
   check(sink->Close(), "ID2D1GeometrySink::Close");
   return geometry;
 }
@@ -397,26 +402,149 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const DisplayLi
   }
 }
 
+// A geometry sink that moves every point through `transform` and hands it on. Direct2D has no
+// transform on a sink and a glyph run's outline arrives as figures, so this is what places one
+// area's ink where the text would be drawn.
+class PlacingSink final : public ID2D1SimplifiedGeometrySink {
+ public:
+  PlacingSink(ID2D1SimplifiedGeometrySink* target, const D2D1_MATRIX_3X2_F& transform)
+      : target_(target), transform_(transform) {
+    target_->AddRef();
+  }
+  PlacingSink(const PlacingSink&) = delete;
+  PlacingSink& operator=(const PlacingSink&) = delete;
+
+  void STDMETHODCALLTYPE SetFillMode(D2D1_FILL_MODE) override {}
+  void STDMETHODCALLTYPE SetSegmentFlags(D2D1_PATH_SEGMENT) override {}
+  void STDMETHODCALLTYPE BeginFigure(D2D1_POINT_2F point, D2D1_FIGURE_BEGIN fill) override {
+    target_->BeginFigure(Place(point), fill);
+  }
+  void STDMETHODCALLTYPE AddLines(const D2D1_POINT_2F* points, UINT32 count) override {
+    std::vector<D2D1_POINT_2F> placed(count);
+    for (UINT32 index = 0; index < count; ++index) {
+      placed[index] = Place(points[index]);
+    }
+    target_->AddLines(placed.data(), count);
+  }
+  void STDMETHODCALLTYPE AddBeziers(const D2D1_BEZIER_SEGMENT* beziers, UINT32 count) override {
+    std::vector<D2D1_BEZIER_SEGMENT> placed(count);
+    for (UINT32 index = 0; index < count; ++index) {
+      placed[index].point1 = Place(beziers[index].point1);
+      placed[index].point2 = Place(beziers[index].point2);
+      placed[index].point3 = Place(beziers[index].point3);
+    }
+    target_->AddBeziers(placed.data(), count);
+  }
+  void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END end) override { target_->EndFigure(end); }
+  HRESULT STDMETHODCALLTYPE Close() override { return S_OK; }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    if (out == nullptr) {
+      return E_POINTER;
+    }
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(ID2D1SimplifiedGeometrySink)) {
+      *out = static_cast<ID2D1SimplifiedGeometrySink*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = --references_;
+    if (left == 0) {
+      delete this;
+    }
+    return left;
+  }
+
+ private:
+  D2D1_POINT_2F Place(D2D1_POINT_2F point) const noexcept {
+    return D2D1::Point2F(point.x * transform_._11 + point.y * transform_._21 + transform_._31,
+                         point.x * transform_._12 + point.y * transform_._22 + transform_._32);
+  }
+
+  ID2D1SimplifiedGeometrySink* target_;
+  D2D1_MATRIX_3X2_F transform_;
+  ULONG references_{1};
+};
+
+// The glyph outlines of one text area, in page DIP: 8.4 lets an `Area` be a text object, and the
+// region it makes is the ink of its letters. Each glyph is asked for on its own so that the run's
+// advances, offsets and residual transform place it exactly where the painted text would be.
+void append_text_outline(ID2D1SimplifiedGeometrySink* sink, FontProvider& fonts,
+                         const GlyphRunItem& run) {
+  if (run.utf8.empty() || !(run.size_dip > 0.0f)) {
+    return;
+  }
+  float hscale = std::isfinite(run.hscale) && run.hscale > 0.0f ? run.hscale : 1.0f;
+  if (hscale > 8.0f) {
+    hscale = 8.0f;
+  }
+  const D2D1::Matrix3x2F place =
+      D2D1::Matrix3x2F::Translation(-run.origin_x, -run.origin_y) *
+      D2D1::Matrix3x2F::Scale(hscale, 1.0f) * matrix_from(run.transform) *
+      D2D1::Matrix3x2F::Translation(run.origin_x, run.origin_y);
+  const ShapedRun shaped = fonts.shape(run);
+  const DWRITE_GLYPH_OFFSET no_offset{0.0f, 0.0f};
+  for (const ShapedSegment& segment : shaped.segments) {
+    if (segment.face == nullptr || segment.glyph_indices.empty() ||
+        segment.glyph_advances.size() != segment.glyph_indices.size()) {
+      continue;
+    }
+    float pen = 0.0f;
+    for (std::size_t glyph = 0; glyph < segment.glyph_indices.size(); ++glyph) {
+      const DWRITE_GLYPH_OFFSET offset =
+          glyph < segment.glyph_offsets.size() ? segment.glyph_offsets[glyph] : no_offset;
+      const float glyph_x = run.origin_x + pen + offset.advanceOffset;
+      const float glyph_y = run.origin_y - offset.ascenderOffset;
+      const float advance = segment.glyph_advances[glyph];
+      PlacingSink placed(sink, D2D1::Matrix3x2F::Translation(glyph_x, glyph_y) * place);
+      static_cast<void>(segment.face->GetGlyphRunOutline(
+          segment.em_dip, segment.glyph_indices.data() + glyph, &advance, &no_offset, 1, FALSE,
+          FALSE, &placed));
+      pen += advance;
+    }
+  }
+}
+
 // Pushes one clip as a layer masked by the item's geometry, which is what lets a clip be any
 // shape rather than a rectangle. Records the layer so a later pop, or the end of the list,
-// can pop it again.
+// can pop it again. 8.4 makes the region the union of its areas, so a path area and a text area
+// are two sets of contours of one geometry rather than two clips.
 void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem& item,
-               std::vector<ComPtr<ID2D1Layer>>& layers) {
+               FontProvider& fonts, std::vector<ComPtr<ID2D1Layer>>& layers) {
   ComPtr<ID2D1Layer> layer;
   check(target->CreateLayer(layer.GetAddressOf()), "ID2D1RenderTarget::CreateLayer");
 
-  // A clip is the boundary its content must stay inside, so a clip whose geometry cannot
-  // be built -- empty, or carrying a coordinate no rasteriser should see -- becomes an
-  // empty mask that paints nothing. A null geometricMask would do the opposite: the layer
-  // would show the content unclipped, which is the one answer a clip must never give.
-  const bool usable = !item.segs.empty() && all_finite(item.segs);
-  const std::vector<PathSeg> no_segs;
-  const ComPtr<ID2D1PathGeometry> mask =
-      build_geometry(factory, usable ? item.segs : no_segs, D2D1::Matrix3x2F::Identity(),
-                     item.even_odd);
+  // A clip is the boundary its content must stay inside, so a clip whose geometry cannot be built --
+  // empty, or carrying a coordinate no rasteriser should see -- becomes an empty mask that paints
+  // nothing. A null geometricMask would do the opposite: the layer would show the content
+  // unclipped, which is the one answer a clip must never give.
+  const bool paths_usable = !item.segs.empty() && all_finite(item.segs);
+  ComPtr<ID2D1PathGeometry> mask_geometry;
+  ComPtr<ID2D1GeometrySink> sink;
+  if (SUCCEEDED(factory->CreatePathGeometry(mask_geometry.GetAddressOf())) &&
+      SUCCEEDED(mask_geometry->Open(sink.GetAddressOf()))) {
+    // A union of contours is what a winding rule fills; an even-odd region would punch out the
+    // overlap between two areas, which is not a union.
+    sink->SetFillMode(item.even_odd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+    if (paths_usable) {
+      add_figures(sink.Get(), item.segs, D2D1::Matrix3x2F::Identity());
+    }
+    for (const GlyphRunItem& run : item.texts) {
+      append_text_outline(sink.Get(), fonts, run);
+    }
+    if (FAILED(sink->Close())) {
+      mask_geometry.Reset();
+    }
+  } else {
+    mask_geometry.Reset();
+  }
 
   D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters();
-  parameters.geometricMask = mask.Get();
+  parameters.geometricMask = mask_geometry.Get();
   parameters.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
   parameters.opacity = 1.0f;
   // PushLayer reports nothing, so a failure here surfaces at the EndDraw the caller owns.
@@ -756,7 +884,7 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
         draw_text(target, *fonts_, list, *run);
       }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
-      push_clip(target, factory, *clip, layers);
+      push_clip(target, factory, *clip, *fonts_, layers);
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       if (images_ != nullptr) {
         draw_image(target, *images_, list, *image);

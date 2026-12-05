@@ -170,36 +170,66 @@ pugi::xml_node clip_area_path(pugi::xml_node area) {
   return path;
 }
 
-// An object's `ofd:Clips`: one region per `ofd:Clip`, and a `Clip` whose areas this build cannot
-// turn into geometry -- a text area, or a path with no data -- contributes nothing rather than
-// clipping the object away. Several areas in one `Clip` are a union; the first that carries a
-// path is the region used, which is what every document seen so far writes.
-void read_clips(pugi::xml_node n, std::vector<ClipArea>& out) {
+// The text object a `Clip` area names (8.4 and 表 33: an area is "一个图形对象或文字对象"). Declared
+// here because a text area is parsed exactly as a text object is, and the object parser below asks
+// this layer for its own clips.
+TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
+                             const DrawParamRes* inherited);
+
+// The glyph outline a text area names, without the fields a region that is never painted has no
+// use for.
+ClipText clip_text_of(const TextObject& text) {
+  ClipText clip;
+  clip.font_id = text.font_id;
+  clip.boundary = text.boundary;
+  clip.has_boundary = text.has_boundary;
+  clip.size_mm = text.size_mm;
+  clip.weight = text.weight;
+  clip.italic = text.italic;
+  clip.hscale = text.hscale;
+  clip.read_direction = text.read_direction;
+  clip.char_direction = text.char_direction;
+  clip.ctm = text.ctm;
+  clip.codes = text.codes;
+  clip.glyph_maps = text.glyph_maps;
+  return clip;
+}
+
+// One object's `ofd:Clips`. 8.4: "一个裁剪区可由多个分路径(Area)组成，最终的裁剪范围是各个分路径的并集"
+// -- every area of a `Clip` adds to that clip's region, so all of them are kept: taking only the
+// first left the region short, and ignoring a text area dropped it altogether.
+void read_clips(pugi::xml_node n, const ResourceSet& resources, const DrawParamRes* inherited,
+                std::vector<ClipArea>& out) {
   const pugi::xml_node clips = xml::child(n, xml::kOfdNs, "Clips");
   if (!clips) {
     return;
   }
   for (const pugi::xml_node clip : xml::children(clips, xml::kOfdNs, "Clip")) {
+    ClipArea parsed;
     for (const pugi::xml_node area : xml::children(clip, xml::kOfdNs, "Area")) {
-      const pugi::xml_node path = clip_area_path(area);
-      if (!path) {
+      if (const pugi::xml_node path = clip_area_path(area)) {
+        ClipArea::Area entry;
+        entry.data = attr_string(path, "Data");
+        if (entry.data.empty()) {
+          entry.data = xml::text(xml::child(path, xml::kOfdNs, "AbbreviatedData"));
+        }
+        if (entry.data.empty()) {
+          continue;
+        }
+        entry.boundary = boundary_of(path).value_or(BBox{});
+        entry.area_ctm = ctm_of(area);
+        const std::optional<std::string_view> rule = xml::attr(path, "Rule");
+        entry.even_odd =
+            rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
+        parsed.paths.push_back(std::move(entry));
         continue;
       }
-      ClipArea parsed;
-      parsed.data = attr_string(path, "Data");
-      if (parsed.data.empty()) {
-        parsed.data = xml::text(xml::child(path, xml::kOfdNs, "AbbreviatedData"));
+      if (const pugi::xml_node text = xml::child(area, xml::kOfdNs, "Text")) {
+        parsed.texts.push_back(clip_text_of(parse_text_object(text, resources, inherited)));
       }
-      if (parsed.data.empty()) {
-        continue;
-      }
-      parsed.boundary = boundary_of(path).value_or(BBox{});
-      parsed.area_ctm = ctm_of(area);
-      const std::optional<std::string_view> rule = xml::attr(path, "Rule");
-      parsed.even_odd =
-          rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
+    }
+    if (!parsed.paths.empty() || !parsed.texts.empty()) {
       out.push_back(std::move(parsed));
-      break;
     }
   }
 }
@@ -612,7 +642,7 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
       hscale <= 8.0f) {
     text.hscale = hscale;
   }
-  read_clips(n, text.clips);
+  read_clips(n, resources, draw_param, text.clips);
   int alpha = 0;
   const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
   if (alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
@@ -712,12 +742,12 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
   // `Rule` chooses the fill rule; `NonZero` is the default and `Even-Odd` the other value.
   const std::optional<std::string_view> rule = xml::attr(n, "Rule");
   path.even_odd = rule && (ascii_iequals(*rule, "Even-Odd") || ascii_iequals(*rule, "EvenOdd"));
-  read_clips(n, path.clips);
+  read_clips(n, resources, draw_param, path.clips);
   path.ctm = ctm_of(n);
   return path;
 }
 
-ImageObject parse_image_object(pugi::xml_node n) {
+ImageObject parse_image_object(pugi::xml_node n, const ResourceSet& resources) {
   ImageObject image;
   image.id = attr_string(n, "ID");
   image.resource_id = attr_string(n, "ResourceID");
@@ -731,7 +761,7 @@ ImageObject parse_image_object(pugi::xml_node n) {
     image.alpha = alpha;
   }
   image.ctm = ctm_of(n);
-  read_clips(n, image.clips);
+  read_clips(n, resources, nullptr, image.clips);
   return image;
 }
 
@@ -785,7 +815,7 @@ void collect_objects(pugi::xml_node parent, std::vector<ContentObject>& objects,
     } else if (local == "PathObject") {
       objects.emplace_back(parse_path_object(child, resources, inherited));
     } else if (local == "ImageObject") {
-      objects.emplace_back(parse_image_object(child));
+      objects.emplace_back(parse_image_object(child, resources));
     } else if (local == "CompositeObject") {
       objects.emplace_back(std::make_shared<CompositeObject>(
           parse_composite_object(child, inherited, resources, depth + 1)));
@@ -801,7 +831,7 @@ CompositeObject parse_composite_object(pugi::xml_node n, const DrawParamRes* inh
   composite.has_boundary = boundary.has_value();
   composite.boundary = boundary.value_or(BBox{});
   composite.ctm = ctm_of(n);
-  read_clips(n, composite.clips);
+  read_clips(n, resources, inherited, composite.clips);
   // A composite's own `DrawParam` is what its children inherit, the way a layer's is.
   const DrawParamRes* const child_inherited = object_draw_param(n, resources, inherited);
   if (depth < kMaxContainerDepth) {

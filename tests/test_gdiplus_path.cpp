@@ -333,6 +333,51 @@ TEST(gdiplus_clip_hides_outside_content) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
 }
 
+TEST(gdiplus_clip_areas_are_a_union) {
+  // 8.4: "最终的裁剪范围是各个分路径的并集" -- the areas of one clip add up. Two rectangles that
+  // overlap therefore cover the whole span, where even-odd would punch the overlap out.
+  DisplayList list = canvas();
+  ClipItem clip;
+  clip.segs = rect_segs(20, 20, 60, 80);
+  for (const ofd::PathSeg& seg : rect_segs(40, 20, 80, 80)) {
+    clip.segs.push_back(seg);
+  }
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 100, 100, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render(list);
+
+  CHECK(is_red(bitmap, 30, 50));
+  CHECK(is_red(bitmap, 50, 50));
+  CHECK(is_red(bitmap, 70, 50));
+  CHECK(is_white(bitmap, 10, 50));
+  CHECK(is_white(bitmap, 90, 50));
+}
+
+TEST(gdiplus_clip_cuts_to_the_glyphs_of_a_text_area) {
+  // 8.4 and 表 33: an area may be a text object, and the region is the outline of its glyphs.
+  DisplayList list = canvas(200.0f, 100.0f);
+  ClipItem clip;
+  ofd::GlyphRunItem run;
+  run.font_family = "Segoe UI";
+  run.size_dip = 80.0f;
+  run.utf8 = "I";
+  run.origin_x = 30.0f;
+  run.origin_y = 90.0f;
+  clip.texts.push_back(run);
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 200.0f, 100.0f, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render(list);
+
+  CHECK(is_red(bitmap, 40, 50));
+  CHECK(is_white(bitmap, 5, 50));
+  CHECK(is_white(bitmap, 150, 50));
+  CHECK(is_white(bitmap, 40, 5));
+}
+
 TEST(gdiplus_bad_path_is_skipped_not_fatal) {
   // A coordinate no rasteriser should see drops that item and nothing else: the good rectangle
   // after it still paints, so the page never comes back blank.

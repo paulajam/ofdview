@@ -85,6 +85,16 @@ bool near(float actual, float expected) {
   return std::fabs(static_cast<double>(actual) - static_cast<double>(expected)) <= 1e-3;
 }
 
+// A clip region with one path area, spelled the way the model holds it.
+ofd::ClipArea clip_area_of(std::string data, BBox boundary = BBox{}) {
+  ofd::ClipArea clip;
+  ofd::ClipArea::Area area;
+  area.data = std::move(data);
+  area.boundary = boundary;
+  clip.paths.push_back(std::move(area));
+  return clip;
+}
+
 }  // namespace
 
 TEST(layout_path_gradient_index_points_at_its_ramp) {
@@ -113,12 +123,14 @@ TEST(layout_object_clips_bracket_the_object) {
   PathObject square = path_object("M 0 0 L 10.722 0 L 10.722 7.803 L 0 7.803");
   square.boundary = BBox{296.2176f, 94.7014f, 3.7825f, 2.7527f};
   ofd::ClipArea clip;
-  clip.data = "M 0 7.803 L 10.722 3.902 L 0 0 C";
-  clip.boundary = BBox{0.0f, 0.0f, 10.722f, 7.803f};
+  ofd::ClipArea::Area area;
+  area.data = "M 0 7.803 L 10.722 3.902 L 0 0 C";
+  area.boundary = BBox{0.0f, 0.0f, 10.722f, 7.803f};
   ofd::Matrix area_ctm;
   area_ctm.a = 0.3528f;
   area_ctm.d = 0.3528f;
-  clip.area_ctm = area_ctm;
+  area.area_ctm = area_ctm;
+  clip.paths.push_back(area);
   square.clips.push_back(clip);
 
   const DisplayList list = layout_objects({ContentObject{square}});
@@ -140,13 +152,8 @@ TEST(layout_object_clips_bracket_the_object) {
 // Two `ofd:Clip` elements restrict the object twice, so they nest: push, push, paint, pop, pop.
 TEST(layout_two_object_clips_nest) {
   PathObject square = path_object("M 0 0 L 10 0 L 10 10 L 0 10");
-  ofd::ClipArea first;
-  first.data = "M 0 0 L 10 0 L 10 10 L 0 10";
-  first.boundary = BBox{0.0f, 0.0f, 10.0f, 10.0f};
-  ofd::ClipArea second;
-  second.data = "M 0 0 L 5 0 L 5 5 L 0 5";
-  second.boundary = BBox{0.0f, 0.0f, 5.0f, 5.0f};
-  square.clips = {first, second};
+  square.clips = {clip_area_of("M 0 0 L 10 0 L 10 10 L 0 10", BBox{0.0f, 0.0f, 10.0f, 10.0f}),
+                  clip_area_of("M 0 0 L 5 0 L 5 5 L 0 5", BBox{0.0f, 0.0f, 5.0f, 5.0f})};
 
   const DisplayList list = layout_objects({ContentObject{square}});
   REQUIRE(list.items.size() == std::size_t{5});
@@ -671,10 +678,9 @@ TEST(layout_object_clip_keeps_the_path_as_written) {
   // plain rectangle.
   PathObject object = path_object("M 0 0 L 80 0 L 80 34 L 0 34 C");
   object.boundary = BBox{15.0f, 162.0f, 80.0f, 34.0f};
-  ofd::ClipArea area;
-  area.data = "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C";
-  area.boundary = BBox{0.0f, 0.0f, 80.0f, 34.0f};
-  object.clips.push_back(std::move(area));
+  object.clips.push_back(clip_area_of(
+      "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C",
+      BBox{0.0f, 0.0f, 80.0f, 34.0f}));
 
   const DisplayList list = layout_objects({object});
   REQUIRE(list.items.size() == std::size_t{3});
@@ -692,10 +698,9 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
   // a clip pair around the object it was written on, or the object paints whole.
   PathObject object = path_object("M 0 0 L 80 0 L 80 34 L 0 34 C");
   object.boundary = BBox{15.0f, 162.0f, 80.0f, 34.0f};
-  ofd::ClipArea area;
-  area.data = "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C";
-  area.boundary = BBox{0.0f, 0.0f, 80.0f, 34.0f};
-  object.clips.push_back(std::move(area));
+  object.clips.push_back(clip_area_of(
+      "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C",
+      BBox{0.0f, 0.0f, 80.0f, 34.0f}));
 
   const DisplayList list = layout_objects({object});
   REQUIRE(list.items.size() == std::size_t{3});
@@ -1053,8 +1058,7 @@ TEST(layout_composite_clip_turns_with_its_group) {
   turn.d = 0.0f;
   turn.e = 100.0f;
   turn.f = 0.0f;
-  ofd::ClipArea area;
-  area.data = "M 0 0 L 10 0 L 10 10 C";
+  ofd::ClipArea area = clip_area_of("M 0 0 L 10 0 L 10 10 C");
   const auto group = composite_object(BBox{20.0f, 30.0f, 50.0f, 50.0f}, {child}, turn);
   group->clips.push_back(area);
 

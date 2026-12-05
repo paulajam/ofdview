@@ -23,24 +23,6 @@
 
 namespace ofd {
 
-// One of an object's `ofd:Clip` regions: a path and the frame it is drawn in.
-//
-// A document that wants a shape it cannot draw with one path paints a simpler one and clips it:
-// the tree marker on a timeline is a square clipped to a circle, and the arrow at the end of it
-// a square clipped to a triangle. Ignoring the clip shows the square.
-//
-// The path's `Boundary` is its frame the way a graphic unit's is, with one difference: the
-// geometry is normalised into it, so a clip written in a source space of its own (a 907 x 680
-// source rectangle in a 907 x 680 frame, or a 210 x 297 one in a 124 x 68 frame) lands on the
-// box it names rather than at its own scale. `Area`'s `CTM` then carries that frame into the
-// object's, whose own Boundary origin puts both on the page.
-struct ClipArea {
-  std::string data;
-  BBox boundary;
-  std::optional<Matrix> area_ctm;
-  bool even_odd{false};
-};
-
 // One `ofd:TextCode`: the text, its origin inside the text object, and the advances OFD
 // lists in `DeltaX` and `DeltaY`. Both lists are kept exactly as parsed -- after the
 // run-length form is expanded -- even though they may be shorter than the text or empty;
@@ -69,6 +51,47 @@ struct GlyphMap {
   std::vector<std::uint16_t> glyphs;
   // The TextCode of the object this entry belongs to, counted from 0 in document order.
   int code_index{0};
+};
+
+// A clip region written as a `Text` area (8.4, 表 33): the glyphs of a text object, whose outlines
+// are the region.
+struct ClipText {
+  std::string font_id;
+  BBox boundary;
+  bool has_boundary{false};
+  float size_mm{3.5f};
+  int weight{400};
+  bool italic{false};
+  float hscale{1.0f};
+  int read_direction{0};
+  int char_direction{0};
+  std::optional<Matrix> ctm;
+  std::vector<TextCode> codes;
+  std::vector<GlyphMap> glyph_maps;
+};
+
+// One `ofd:Clip` region (8.4): the areas the document named, which together make the region -- "最终
+// 的裁剪范围是各个分路径的并集", the union of them all.
+//
+// A document that wants a shape it cannot draw with one path paints a simpler one and clips it:
+// the tree marker on a timeline is a square clipped to a circle, and the arrow at the end of it
+// a square clipped to a triangle. Ignoring the clip shows the square.
+struct ClipArea {
+  // One area written as a path. Its `Boundary` is its frame the way a graphic unit's is, with one
+  // difference: the geometry is normalised into it, so a clip written in a source space of its own
+  // (a 907 x 680 source rectangle in a 907 x 680 frame, or a 210 x 297 one in a 124 x 68 frame)
+  // lands on the box it names rather than at its own scale. `Area`'s `CTM` then carries that frame
+  // into the object's, whose own Boundary origin puts both on the page.
+  struct Area {
+    std::string data;
+    BBox boundary;
+    std::optional<Matrix> area_ctm;
+    bool even_odd{false};
+  };
+  std::vector<Area> paths;
+  // One area written as a text object: the region is the outline of its glyphs. Only the fields
+  // that decide those outlines are kept -- a region that is never painted has no use for a colour.
+  std::vector<ClipText> texts;
 };
 
 // One `ofd:TextObject`. `size_mm` is the OFD `Size` in millimetres, `alpha` the 0-255

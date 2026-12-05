@@ -566,10 +566,56 @@ void draw_image(Gdiplus::Graphics& graphics, GdiPlusImages& images, const Displa
   static_cast<void>(graphics.SetTransform(&previous));
 }
 
+// The glyph outlines of one text area, appended to `path`: 8.4 lets an `Area` be a text object, and
+// the region it makes is the ink of its letters. GDI+ gives a path's outlines only by family and
+// text, so the letters are laid out the way `DrawString` lays them and then turned by the run's own
+// matrix -- the same outline the hollow-text path draws.
+void append_text_outline(Gdiplus::GraphicsPath& path, GdiPlusFonts& fonts,
+                         const GlyphRunItem& run) {
+  if (run.utf8.empty() || !(run.size_dip > 0.0f)) {
+    return;
+  }
+  const RunText text = decode_run_text(run.utf8);
+  if (text.starts.size() < 2) {
+    return;
+  }
+  bool fell_back = false;
+  Gdiplus::Font* const font = fonts.face_for(run, run.utf8, &fell_back);
+  const Gdiplus::FontFamily* const family = fonts.family_of(font);
+  const float ascent = fonts.ascent_dip(font);
+  if (font == nullptr || family == nullptr || !(ascent > 0.0f)) {
+    return;
+  }
+  Gdiplus::GraphicsPath outline;
+  const Gdiplus::PointF at(run.origin_x, run.origin_y - ascent);
+  if (outline.AddString(text.text.c_str(), static_cast<INT>(text.text.size()), family,
+                        font->GetStyle(), font->GetSize(), at,
+                        Gdiplus::StringFormat::GenericTypographic()) != Gdiplus::Ok) {
+    return;
+  }
+  // `HScale` and the residual of the object's CTM turn the outline with the run, exactly as they
+  // turn the painted text.
+  float hscale = std::isfinite(run.hscale) && run.hscale > 0.0f ? run.hscale : 1.0f;
+  if (hscale > 8.0f) {
+    hscale = 8.0f;
+  }
+  const float a = run.transform[0] * hscale;
+  const float b = run.transform[1];
+  const float c = run.transform[2] * hscale;
+  const float d = run.transform[3];
+  const Gdiplus::Matrix about(a, b, c, d,
+                              run.origin_x - (a * run.origin_x + c * run.origin_y),
+                              run.origin_y - (b * run.origin_x + d * run.origin_y));
+  if (outline.Transform(&about) != Gdiplus::Ok) {
+    return;
+  }
+  path.AddPath(&outline, false);
+}
+
 // Pushes one clip region, recording the state it was saved in so a later pop -- or the end of the
 // list -- can restore it. A clip's segments are page DIP like every other figure here, so they are
 // clipped under the caller's transform.
-void push_clip(Gdiplus::Graphics& graphics, const ClipItem& item,
+void push_clip(Gdiplus::Graphics& graphics, const ClipItem& item, GdiPlusFonts& fonts,
                std::vector<Gdiplus::GraphicsState>& clips) {
   const Gdiplus::GraphicsState state = graphics.Save();
 
@@ -578,10 +624,21 @@ void push_clip(Gdiplus::Graphics& graphics, const ClipItem& item,
   // paints nothing. Leaving the content unclipped would show it outside the boundary, which is the
   // one answer a clip must never give.
   Gdiplus::GraphicsPath path;
+  path.SetFillMode(item.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
+  // 8.4 makes the region the union of the clip's areas, so a text area adds its letters to the
+  // paths instead of replacing them.
+  for (const GlyphRunItem& run : item.texts) {
+    append_text_outline(path, fonts, run);
+  }
   bool usable = !item.segs.empty() && all_finite(item.segs);
   if (usable) {
-    usable = build_path(item.segs, item.even_odd, &path) && path.GetPointCount() > 0;
+    Gdiplus::GraphicsPath paths;
+    usable = build_path(item.segs, item.even_odd, &paths) && paths.GetPointCount() > 0;
+    if (usable) {
+      path.AddPath(&paths, false);
+    }
   }
+  usable = path.GetPointCount() > 0;
   const Gdiplus::RectF empty_region(0.0f, 0.0f, 0.0f, 0.0f);
   // A clip that could not be pushed masks everything as well, for the same reason: the content it
   // was meant to bound must not appear unclipped.
@@ -917,7 +974,7 @@ void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float 
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       draw_image(graphics, images, list, *image);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
-      push_clip(graphics, *clip, clips);
+      push_clip(graphics, *clip, fonts, clips);
     } else if (std::holds_alternative<ClipPopItem>(item)) {
       if (!clips.empty()) {
         static_cast<void>(graphics.Restore(clips.back()));

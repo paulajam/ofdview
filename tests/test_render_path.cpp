@@ -17,6 +17,7 @@
 #include "pixel.hpp"
 #include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"
+#include "render/font_provider.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -45,6 +46,13 @@ DisplayList canvas(float width_dip = 100.0f, float height_dip = 100.0f) {
 }
 
 // An axis-aligned rectangle as one closed subpath: move, three lines, close.
+// One provider for the whole run: a text clip is shaped with it, and building one per test would
+// re-read the system font collection every time.
+ofd::render::FontProvider& fonts() {
+  static ofd::render::FontProvider provider;
+  return provider;
+}
+
 std::vector<PathSeg> rect_segs(float left, float top, float right, float bottom) {
   return {
       PathSeg{PathSeg::Kind::MoveTo, {left, top}},
@@ -395,6 +403,55 @@ TEST_REQUIRES_BACKEND(Direct2D, render_non_finite_ctm_paints_nothing) {
       CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), 100 * 100);
     }
   }
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, render_clip_areas_are_a_union) {
+  // 8.4: "最终的裁剪范围是各个分路径的并集" -- the areas of one clip add up. Two rectangles that
+  // overlap therefore cover the whole span, where even-odd would punch the overlap out, and two
+  // separate clips (one per area) would keep only what they share.
+  DisplayList list = canvas();
+  ClipItem clip;
+  clip.segs = rect_segs(20, 20, 60, 80);
+  for (const PathSeg& seg : rect_segs(40, 20, 80, 80)) {
+    clip.segs.push_back(seg);
+  }
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 100, 100, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+
+  CHECK(is_red(bitmap, 30, 50));
+  CHECK(is_red(bitmap, 50, 50));  // the overlap, which an even-odd region would leave bare
+  CHECK(is_red(bitmap, 70, 50));
+  CHECK(is_white(bitmap, 10, 50));
+  CHECK(is_white(bitmap, 90, 50));
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, render_clip_cuts_to_the_glyphs_of_a_text_area) {
+  // 8.4 and 表 33: an area may be a text object, and the region is the outline of its glyphs. A
+  // rectangle clipped to one capital keeps the ink the letter covers and nothing else.
+  DisplayList list = canvas(200.0f, 100.0f);
+  ClipItem clip;
+  ofd::GlyphRunItem run;
+  run.font_family = "Segoe UI";
+  run.size_dip = 80.0f;
+  run.utf8 = "I";
+  run.origin_x = 30.0f;
+  run.origin_y = 90.0f;
+  clip.texts.push_back(run);
+  list.items.push_back(clip);
+  list.items.push_back(filled_rect(0, 0, 200.0f, 100.0f, kRed));
+  list.items.push_back(ClipPopItem{});
+
+  const Bitmap bitmap = render_display_list(list, 1.0f, &fonts());
+
+  // A bar of ink where the letter is, and bare paper around it: a clip that ignored the text, or
+  // one that clipped everything away, both fail these.
+  CHECK(is_red(bitmap, 40, 50));
+  CHECK(is_white(bitmap, 5, 50));
+  CHECK(is_white(bitmap, 150, 50));
+  CHECK(is_white(bitmap, 40, 5));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_empty_clip_masks_everything) {

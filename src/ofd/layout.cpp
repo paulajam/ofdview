@@ -812,40 +812,73 @@ ClipItem clip_item(const BBox& box, const Frame& frame = Frame{}) {
 }
 
 
-// The clip one `ofd:Clip` region describes, in page DIP. The path is drawn at its own numbers, the
-// Area's CTM carries that frame into the object's, and the object's Boundary origin puts it on the
-// page. The region is what the object is cut down to: a square clipped to a circle is a circle.
-std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame) {
-  std::vector<PathSeg> segs = ofd::parse_path_data(area.data);
-  if (segs.empty()) {
+// The clip one `ofd:Clip` region describes, in page DIP. 8.4 makes the region the union of its
+// areas, so every path becomes one more contour of a single geometry and every text area one more
+// run of glyph outlines; wrapping each area in a clip of its own would intersect them instead.
+std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame, FontStore& fonts) {
+  ClipItem clip;
+  bool all_even_odd = true;
+  for (const ClipArea::Area& path : area.paths) {
+    std::vector<PathSeg> segs = parse_path_data(path.data);
+    if (segs.empty()) {
+      continue;
+    }
+    // The path is drawn where its own numbers put it: a clip is authored inside the object it cuts,
+    // in the area's own millimetres, and its Boundary is the extent those numbers describe -- not a
+    // box to stretch them into. Scaling the geometry into the Boundary turned a 43 mm ellipse
+    // written across an 80 mm area into the whole area, which is what a clipped picture looked like
+    // next to a reader that draws it as written.
+    const Matrix area_ctm = path.area_ctm.value_or(Matrix{});
+    all_even_odd = all_even_odd && path.even_odd;
+    for (PathSeg seg : segs) {
+      // Close carries no coordinates; the other segments carry one point or, for a cubic, its two
+      // control points and its end point.
+      const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
+                                 : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
+                                                                    : std::size_t{2};
+      for (std::size_t index = 0; index + 1 < values; index += 2) {
+        const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
+        const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
+        // The area's coordinates are in the space the object's own numbers are written in, which is
+        // what `frame` carries from there to the page: the object's Boundary origin and CTM, and the
+        // frame of whatever container holds it. A turned group turns its clip with it.
+        seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
+        seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
+      }
+      clip.segs.push_back(seg);
+    }
+  }
+  // A text area is a text object whose glyph outlines are the region: it is laid out exactly as the
+  // painted text is, so the outline cuts where the letters are.
+  for (const ClipText& text : area.texts) {
+    TextObject object;
+    object.font_id = text.font_id;
+    object.boundary = text.boundary;
+    object.has_boundary = text.has_boundary;
+    object.size_mm = text.size_mm;
+    object.weight = text.weight;
+    object.italic = text.italic;
+    object.hscale = text.hscale;
+    object.read_direction = text.read_direction;
+    object.char_direction = text.char_direction;
+    object.ctm = text.ctm;
+    object.codes = text.codes;
+    object.glyph_maps = text.glyph_maps;
+    DisplayList runs;
+    add_text(object, fonts, runs, frame);
+    for (auto& item : runs.items) {
+      if (auto* run = std::get_if<GlyphRunItem>(&item)) {
+        clip.texts.push_back(std::move(*run));
+      }
+    }
+  }
+  if (clip.segs.empty() && clip.texts.empty()) {
     return std::nullopt;
   }
-  // The path is drawn where its own numbers put it: a clip is authored inside the object it cuts,
-  // in the area's own millimetres, and its Boundary is the extent those numbers describe -- not a
-  // box to stretch them into. Scaling the geometry into the Boundary turned a 43 mm ellipse
-  // written across an 80 mm area into the whole area, which is what a clipped picture looked like
-  // next to a reader that draws it as written.
-  const Matrix area_ctm = area.area_ctm.value_or(Matrix{});
-
-  ClipItem clip;
-  clip.even_odd = area.even_odd;
-  for (PathSeg seg : segs) {
-    // Close carries no coordinates; the other segments carry one point or, for a cubic, its two
-    // control points and its end point.
-    const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
-                               : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
-                                                                  : std::size_t{2};
-    for (std::size_t index = 0; index + 1 < values; index += 2) {
-      const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
-      const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
-      // The area's coordinates are in the space the object's own numbers are written in, which is
-      // what `frame` carries from there to the page: the object's Boundary origin and CTM, and the
-      // frame of whatever container holds it. A turned group turns its clip with it.
-      seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
-      seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
-    }
-    clip.segs.push_back(seg);
-  }
+  // The areas of one clip are unioned, and a union of overlapping contours is what a winding rule
+  // fills; even-odd would punch the overlap out. It is kept for the single area that asks for it,
+  // which is the shape a document writes for a ring.
+  clip.even_odd = all_even_odd && clip.texts.empty() && clip.segs.size() > 0;
   return clip;
 }
 
@@ -951,7 +984,7 @@ void paint_object(const ContentObject& object, FontStore& fonts, ImageStore& ima
   const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
   int pushed = 0;
   for (const ClipArea& area : clips) {
-    if (const std::optional<ClipItem> clip = clip_area_item(area, own)) {
+    if (const std::optional<ClipItem> clip = clip_area_item(area, own, fonts)) {
       list.items.push_back(*clip);
       ++pushed;
     }
