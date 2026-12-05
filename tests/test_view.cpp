@@ -35,14 +35,17 @@ using ofd::ui::ViewCore;
 // A page with three filled rectangles on it and no text: geometry only, so the control's device
 // and the offscreen harness's device have nothing but the Direct2D rasteriser to disagree
 // about when the two renders are compared pixel by pixel.
+// A path's own numbers are in the object's space, which its Boundary places on the page: the
+// rectangle below is written from the box's corner, not from the page's. Its Boundary also clips
+// it (表 34), so a rectangle that disagreed with its box would be drawn as nothing.
 constexpr char kRectPageContent[] =
     "<ofd:Layer>"
     "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
-    "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
+    "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
     "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#0000FF\" "
-    "Data=\"M 60 10 L 100 10 L 100 50 L 60 50 Z\"/>"
+    "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
     "<ofd:PathObject ID=\"3\" Boundary=\"10 60 90 8\" FillColor=\"#000000\" "
-    "Data=\"M 10 60 L 100 60 L 100 68 L 10 68 Z\"/>"
+    "Data=\"M 0 0 L 90 0 L 90 8 L 0 8 Z\"/>"
     "</ofd:Layer>";
 
 // A package written to a temporary file, because ofd_view_open takes a path: the bytes a test
@@ -92,22 +95,22 @@ std::vector<std::byte> make_malformed_ofd() {
 }
 
 // Page `index`'s content: the red and the blue rectangle of kRectPageContent, then `index + 1`
-// black bars. Every page of a document built from it carries a different number of items -- 3, 4,
-// 5, ... -- so a frame that collected the wrong page, or a page another one has replaced, is a
-// frame with a count that does not belong to the page it was placed for.
+// black bars. Every page of a document built from it carries a different number of items -- 9,
+// 12, 15, ... (each unit's box brackets it, so three items apiece) -- so a frame that collected
+// the wrong page, or a page another one has replaced, is a frame with a count that does not
+// belong to the page it was placed for.
 std::string indexed_page_content(int index) {
   std::string content =
       "<ofd:Layer>"
       "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
-      "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
+      "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
       "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#0000FF\" "
-      "Data=\"M 60 10 L 100 10 L 100 50 L 60 50 Z\"/>";
+      "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>";
   for (int bar = 0; bar <= index; ++bar) {
     const std::string top = std::to_string(80 + bar * 2);
     const std::string bottom = std::to_string(81 + bar * 2);
     content += "<ofd:PathObject ID=\"" + std::to_string(3 + bar) + "\" Boundary=\"10 " + top +
-               " 90 1\" FillColor=\"#000000\" Data=\"M 10 " + top + " L 100 " + top +
-               " L 100 " + bottom + " L 10 " + bottom + " Z\"/>";
+               " 90 1\" FillColor=\"#000000\" Data=\"M 0 0 L 90 0 L 90 1 L 0 1 Z\"/>";
   }
   content += "</ofd:Layer>";
   return content;
@@ -486,7 +489,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_render_matches_offscreen_render) {
   REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
 
   const ofd::DisplayList& list = view.core()->page_list(0);
-  REQUIRE(list.items.size() == std::size_t{3});
+  REQUIRE(list.items.size() == std::size_t{9});
 
   PageBitmap painted;
   REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &painted));
@@ -1073,14 +1076,15 @@ TEST(view_frame_hands_every_page_to_the_backend) {
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
 
-  // Four pages, in document order, each with its own item count -- page `i` has `i + 3` items --
+  // Four pages, in document order, each with its own item count -- page `i` has `3 * (i + 3)`
+  // items, its boxed units bracketed by their clips --
   // and each placed below the one before it. A frame holding a reference into the page cache
   // brings back another page's count, or the same page twice.
   REQUIRE(recorder->painted.size() == std::size_t{4});
   for (int page = 0; page < 4; ++page) {
     const RecordingBackend::PaintedPage& painted = recorder->painted[static_cast<std::size_t>(page)];
     CHECK(painted.list != nullptr);
-    CHECK_EQ(painted.item_count, static_cast<std::size_t>(page) + 3);
+    CHECK_EQ(painted.item_count, static_cast<std::size_t>(3 * (page + 3)));
     CHECK_EQ(painted.x_dip, 0.0f);
     CHECK_EQ(painted.scale, 0.5f);
     if (page > 0) {

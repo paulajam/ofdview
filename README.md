@@ -278,14 +278,16 @@ These are deliberate for this version, not gaps to be discovered later:
   are read, the standard's `PathObject` and the older bare `Path`. A `Clip` whose area is a
   `Text`, and the union of several `Area` elements inside one `Clip`, are not: only the first
   path area of a `Clip` is used.
-- A text object is shown in its `Boundary`, which is the area it was given: a box with no width
-  or no height has nowhere to put the text, so the object paints nothing even though its
-  `TextCode` numbers are sound -- a trap sample documents set on purpose, and one a reader that
-  places text by its codes alone walks into. A `Boundary` the file leaves out is not that case:
-  the attribute is optional, and its absence puts the object's origin at its own corner. The box
-  is not a clip otherwise, and a *path* with a zero-area `Boundary` is drawn regardless, because
-  a path's geometry is its own coordinates and the box only describes them: OFD's zero-length
-  path puts a dot on the page while a zero-area text object shows nothing.
+- A graphic unit is clipped to its `Boundary`, which 表 34 makes the rule: "the bounding
+  rectangle, in the current space coordinate system (page or container coordinates); when the
+  unit draws outside this rectangle it is clipped". So a box with no width or no height has
+  nowhere to show anything, and a unit inside one paints nothing even though its coordinates are
+  sound -- a trap sample documents set on purpose, and one that a reader placing text by its
+  `TextCode`s alone, or a path by its numbers alone, walks into. The attribute is optional: a
+  unit the file left it off draws to its own edge with nothing clipping it, which is how a
+  synthetic page of one rectangle behaves. What the clip saves in practice is the damage a
+  misread transform does: an image whose `CTM` was taken for the wrong object space spills a
+  gigantic picture across its neighbours, and the box keeps it in its own corner.
 - The stroke and fill of a graphic unit follow the standard: `Cap` keeps `Square` distinct from
   `Butt`, `Join` keeps `Bevel` distinct from `Miter`, and `LineWidth`, `MiterLimit`,
   `DashPattern` and `DashOffset` come from the unit, then from the draw parameter it names --

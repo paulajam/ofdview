@@ -384,12 +384,6 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
 
 // Appends one glyph run per TextCode of `text`.
 void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
-  // The Boundary is the area the object is displayed in, so a box with no width or no height has
-  // nowhere to show the text: the object paints nothing. Its TextCodes are still perfectly good
-  // numbers, which is what makes a document carrying one a test of whether the box was read.
-  if (text.has_boundary && (text.boundary.w <= 0.0f || text.boundary.h <= 0.0f)) {
-    return;
-  }
   const ResolvedFont font = fonts.resolve(text);
   const std::uint32_t color = text_color(text);
   // One ramp per object, however many codes it sets: every run of the object paints the same
@@ -709,7 +703,21 @@ void paint_layers(const PageContent& content, std::optional<PaintOrder> slot, Fo
                      object);
       const BBox& object_boundary =
           std::visit([](const auto& one) -> const BBox& { return one.boundary; }, object);
+      const bool has_boundary =
+          std::visit([](const auto& one) { return one.has_boundary; }, object);
+      // 表 34: the Boundary is the unit's bounding rectangle, in page space, and a unit that
+      // draws outside it is clipped. A box with no width or no height therefore has nowhere to
+      // draw: the unit paints nothing, which is the answer a document that carries such a box as
+      // a trap is asking for. The attribute is optional, and a unit without one draws to its own
+      // edge with nothing clipping it.
+      if (has_boundary && (object_boundary.w <= 0.0f || object_boundary.h <= 0.0f)) {
+        continue;
+      }
       int pushed = 0;
+      if (has_boundary) {
+        list.items.push_back(clip_item(object_boundary));
+        ++pushed;
+      }
       for (const ClipArea& area : object_clips) {
         if (const std::optional<ClipItem> clip = clip_area_item(area, object_boundary)) {
           list.items.push_back(*clip);

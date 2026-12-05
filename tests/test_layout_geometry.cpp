@@ -948,19 +948,80 @@ TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
   CHECK(second->glyph_ids.empty());
 }
 
-TEST(layout_text_with_no_area_shows_nothing) {
-  // A Boundary is the area the object is displayed in, so a box with no width or no height is an
-  // area with nothing in it. Sample files carry such an object as a trap for readers that place
-  // text by its TextCode alone: its numbers are perfectly good, and the box is what says there is
-  // nowhere to put them.
+TEST(layout_clips_each_unit_to_its_boundary) {
+  // GB/T 33190-2016 表 34: the Boundary is the unit's bounding rectangle in page space, and a
+  // unit that draws outside it is clipped. So every unit the file gave a box is bracketed by a
+  // clip pair, whatever kind it is -- which is also what keeps a misread transformation from
+  // throwing ink across the page.
+  TextObject text = text_object("A", 0.0f, 2.0f);
+  text.boundary = BBox{10.0f, 10.0f, 20.0f, 5.0f};
+  text.has_boundary = true;
+  PathObject path = path_object("M 0 0 L 10 0");
+  path.boundary = BBox{40.0f, 10.0f, 12.0f, 4.0f};
+  path.has_boundary = true;
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{70.0f, 10.0f, 5.0f, 5.0f};
+  image.has_boundary = true;
+
+  const DisplayList list = layout_objects({text, path, image});
+  REQUIRE(list.items.size() == std::size_t{9});
+
+  // Each unit: the clip, its own item, the pop. Nothing else shares the box.
+  for (std::size_t unit = 0; unit < 3; ++unit) {
+    const std::size_t at = unit * 3;
+    const ClipItem* clip = std::get_if<ClipItem>(&list.items[at]);
+    REQUIRE(clip != nullptr);
+    REQUIRE(clip->segs.size() == std::size_t{5});
+    CHECK(std::holds_alternative<ClipPopItem>(list.items[at + 2]));
+  }
+  const ClipItem* text_clip = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(text_clip != nullptr);
+  CHECK_EQ(text_clip->segs[0].x[0], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(text_clip->segs[0].x[1], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(text_clip->segs[1].x[0], ofd::mm_to_dip(30.0f));
+  CHECK_EQ(text_clip->segs[2].x[1], ofd::mm_to_dip(15.0f));
+  const ClipItem* path_clip = std::get_if<ClipItem>(&list.items[3]);
+  REQUIRE(path_clip != nullptr);
+  CHECK_EQ(path_clip->segs[1].x[0], ofd::mm_to_dip(52.0f));
+  const ClipItem* image_clip = std::get_if<ClipItem>(&list.items[6]);
+  REQUIRE(image_clip != nullptr);
+  CHECK_EQ(image_clip->segs[0].x[0], ofd::mm_to_dip(70.0f));
+}
+
+TEST(layout_leaves_a_unit_without_a_boundary_unclipped) {
+  // The attribute is optional, so a document that omits it describes no area to clip to -- the
+  // unit draws to its own edge, and no clip pair is added around it.
+  TextObject text = text_object("A", 1.0f, 2.0f);
+  PathObject path = path_object("M 0 0 L 10 0");
+
+  const DisplayList list = layout_objects({text, path});
+  REQUIRE(list.items.size() == std::size_t{2});
+  CHECK(std::get_if<ClipItem>(&list.items[0]) == nullptr);
+  CHECK(std::get_if<GlyphRunItem>(&list.items[0]) != nullptr);
+  CHECK(std::get_if<PathItem>(&list.items[1]) != nullptr);
+}
+
+TEST(layout_unit_with_no_area_shows_nothing) {
+  // A Boundary is the area the unit is displayed in, so a box with no width or no height is an
+  // area with nothing in it -- and clipping to it leaves nothing. Sample files carry such an
+  // object as a trap for readers that place text by its TextCode alone: its numbers are perfectly
+  // good, and the box is what says there is nowhere to put them.
   TextObject point = text_object("Boundary 为 0", 0.0f, 2.58f);
   point.boundary = BBox{15.0f, 191.0f, 0.0f, 0.0f};
   point.has_boundary = true;
   TextObject flat = text_object("no height", 15.0f, 200.0f);
   flat.boundary = BBox{15.0f, 200.0f, 30.0f, 0.0f};
   flat.has_boundary = true;
+  PathObject path = path_object("M 0 0 L 10 10");
+  path.boundary = BBox{15.0f, 210.0f, 0.0f, 8.0f};
+  path.has_boundary = true;
+  ImageObject image;
+  image.resource_id = "12";
+  image.boundary = BBox{15.0f, 220.0f, 6.0f, 0.0f};
+  image.has_boundary = true;
 
-  CHECK(layout_objects({point, flat}).items.empty());
+  CHECK(layout_objects({point, flat, path, image}).items.empty());
 }
 
 TEST(layout_text_without_a_boundary_is_still_shown) {

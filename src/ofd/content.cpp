@@ -460,7 +460,9 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
                              const DrawParamRes* inherited) {
   PathObject path;
   path.id = attr_string(n, "ID");
-  path.boundary = boundary_of(n).value_or(BBox{});
+  const std::optional<BBox> path_boundary = boundary_of(n);
+  path.has_boundary = path_boundary.has_value();
+  path.boundary = path_boundary.value_or(BBox{});
   path.data = attr_string(n, "Data");
   if (path.data.empty()) {
     // OFD's own spelling of path data is the AbbreviatedData element; the Data attribute is
@@ -557,7 +559,9 @@ ImageObject parse_image_object(pugi::xml_node n) {
   ImageObject image;
   image.id = attr_string(n, "ID");
   image.resource_id = attr_string(n, "ResourceID");
-  image.boundary = boundary_of(n).value_or(BBox{});
+  const std::optional<BBox> image_boundary = boundary_of(n);
+  image.has_boundary = image_boundary.has_value();
+  image.boundary = image_boundary.value_or(BBox{});
   int alpha = 0;
   if (const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
       alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {

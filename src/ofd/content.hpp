@@ -75,9 +75,9 @@ struct TextObject {
   std::string font_id;
   BBox boundary;
   // Whether the file wrote `Boundary` at all. The attribute is optional, and its absence means
-  // the text starts at the object's own corner; a written box of no width or no height is the
-  // opposite -- an area with nothing in it, which shows nothing. The two would otherwise arrive
-  // as the same four zeros.
+  // the text starts at the object's own corner, with nothing clipping it; a written box of no
+  // width or no height is the opposite -- an area with nothing in it, which shows nothing. The
+  // two would otherwise arrive as the same four zeros.
   bool has_boundary{false};
   float size_mm{3.5f};
   Paint fill;
@@ -113,6 +113,9 @@ struct TextObject {
 // coordinates onto the page, exactly as it does for a text object.
 struct PathObject {
   std::string id;
+  // Whether the file wrote `Boundary`: 表 34's bounding rectangle, which clips the unit. Absent,
+  // the path starts at the object's own origin and nothing clips it.
+  bool has_boundary{false};
   std::string data;
   BBox boundary;
   float line_width_mm{0.353f};
@@ -141,6 +144,9 @@ struct PathObject {
 // tables; `boundary` is where the image is placed on the page.
 struct ImageObject {
   std::string id;
+  // Whether the file wrote `Boundary`. Absent, there is no destination rectangle to draw into
+  // and nothing to clip to.
+  bool has_boundary{false};
   std::string resource_id;
   BBox boundary;
   // The object's `Alpha`, 0-255: a picture's own pixels are unchanged, but the whole picture is
