@@ -95,10 +95,9 @@ std::vector<std::byte> make_malformed_ofd() {
 }
 
 // Page `index`'s content: the red and the blue rectangle of kRectPageContent, then `index + 1`
-// black bars. Every page of a document built from it carries a different number of items -- 9,
-// 12, 15, ... (each unit's box brackets it, so three items apiece) -- so a frame that collected
-// the wrong page, or a page another one has replaced, is a frame with a count that does not
-// belong to the page it was placed for.
+// black bars. Every page of a document built from it carries a different number of items -- 3, 4,
+// 5, ... -- so a frame that collected the wrong page, or a page another one has replaced, is a
+// frame with a count that does not belong to the page it was placed for.
 std::string indexed_page_content(int index) {
   std::string content =
       "<ofd:Layer>"
@@ -489,7 +488,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_render_matches_offscreen_render) {
   REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
 
   const ofd::DisplayList& list = view.core()->page_list(0);
-  REQUIRE(list.items.size() == std::size_t{9});
+  REQUIRE(list.items.size() == std::size_t{3});
 
   PageBitmap painted;
   REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &painted));
@@ -1076,15 +1075,14 @@ TEST(view_frame_hands_every_page_to_the_backend) {
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
 
-  // Four pages, in document order, each with its own item count -- page `i` has `3 * (i + 3)`
-  // items, its boxed units bracketed by their clips --
+  // Four pages, in document order, each with its own item count -- page `i` has `i + 3` items --
   // and each placed below the one before it. A frame holding a reference into the page cache
   // brings back another page's count, or the same page twice.
   REQUIRE(recorder->painted.size() == std::size_t{4});
   for (int page = 0; page < 4; ++page) {
     const RecordingBackend::PaintedPage& painted = recorder->painted[static_cast<std::size_t>(page)];
     CHECK(painted.list != nullptr);
-    CHECK_EQ(painted.item_count, static_cast<std::size_t>(3 * (page + 3)));
+    CHECK_EQ(painted.item_count, static_cast<std::size_t>(page) + 3);
     CHECK_EQ(painted.x_dip, 0.0f);
     CHECK_EQ(painted.scale, 0.5f);
     if (page > 0) {

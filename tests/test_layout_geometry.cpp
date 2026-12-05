@@ -790,8 +790,8 @@ TEST(layout_hollow_text_carries_its_pen_through) {
   text.stroke = ofd::Paint{rgb(0.0f, 0.0f, 0.0f)};
 
   const DisplayList list = layout_objects({text});
-  REQUIRE(list.items.size() == std::size_t{3});
-  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[1]);
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
   REQUIRE(run != nullptr);
   CHECK(!run->fill_text);
   CHECK(run->stroke_text);
@@ -864,6 +864,133 @@ TEST(layout_image_ctm_draws_unit_square) {
   CHECK(near(bottom, ofd::mm_to_dip(23.5f)));
 }
 
+// One composite holding `objects`, with `boundary` and the CTM written over it when given.
+std::shared_ptr<ofd::CompositeObject> composite_object(BBox boundary,
+                                                       std::vector<ContentObject> objects,
+                                                       std::optional<Matrix> ctm = std::nullopt) {
+  auto composite = std::make_shared<ofd::CompositeObject>();
+  composite->boundary = boundary;
+  composite->has_boundary = true;
+  composite->ctm = ctm;
+  composite->objects = std::move(objects);
+  return composite;
+}
+
+TEST(layout_composite_places_its_children_in_its_own_space) {
+  // A group's children are written in the group's coordinates: a path at (0, 0) inside a group whose
+  // Boundary starts at (41, 47) lands at (41, 47) on the page, and the group paints its children in
+  // document order between nothing at all -- a group is a unit like any other.
+  PathObject child = path_object("M 0 0 L 10 0");
+  const DisplayList list = layout_objects(
+      {ContentObject{composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child})}});
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* path = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(path != nullptr);
+  CHECK_EQ(path->transform[0], 1.0f);
+  CHECK_EQ(path->transform[4], ofd::mm_to_dip(41.0f));
+  CHECK_EQ(path->transform[5], ofd::mm_to_dip(47.0f));
+}
+
+TEST(layout_composite_ctm_turns_its_children_about_its_own_origin) {
+  // The group's CTM is in the container's space, so a turn of the group turns everything inside it
+  // about the group's origin -- a 120 degree turn about (0, 0) of a group at (157, 47) leaves the
+  // child's origin at (157, 47) and leaves the rotation in the child's matrix.
+  PathObject child = path_object("M 1 0 L 11 0");
+  Matrix turn;
+  turn.a = -0.5f;
+  turn.b = 0.8660254f;
+  turn.c = -0.8660254f;
+  turn.d = -0.5f;
+  turn.e = 49.6865f;
+  turn.f = 13.3135f;
+
+  const DisplayList list =
+      layout_objects({ContentObject{composite_object(BBox{157.0f, 47.0f, 42.0f, 42.0f}, {child}, turn)}});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* path = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(path != nullptr);
+  CHECK(near(path->transform[0], -0.5f));
+  CHECK(near(path->transform[1], 0.8660254f));
+  CHECK(near(path->transform[2], -0.8660254f));
+  CHECK(near(path->transform[3], -0.5f));
+  CHECK(near(path->transform[4], ofd::mm_to_dip(157.0f + 49.6865f)));
+  CHECK(near(path->transform[5], ofd::mm_to_dip(47.0f + 13.3135f)));
+  // The child's own point (1, 0) lands where the group's turn puts it.
+  const float x = path->transform[0] * ofd::mm_to_dip(1.0f) + path->transform[4];
+  const float y = path->transform[1] * ofd::mm_to_dip(1.0f) + path->transform[5];
+  CHECK(near(x, ofd::mm_to_dip(157.0f + 49.6865f - 0.5f)));
+  CHECK(near(y, ofd::mm_to_dip(47.0f + 13.3135f + 0.8660254f)));
+}
+
+TEST(layout_nested_composites_compose_their_frames) {
+  // Three groups turned the same 120 degrees compose back to the identity -- the turn's fixed point
+  // is (21, 21), the centre of the 42 mm box -- so the figure three levels down lands exactly where
+  // an unturned group would have put it. That is what a sample checks by drawing one figure three
+  // ways: directly, turned once, and turned once inside a group inside a group.
+  Matrix turn;
+  turn.a = -0.5f;
+  turn.b = 0.8660254f;
+  turn.c = -0.8660254f;
+  turn.d = -0.5f;
+  turn.e = 49.6865f;
+  turn.f = 13.3135f;
+
+  PathObject child = path_object("M 0 0 L 1 0");
+  const auto inner = composite_object(BBox{0.0f, 0.0f, 42.0f, 42.0f}, {child}, turn);
+  const auto middle =
+      composite_object(BBox{0.0f, 0.0f, 42.0f, 42.0f}, {ContentObject{inner}}, turn);
+  const auto outer = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f},
+                                     {ContentObject{middle}}, turn);
+  // The same figure, placed by a group that is not turned at all.
+  const auto straight = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child});
+
+  const DisplayList list =
+      layout_objects({ContentObject{outer}, ContentObject{straight}});
+  REQUIRE(list.items.size() == std::size_t{2});
+  const PathItem* nested = std::get_if<PathItem>(&list.items[0]);
+  const PathItem* direct = std::get_if<PathItem>(&list.items[1]);
+  REQUIRE(nested != nullptr);
+  REQUIRE(direct != nullptr);
+  for (int index = 0; index < 6; ++index) {
+    CHECK(near(nested->transform[index], direct->transform[index]));
+  }
+  CHECK(near(direct->transform[0], 1.0f));
+  CHECK(near(direct->transform[4], ofd::mm_to_dip(41.0f)));
+  CHECK(near(direct->transform[5], ofd::mm_to_dip(47.0f)));
+}
+
+TEST(layout_composite_clip_turns_with_its_group) {
+  // A group's `Clips` are written in the group's own space, so a turn of the group turns its clip:
+  // the rectangle is built as four corners through the frame, which a page-space pair of ranges
+  // could not be.
+  PathObject child = path_object("M 0 0 L 54 0 L 54 54");
+  Matrix turn;  // a quarter turn: (x, y) -> (-y + 100, x)
+  turn.a = 0.0f;
+  turn.b = 1.0f;
+  turn.c = -1.0f;
+  turn.d = 0.0f;
+  turn.e = 100.0f;
+  turn.f = 0.0f;
+  ofd::ClipArea area;
+  area.data = "M 0 0 L 10 0 L 10 10 C";
+  const auto group = composite_object(BBox{20.0f, 30.0f, 50.0f, 50.0f}, {child}, turn);
+  group->clips.push_back(area);
+
+  const DisplayList list = layout_objects({ContentObject{group}});
+  REQUIRE(list.items.size() == std::size_t{3});  // the clip, the child, the pop
+  const ClipItem* clip = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->segs.size() == std::size_t{4});
+  // The group's origin is at (20, 30) and its turn maps (0, 0) to (100, 0).
+  CHECK(near(clip->segs[0].x[0], ofd::mm_to_dip(120.0f)));
+  CHECK(near(clip->segs[0].x[1], ofd::mm_to_dip(30.0f)));
+  // (10, 0) turns to (100, 10): the clip's second corner is ten millimetres *down* the page, not
+  // ten to the right.
+  CHECK(near(clip->segs[1].x[0], ofd::mm_to_dip(120.0f)));
+  CHECK(near(clip->segs[1].x[1], ofd::mm_to_dip(40.0f)));
+}
+
 TEST(layout_image_ctm_that_turns_the_box_mirrors_it_in_place) {
   // A CTM that changes no area cannot be the image's size -- there is nothing to size with -- so
   // it is a turn of the object's own box: `-1 0 0 1 58 0` mirrors a 58 mm wide picture inside the
@@ -879,8 +1006,8 @@ TEST(layout_image_ctm_that_turns_the_box_mirrors_it_in_place) {
   image.ctm = mirror;
 
   const DisplayList list = layout_objects({image});
-  REQUIRE(list.items.size() == std::size_t{3});
-  const ImageItem* item = std::get_if<ImageItem>(&list.items[1]);
+  REQUIRE(list.items.size() == std::size_t{1});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
   REQUIRE(item != nullptr);
   CHECK_EQ(item->dest_w, ofd::mm_to_dip(58.0f));
   CHECK_EQ(item->dest_h, ofd::mm_to_dip(26.0f));
@@ -911,8 +1038,8 @@ TEST(layout_image_ctm_that_turns_the_box_rotates_it_in_place) {
   image.ctm = turn;
 
   const DisplayList list = layout_objects({image});
-  REQUIRE(list.items.size() == std::size_t{3});
-  const ImageItem* item = std::get_if<ImageItem>(&list.items[1]);
+  REQUIRE(list.items.size() == std::size_t{1});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
   REQUIRE(item != nullptr);
   CHECK_EQ(item->dest_w, ofd::mm_to_dip(60.0f));
   CHECK_EQ(item->dest_h, ofd::mm_to_dip(20.0f));
@@ -1064,52 +1191,19 @@ TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
   CHECK(second->glyph_ids.empty());
 }
 
-TEST(layout_clips_each_unit_to_its_boundary) {
-  // GB/T 33190-2016 表 34: the Boundary is the unit's bounding rectangle in page space, and a
-  // unit that draws outside it is clipped. So every unit the file gave a box is bracketed by a
-  // clip pair, whatever kind it is -- which is also what keeps a misread transformation from
-  // throwing ink across the page.
+TEST(layout_does_not_clip_a_unit_to_its_boundary) {
+  // A Boundary describes the unit -- it is where the unit is placed and how large it says it is --
+  // and the ink a document draws there is not cut off at it. Two documents say so: a sample's four
+  // groups are the same figure turned 120 degrees about its own centre, and they can only coincide
+  // if the corner markers that straddle the box survive; and a stroke drawn along a path's own
+  // bounding rectangle has half its width outside that rectangle by construction. So no clip pair
+  // is added for a box.
   TextObject text = text_object("A", 0.0f, 2.0f);
   text.boundary = BBox{10.0f, 10.0f, 20.0f, 5.0f};
   text.has_boundary = true;
   PathObject path = path_object("M 0 0 L 10 0");
   path.boundary = BBox{40.0f, 10.0f, 12.0f, 4.0f};
   path.has_boundary = true;
-  ImageObject image;
-  image.resource_id = "12";
-  image.boundary = BBox{70.0f, 10.0f, 5.0f, 5.0f};
-  image.has_boundary = true;
-
-  const DisplayList list = layout_objects({text, path, image});
-  REQUIRE(list.items.size() == std::size_t{9});
-
-  // Each unit: the clip, its own item, the pop. Nothing else shares the box.
-  for (std::size_t unit = 0; unit < 3; ++unit) {
-    const std::size_t at = unit * 3;
-    const ClipItem* clip = std::get_if<ClipItem>(&list.items[at]);
-    REQUIRE(clip != nullptr);
-    REQUIRE(clip->segs.size() == std::size_t{5});
-    CHECK(std::holds_alternative<ClipPopItem>(list.items[at + 2]));
-  }
-  const ClipItem* text_clip = std::get_if<ClipItem>(&list.items[0]);
-  REQUIRE(text_clip != nullptr);
-  CHECK_EQ(text_clip->segs[0].x[0], ofd::mm_to_dip(10.0f));
-  CHECK_EQ(text_clip->segs[0].x[1], ofd::mm_to_dip(10.0f));
-  CHECK_EQ(text_clip->segs[1].x[0], ofd::mm_to_dip(30.0f));
-  CHECK_EQ(text_clip->segs[2].x[1], ofd::mm_to_dip(15.0f));
-  const ClipItem* path_clip = std::get_if<ClipItem>(&list.items[3]);
-  REQUIRE(path_clip != nullptr);
-  CHECK_EQ(path_clip->segs[1].x[0], ofd::mm_to_dip(52.0f));
-  const ClipItem* image_clip = std::get_if<ClipItem>(&list.items[6]);
-  REQUIRE(image_clip != nullptr);
-  CHECK_EQ(image_clip->segs[0].x[0], ofd::mm_to_dip(70.0f));
-}
-
-TEST(layout_leaves_a_unit_without_a_boundary_unclipped) {
-  // The attribute is optional, so a document that omits it describes no area to clip to -- the
-  // unit draws to its own edge, and no clip pair is added around it.
-  TextObject text = text_object("A", 1.0f, 2.0f);
-  PathObject path = path_object("M 0 0 L 10 0");
 
   const DisplayList list = layout_objects({text, path});
   REQUIRE(list.items.size() == std::size_t{2});

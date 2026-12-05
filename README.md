@@ -278,16 +278,20 @@ These are deliberate for this version, not gaps to be discovered later:
   are read, the standard's `PathObject` and the older bare `Path`. A `Clip` whose area is a
   `Text`, and the union of several `Area` elements inside one `Clip`, are not: only the first
   path area of a `Clip` is used.
-- A graphic unit is clipped to its `Boundary`, which 表 34 makes the rule: "the bounding
-  rectangle, in the current space coordinate system (page or container coordinates); when the
-  unit draws outside this rectangle it is clipped". So a box with no width or no height has
-  nowhere to show anything, and a unit inside one paints nothing even though its coordinates are
-  sound -- a trap sample documents set on purpose, and one that a reader placing text by its
-  `TextCode`s alone, or a path by its numbers alone, walks into. The attribute is optional: a
-  unit the file left it off draws to its own edge with nothing clipping it, which is how a
-  synthetic page of one rectangle behaves. What the clip saves in practice is the damage a
-  misread transform does: an image whose `CTM` was taken for the wrong object space spills a
-  gigantic picture across its neighbours, and the box keeps it in its own corner.
+- A `Boundary` places a unit and states how large it is; it does not cut the ink off at its edge,
+  although 表 34's wording -- "the unit is clipped where it draws outside the rectangle" -- reads
+  that way. Documents write the two cases that make a literal reading wrong. A stroke along a
+  path's own bounding rectangle has half its width outside it by construction, which is how a pen
+  is written rather than a mistake; trimming it halves every stroked box. And a sample's four
+  groups are one figure turned 120 degrees about its own centre, whose corner markers straddle the
+  box: they coincide only if the ink that overhangs survives, and a clip turns a round marker into
+  a different dome on every turn. So the box is honoured for what it does say clearly: a box with
+  no width or no height has nowhere to show anything, and the unit inside one paints nothing even
+  though its coordinates are sound -- a trap a sample sets on purpose, and one that a reader
+  placing text by its `TextCode`s alone walks into. The attribute is optional, and a unit the file
+  left it off draws to its own edge, which is how a synthetic page of one rectangle behaves. The
+  page's own box and a page block's boundary still clip: those are the page's edges, not a unit's
+  description of itself.
 - Text is painted by its two CT_Text switches: `Fill="false" Stroke="true"` is a hollow title, its
   letters drawn as the outline `LineWidth` wide in the `StrokeColor` the object or its draw
   parameter names -- the same pens a path strokes with, and the same glyphs the fill would have
@@ -314,6 +318,13 @@ These are deliberate for this version, not gaps to be discovered later:
   another size than its picture is sampled nearest-neighbour, so a cut falls on the mask's own edge
   rather than fading across the pixels around it, and a mask that cannot be read leaves the picture
   whole rather than blank.
+- A `CompositeObject` is read as the group the documents write: its `Boundary`, `CTM` and `Clips`
+  bracket the objects nested inside it, whose coordinates are the group's own, and a group may hold
+  groups -- three nested turns of 120 degrees compose back to the identity. The standard puts a
+  group's content in a vector-image resource the `ResourceID` names instead (第 13 章), and gives
+  the object no children; a document written that way draws nothing yet, because no document here
+  carries one and the inline form is what generators emit. A group's `Alpha` is not applied: every
+  child paints with its own, which is the same thing only when the children do not overlap.
 - An image's `Border` and `Substitution`, and a colour space's `Palette` and the
   `Index` that selects a colour from it, are not read. A document that needs one of these paints
   the rest of the object correctly and that detail as its default.

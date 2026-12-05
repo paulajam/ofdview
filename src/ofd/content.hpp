@@ -9,6 +9,7 @@
 // past -- so one damaged object never costs the rest of the page. Only a document that is
 // not an `ofd:Page` document at all is rejected, with ContentError.
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -169,7 +170,36 @@ struct ImageObject {
   std::vector<ClipArea> clips;
 };
 
-using ContentObject = std::variant<TextObject, PathObject, ImageObject>;
+// One `ofd:CompositeObject` (第 13 章): a group drawn as one unit, with its own `Boundary`, `CTM`
+// and `Clips`, whose content is the other objects it holds. The standard puts that content in a
+// vector-image resource the `ResourceID` names and gives the object no children of its own; the
+// documents that carry composites in practice -- both samples here, and what generators write --
+// write the objects inline instead, so that is the form read here. A composite that only names a
+// `ResourceID` draws nothing yet.
+//
+// The children's coordinates are the composite's own: an object at (0, 0) inside a composite whose
+// Boundary starts at (41, 47) lands at (41, 47) on the page, and the composite's CTM turns the
+// whole group about that origin. A composite may hold composites, and the frames compose.
+struct CompositeObject;
+
+// The objects a page block can hold, in the order it holds them. A composite is held by a shared
+// pointer because it holds a vector of these in turn -- a variant cannot hold a type that holds the
+// variant -- and sharing keeps the whole tree copyable, which is what a test that builds a page by
+// value wants. Parsed content is never modified, so the sharing costs nothing.
+using ContentObject =
+    std::variant<TextObject, PathObject, ImageObject, std::shared_ptr<CompositeObject>>;
+
+struct CompositeObject {
+  std::string id;
+  // Whether the file wrote `Boundary`: the area the group is drawn in, in the container's own
+  // coordinates (表 34: "页面坐标或其他容器坐标").
+  bool has_boundary{false};
+  BBox boundary;
+  std::optional<Matrix> ctm;
+  std::vector<ClipArea> clips;
+  // The group's content, in paint order.
+  std::vector<ContentObject> objects;
+};
 
 // One `ofd:Layer` with its objects in document order. `clip` is the `Boundary` of the
 // `ofd:PageBlock` the layer sits in, carried as the layer's implicit clip rectangle; a

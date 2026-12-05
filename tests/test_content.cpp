@@ -1295,8 +1295,8 @@ TEST(content_tolerates_unknown_objects) {
   const pugi::xml_node root = parse_page_root(
       doc,
       "<ofd:Layer ID=\"1\">"
-      // A CompositeObject is skipped whole: its nested path must not join the layer that
-      // owns it, and it must not swallow its siblings either.
+      // A CompositeObject is an object of the layer, not a container of it: its nested path
+      // belongs to the group, which places and clips it, and must not join the layer.'  '
       "<ofd:CompositeObject ID=\"20\" Boundary=\"0 0 10 10\">"
       "<ofd:PathObject ID=\"21\" Data=\"M 1 1 L 2 2\"/>"
       "</ofd:CompositeObject>"
@@ -1318,18 +1318,26 @@ TEST(content_tolerates_unknown_objects) {
   const ofd::PageContent page = ofd::parse_content(root);
 
   REQUIRE(page.layers.size() == std::size_t{2});
-  REQUIRE(page.layers[0].objects.size() == std::size_t{3});
-  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(page.layers[0].objects.size() == std::size_t{4});
+  // The group is the layer's first object, and the path is the group's own -- not the layer's.
+  const std::shared_ptr<ofd::CompositeObject>* composite =
+      std::get_if<std::shared_ptr<ofd::CompositeObject>>(&page.layers[0].objects[0]);
+  REQUIRE(composite != nullptr);
+  CHECK_EQ((*composite)->id, std::string("20"));
+  REQUIRE((*composite)->objects.size() == std::size_t{1});
+  const ofd::PathObject* grouped = std::get_if<ofd::PathObject>(&(*composite)->objects[0]);
+  REQUIRE(grouped != nullptr);
+  CHECK_EQ(grouped->id, std::string("21"));
+
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 1);
   REQUIRE(text != nullptr);
   CHECK_EQ(text->id, std::string("22"));
-  const ofd::PathObject* first_path = object_at<ofd::PathObject>(page, 0, 1);
+  const ofd::PathObject* first_path = object_at<ofd::PathObject>(page, 0, 2);
   REQUIRE(first_path != nullptr);
   CHECK_EQ(first_path->id, std::string("24"));
-  const ofd::PathObject* second_path = object_at<ofd::PathObject>(page, 0, 2);
+  const ofd::PathObject* second_path = object_at<ofd::PathObject>(page, 0, 3);
   REQUIRE(second_path != nullptr);
   CHECK_EQ(second_path->id, std::string("25"));
-  // Nothing from the CompositeObject came through.
-  CHECK(object_at<ofd::PathObject>(page, 0, 0) == nullptr);
 
   REQUIRE(page.layers[1].objects.size() == std::size_t{1});
   const ofd::ImageObject* wrapped = object_at<ofd::ImageObject>(page, 1, 0);

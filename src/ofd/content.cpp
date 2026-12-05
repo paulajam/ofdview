@@ -595,9 +595,9 @@ ImageObject parse_image_object(pugi::xml_node n) {
   return image;
 }
 
-// Element names that carry page content. `CompositeObject` is on the list on purpose: v1 does
-// not composite, and walking into one would pull its nested objects into the layer that owns
-// it -- which is exactly what skipping it must avoid.
+// Element names that carry page content. `CompositeObject` is on the list because it is an
+// object, not a container: its children belong to it, and walking into it from the layer walk
+// would pull them out of the group that places and clips them.
 bool is_content_object(std::string_view local) {
   return local == "TextObject" || local == "PathObject" || local == "ImageObject" ||
          local == "CompositeObject";
@@ -609,13 +609,20 @@ bool is_content_object(std::string_view local) {
 // block rarely sits more than two levels below `ofd:Content`.
 constexpr int kMaxContainerDepth = 64;
 
-// Collects the objects under one container -- a layer, or a `ofd:PageBlock` inside one -- into
-// `layer`, in document order. CT_Layer extends CT_PageBlock, so a block inside a layer holds the
-// layer's own objects and the walk descends into it: a generator that groups a page's content in
-// blocks would otherwise show nothing. An object type this viewer does not implement is skipped
-// without disturbing its siblings.
-void collect_objects(pugi::xml_node parent, Layer& layer, const DrawParamRes* inherited,
-                     const ResourceSet& resources, int depth) {
+// One `ofd:CompositeObject`: a group with its own Boundary, CTM and Clips, whose content is the
+// objects written inside it. The standard keeps that content in a vector-image resource instead
+// (第 13 章), but the documents in the wild -- and both samples here -- write the objects inline,
+// so that is what is read; a composite naming only a `ResourceID` therefore draws nothing.
+CompositeObject parse_composite_object(pugi::xml_node n, const DrawParamRes* inherited,
+                                       const ResourceSet& resources, int depth);
+
+// Collects the objects under one container -- a layer, a `ofd:PageBlock` inside one, or a
+// composite -- into `objects`, in document order. CT_Layer extends CT_PageBlock, so a block inside
+// a layer holds the layer's own objects and the walk descends into it: a generator that groups a
+// page's content in blocks would otherwise show nothing. An object type this viewer does not
+// implement is skipped without disturbing its siblings.
+void collect_objects(pugi::xml_node parent, std::vector<ContentObject>& objects,
+                     const DrawParamRes* inherited, const ResourceSet& resources, int depth) {
   for (pugi::xml_node child = parent.first_child(); child; child = child.next_sibling()) {
     if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
       continue;
@@ -629,18 +636,38 @@ void collect_objects(pugi::xml_node parent, Layer& layer, const DrawParamRes* in
       // there is no clip to apply and nothing to place -- only children to reach. The depth bound
       // keeps a hostile document from recursing once per wrapper (see kMaxContainerDepth).
       if (depth < kMaxContainerDepth) {
-        collect_objects(child, layer, inherited, resources, depth + 1);
+        collect_objects(child, objects, inherited, resources, depth + 1);
       }
       continue;
     }
     if (local == "TextObject") {
-      layer.objects.emplace_back(parse_text_object(child, resources, inherited));
+      objects.emplace_back(parse_text_object(child, resources, inherited));
     } else if (local == "PathObject") {
-      layer.objects.emplace_back(parse_path_object(child, resources, inherited));
+      objects.emplace_back(parse_path_object(child, resources, inherited));
     } else if (local == "ImageObject") {
-      layer.objects.emplace_back(parse_image_object(child));
+      objects.emplace_back(parse_image_object(child));
+    } else if (local == "CompositeObject") {
+      objects.emplace_back(std::make_shared<CompositeObject>(
+          parse_composite_object(child, inherited, resources, depth + 1)));
     }
   }
+}
+
+CompositeObject parse_composite_object(pugi::xml_node n, const DrawParamRes* inherited,
+                                       const ResourceSet& resources, int depth) {
+  CompositeObject composite;
+  composite.id = attr_string(n, "ID");
+  const std::optional<BBox> boundary = boundary_of(n);
+  composite.has_boundary = boundary.has_value();
+  composite.boundary = boundary.value_or(BBox{});
+  composite.ctm = ctm_of(n);
+  read_clips(n, composite.clips);
+  // A composite's own `DrawParam` is what its children inherit, the way a layer's is.
+  const DrawParamRes* const child_inherited = object_draw_param(n, resources, inherited);
+  if (depth < kMaxContainerDepth) {
+    collect_objects(n, composite.objects, child_inherited, resources, depth + 1);
+  }
+  return composite;
 }
 
 // Collects one `ofd:Layer` and its objects.
@@ -671,7 +698,7 @@ void collect_layer(pugi::xml_node layer_node, std::optional<BBox> clip,
       }
     }
   }
-  collect_objects(layer_node, layer, inherited, resources, 0);
+  collect_objects(layer_node, layer.objects, inherited, resources, 0);
   content.layers.push_back(std::move(layer));
 }
 

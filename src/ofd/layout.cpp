@@ -104,6 +104,39 @@ void write_residual_transform(const Matrix& m, float scale, float out[6]) {
   }
 }
 
+// How deep composites may nest. A composite holds objects, and a hostile document could nest them
+// without bound; 32 is far past any real group, where one composite holding another is already
+// unusual.
+constexpr int kMaxCompositeDepth = 32;
+
+// Where a container's own space sits on the page, in millimetres: page = linear . p + translation.
+// A page's content is drawn in the page's own space, so the frame starts as the identity; a
+// composite hands its children the frame its own Boundary and CTM make, and a nested composite
+// composes again -- three nested turns of 120 degrees come back to the identity, which is exactly
+// what a sample checks.
+using Frame = Matrix;
+
+// `outer` applied to what `inner` produces, both in millimetres.
+Frame compose(const Frame& outer, const Frame& inner) {
+  Frame out;
+  out.a = outer.a * inner.a + outer.c * inner.b;
+  out.b = outer.b * inner.a + outer.d * inner.b;
+  out.c = outer.a * inner.c + outer.c * inner.d;
+  out.d = outer.b * inner.c + outer.d * inner.d;
+  out.e = outer.a * inner.e + outer.c * inner.f + outer.e;
+  out.f = outer.b * inner.e + outer.d * inner.f + outer.f;
+  return out;
+}
+
+// One object's own placement in its container: page = Boundary origin + CTM(local), which is the
+// composition a path, a text code and a picture all use.
+Frame object_frame(const BBox& boundary, const std::optional<Matrix>& ctm) {
+  Frame frame = ctm.value_or(Matrix{});
+  frame.e += boundary.x;
+  frame.f += boundary.y;
+  return frame;
+}
+
 // The object's colour with OFD's 0-255 Alpha attribute multiplied into the colour's own
 // opacity; to_bgra() clamps the product once it is known.
 std::uint32_t text_color(const TextObject& text) {
@@ -132,7 +165,8 @@ float object_opacity(int alpha) {
 //
 // `alpha` is the object's own 0..1 `Alpha`, multiplied into the colour and into every stop of
 // the ramp: a foreground watermark is the same paint, laid down this transparent.
-int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha) {
+int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha,
+                 const Frame& frame) {
   if (!paint.gradient) {
     return -1;
   }
@@ -140,12 +174,16 @@ int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, fl
   GradientItem item;
   item.kind = source.kind == Gradient::Kind::Radial ? GradientItem::Kind::Radial
                                                    : GradientItem::Kind::Axial;
-  item.x0 = mm_to_dip(boundary.x + source.start_x);
-  item.y0 = mm_to_dip(boundary.y + source.start_y);
-  item.x1 = mm_to_dip(boundary.x + source.end_x);
-  item.y1 = mm_to_dip(boundary.y + source.end_y);
-  item.r0 = mm_to_dip(source.start_radius);
-  item.r1 = mm_to_dip(source.end_radius);
+  // The ramp is written in the object's own millimetres, so the container's frame places it: a
+  // composite that turns its children turns their ramps with them, and a scaled frame scales the
+  // radii the same way it scales the picture.
+  item.x0 = mm_to_dip(transform_x(frame, boundary.x + source.start_x, boundary.y + source.start_y));
+  item.y0 = mm_to_dip(transform_y(frame, boundary.x + source.start_x, boundary.y + source.start_y));
+  item.x1 = mm_to_dip(transform_x(frame, boundary.x + source.end_x, boundary.y + source.end_y));
+  item.y1 = mm_to_dip(transform_y(frame, boundary.x + source.end_x, boundary.y + source.end_y));
+  const float radius_scale = ctm_scale(frame);
+  item.r0 = mm_to_dip(source.start_radius * radius_scale);
+  item.r1 = mm_to_dip(source.end_radius * radius_scale);
   item.extend = source.extend;
   for (const GradientStop& stop : source.stops) {
     Color color = stop.color;
@@ -383,18 +421,20 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
 }
 
 // Appends one glyph run per TextCode of `text`.
-void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
+void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const Frame& frame) {
   const ResolvedFont font = fonts.resolve(text);
   const std::uint32_t color = text_color(text);
   // One ramp per object, however many codes it sets: every run of the object paints the same
   // gradient.
   const int gradient =
-      append_paint(list, text.fill, text.boundary, static_cast<float>(text.alpha) / 255.0f);
+      append_paint(list, text.fill, text.boundary, static_cast<float>(text.alpha) / 255.0f,
+                   frame);
   // The pen is a paint of its own: a hollow title's outline is one more ramp in the same list, and
   // its colour stands in for it when it is solid.
   const int stroke_gradient =
       text.stroke_on
-          ? append_paint(list, text.stroke, text.boundary, static_cast<float>(text.alpha) / 255.0f)
+          ? append_paint(list, text.stroke, text.boundary,
+                         static_cast<float>(text.alpha) / 255.0f, frame)
           : -1;
   const std::uint32_t stroke_color =
       text.stroke_on
@@ -405,9 +445,9 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   if (text.ctm) {
     ctm = *text.ctm;
   }
-  // The CTM's uniform scale applies to the run's own millimetre space: to the em size and
-  // to every DeltaX advance alike.
-  const float scale = ctm_scale(ctm);
+  // The uniform scale the run's own millimetre space is drawn at -- its own CTM's, times whatever
+  // the container it sits in applies -- is what the em size and every DeltaX advance follow.
+  const float scale = ctm_scale(ctm) * ctm_scale(frame);
   const float size_dip = mm_to_dip(text.size_mm * scale);
 
   // `ReadDirection="1"`: down the page, one character a row. `CharDirection` then turns each
@@ -451,10 +491,10 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     // and the Boundary origin then places the object: page = Boundary + CTM(code). Applying the
     // CTM to the Boundary as well would rotate the placement and throw a seal's curved text off
     // its circle.
-    const float local_x = transform_x(ctm, code.x, code.y);
-    const float local_y = transform_y(ctm, code.x, code.y);
-    run.origin_x = mm_to_dip(text.boundary.x + local_x);
-    run.origin_y = mm_to_dip(text.boundary.y + local_y);
+    const float local_x = text.boundary.x + transform_x(ctm, code.x, code.y);
+    const float local_y = text.boundary.y + transform_y(ctm, code.x, code.y);
+    run.origin_x = mm_to_dip(transform_x(frame, local_x, local_y));
+    run.origin_y = mm_to_dip(transform_y(frame, local_x, local_y));
     run.color_bgra = color;
     run.gradient = gradient;
     run.fill_text = text.fill_on;
@@ -462,7 +502,9 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.stroke_bgra = stroke_color;
     run.stroke_gradient = stroke_gradient;
     run.stroke_width_dip = mm_to_dip(text.line_width_mm * scale);
-    write_residual_transform(ctm, scale, run.transform);
+    // What the origin and the size do not already express is the turn the run is drawn under: its
+    // own CTM's, composed with the container's, over the one scale both were applied at.
+    write_residual_transform(compose(frame, ctm), scale, run.transform);
     if (turn == 0) {
       list.items.push_back(std::move(run));
     } else {
@@ -507,7 +549,7 @@ std::vector<float> dash_lengths(std::string_view pattern) {
 // One path: its segments parsed from the OFD `Data` string and converted to DIP, its paint
 // and stroke parameters, and the object CTM for the renderer to apply on top. A path whose
 // data yields no segment draws nothing and adds no item.
-void add_path(const PathObject& path, DisplayList& list) {
+void add_path(const PathObject& path, DisplayList& list, const Frame& frame) {
   std::vector<PathSeg> segs = parse_path_data(path.data);
   if (segs.empty()) {
     return;
@@ -529,11 +571,11 @@ void add_path(const PathObject& path, DisplayList& list) {
   const float alpha = object_opacity(path.alpha);
   if (path.fill) {
     item.fill = paint_word(*path.fill, path.alpha);
-    item.fill_gradient = append_paint(list, *path.fill, path.boundary, alpha);
+    item.fill_gradient = append_paint(list, *path.fill, path.boundary, alpha, frame);
   }
   if (path.stroke) {
     item.stroke = paint_word(*path.stroke, path.alpha);
-    item.stroke_gradient = append_paint(list, *path.stroke, path.boundary, alpha);
+    item.stroke_gradient = append_paint(list, *path.stroke, path.boundary, alpha, frame);
   }
   item.even_odd = path.even_odd;
   item.stroke_width_dip = mm_to_dip(path.line_width_mm);
@@ -542,15 +584,16 @@ void add_path(const PathObject& path, DisplayList& list) {
   item.cap = path.cap;
   item.join = path.join;
   item.miter_limit = path.miter_limit;
-  // page = Boundary + CTM(local), the same composition a text code uses: the CTM's linear part
-  // rotates or scales the points, and the Boundary origin is added after it.
-  const Matrix ctm = path.ctm.value_or(Matrix{});
-  item.transform[0] = ctm.a;
-  item.transform[1] = ctm.b;
-  item.transform[2] = ctm.c;
-  item.transform[3] = ctm.d;
-  item.transform[4] = mm_to_dip(ctm.e + path.boundary.x);
-  item.transform[5] = mm_to_dip(ctm.f + path.boundary.y);
+  // page = container frame o (Boundary + CTM(local)), the same composition a text code uses: the
+  // CTM's linear part rotates or scales the points, the Boundary origin is added after it, and the
+  // frame of whatever holds the object places the result -- the identity at the top of a page.
+  const Frame page = compose(frame, object_frame(path.boundary, path.ctm));
+  item.transform[0] = page.a;
+  item.transform[1] = page.b;
+  item.transform[2] = page.c;
+  item.transform[3] = page.d;
+  item.transform[4] = mm_to_dip(page.e);
+  item.transform[5] = mm_to_dip(page.f);
   list.items.push_back(std::move(item));
 }
 
@@ -615,7 +658,8 @@ class ImageStore {
 //
 // An image object with no ResourceID names nothing the renderer could decode, so it adds
 // neither an item nor a request.
-void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) {
+void add_image(const ImageObject& image, ImageStore& images, DisplayList& list,
+               const Frame& frame) {
   if (image.resource_id.empty()) {
     return;
   }
@@ -641,37 +685,45 @@ void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) 
   // the same code that sizes a picture.
   item.dest_w = mm_to_dip(turns_the_box ? image.boundary.w : 1.0f);
   item.dest_h = mm_to_dip(turns_the_box ? image.boundary.h : 1.0f);
-  item.transform[0] = ctm.a;
-  item.transform[1] = ctm.b;
-  item.transform[2] = ctm.c;
-  item.transform[3] = ctm.d;
-  item.transform[4] = mm_to_dip(ctm.e + image.boundary.x);
-  item.transform[5] = mm_to_dip(ctm.f + image.boundary.y);
+  const Frame page = compose(frame, object_frame(image.boundary, image.ctm));
+  item.transform[0] = page.a;
+  item.transform[1] = page.b;
+  item.transform[2] = page.c;
+  item.transform[3] = page.d;
+  item.transform[4] = mm_to_dip(page.e);
+  item.transform[5] = mm_to_dip(page.f);
   list.items.push_back(item);
 }
 
-// The rectangular region a PageBlock's Boundary clips its layers to, as segments in DIP.
-// The boundary is not normalised by content.cpp, so an inverted rectangle (negative width
-// or height) is folded the right way round here -- as the image placement does -- instead
-// of clipping everything away.
-ClipItem clip_item(const BBox& box) {
-  const float left = mm_to_dip(std::min(box.x, box.x + box.w));
-  const float top = mm_to_dip(std::min(box.y, box.y + box.h));
-  const float right = mm_to_dip(std::max(box.x, box.x + box.w));
-  const float bottom = mm_to_dip(std::max(box.y, box.y + box.h));
+// The region a Boundary clips to, as segments in DIP: a rectangle in the container's own space, put
+// on the page by `frame`. Inside a composite that turns its children the rectangle turns with
+// them, which is why it is built as four corners rather than as two ranges. A page block's box is
+// written in the page's own space, so the default frame -- the identity -- is what it asks for.
+ClipItem clip_item(const BBox& box, const Frame& frame = Frame{}) {
+  // The boundary is not normalised by content.cpp, so an inverted rectangle (negative width or
+  // height) is folded the right way round here -- as the image placement does -- instead of
+  // clipping everything away.
+  const float left = std::min(box.x, box.x + box.w);
+  const float top = std::min(box.y, box.y + box.h);
+  const float right = std::max(box.x, box.x + box.w);
+  const float bottom = std::max(box.y, box.y + box.h);
   ClipItem clip;
-  clip.segs.push_back(PathSeg{PathSeg::Kind::MoveTo, {left, top}});
-  clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {right, top}});
-  clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {right, bottom}});
-  clip.segs.push_back(PathSeg{PathSeg::Kind::LineTo, {left, bottom}});
+  const float corners[4][2] = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+  for (int index = 0; index < 4; ++index) {
+    const float x = transform_x(frame, corners[index][0], corners[index][1]);
+    const float y = transform_y(frame, corners[index][0], corners[index][1]);
+    clip.segs.push_back(PathSeg{index == 0 ? PathSeg::Kind::MoveTo : PathSeg::Kind::LineTo,
+                                {mm_to_dip(x), mm_to_dip(y)}});
+  }
   clip.segs.push_back(PathSeg{PathSeg::Kind::Close, {}});
   return clip;
 }
 
+
 // The clip one `ofd:Clip` region describes, in page DIP. The path is drawn at its own numbers, the
 // Area's CTM carries that frame into the object's, and the object's Boundary origin puts it on the
 // page. The region is what the object is cut down to: a square clipped to a circle is a circle.
-std::optional<ClipItem> clip_area_item(const ClipArea& area, const BBox& object_boundary) {
+std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame) {
   std::vector<PathSeg> segs = ofd::parse_path_data(area.data);
   if (segs.empty()) {
     return std::nullopt;
@@ -694,14 +746,143 @@ std::optional<ClipItem> clip_area_item(const ClipArea& area, const BBox& object_
     for (std::size_t index = 0; index + 1 < values; index += 2) {
       const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
       const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
-      // The area's coordinates are relative to the graphic unit it clips, so its Boundary origin
-      // is what puts the clip on the page.
-      seg.x[index] = mm_to_dip(object_boundary.x + placed_x);
-      seg.x[index + 1] = mm_to_dip(object_boundary.y + placed_y);
+      // The area's coordinates are in the space the object's own numbers are written in, which is
+      // what `frame` carries from there to the page: the object's Boundary origin and CTM, and the
+      // frame of whatever container holds it. A turned group turns its clip with it.
+      seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
+      seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
     }
     clip.segs.push_back(seg);
   }
   return clip;
+}
+
+// Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
+// `slot` selects the layers of one `Type`; no slot paints every layer in document order, which
+// is what a template page's own content asks for (its layers keep their internal order).
+// One object's clips and its own box, whichever kind it is -- a composite included, since a group is
+// a graphic unit like any other and 表 34 gives it the same three attributes.
+const std::vector<ClipArea>& object_clips(const ContentObject& object) {
+  static const std::vector<ClipArea> kNone;
+  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+    return text->clips;
+  }
+  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+    return path->clips;
+  }
+  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+    return image->clips;
+  }
+  if (const std::shared_ptr<CompositeObject>* composite =
+          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
+    return (*composite)->clips;
+  }
+  return kNone;
+}
+
+const BBox& object_boundary(const ContentObject& object) {
+  static const BBox kNone;
+  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+    return text->boundary;
+  }
+  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+    return path->boundary;
+  }
+  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+    return image->boundary;
+  }
+  if (const std::shared_ptr<CompositeObject>* composite =
+          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
+    return (*composite)->boundary;
+  }
+  return kNone;
+}
+
+std::optional<Matrix> object_ctm(const ContentObject& object) {
+  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+    return text->ctm;
+  }
+  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+    return path->ctm;
+  }
+  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+    return image->ctm;
+  }
+  if (const std::shared_ptr<CompositeObject>* composite =
+          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
+    return (*composite)->ctm;
+  }
+  return std::nullopt;
+}
+
+bool object_has_boundary(const ContentObject& object) {
+  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+    return text->has_boundary;
+  }
+  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+    return path->has_boundary;
+  }
+  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+    return image->has_boundary;
+  }
+  if (const std::shared_ptr<CompositeObject>* composite =
+          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
+    return (*composite)->has_boundary;
+  }
+  return false;
+}
+
+// Paints one object in the frame of the container that holds it: its own box and clips bracket it,
+// and its coordinates are read in that container's space. A composite then paints its children in
+// the frame its own Boundary and CTM make, which is how a group of groups composes.
+void paint_object(const ContentObject& object, FontStore& fonts, ImageStore& images,
+                  DisplayList& list, const Frame& frame, int depth) {
+  const std::vector<ClipArea>& clips = object_clips(object);
+  const BBox& boundary = object_boundary(object);
+  const bool has_boundary = object_has_boundary(object);
+  // A Boundary places the unit and says how large it is; it does not cut the ink off at its edge.
+  // Two documents say so. A sample's four groups are one figure turned 120 degrees about its own
+  // centre, and they can only coincide if the corner markers that straddle the box survive -- a
+  // clip cuts a circle into a dome, and a different dome on every turn. And a stroke drawn along a
+  // path's own bounding rectangle has half its width outside that rectangle by construction, which
+  // is how a generator writes a pen, not a mistake to trim.
+  //
+  // What a box with no width or no height still means is "nowhere to show anything": a sample
+  // carries such a text object as a trap for readers that place it by its TextCode alone, and the
+  // reference render of that page has no ink there. The attribute is optional, and a unit the file
+  // left it off draws to its own edge.
+  if (has_boundary && (boundary.w <= 0.0f || boundary.h <= 0.0f)) {
+    return;
+  }
+  // An object's own `Clips` are written in its own space, so they are placed by the same frame its
+  // content is: the Boundary origin and CTM inside, the container's frame outside.
+  const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
+  int pushed = 0;
+  for (const ClipArea& area : clips) {
+    if (const std::optional<ClipItem> clip = clip_area_item(area, own)) {
+      list.items.push_back(*clip);
+      ++pushed;
+    }
+  }
+  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+    add_text(*text, fonts, list, frame);
+  } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
+    add_path(*path, list, frame);
+  } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+    add_image(*image, images, list, frame);
+  } else if (const std::shared_ptr<CompositeObject>* composite =
+                 std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
+    if (*composite != nullptr && depth < kMaxCompositeDepth) {
+      const Frame inner =
+          compose(frame, object_frame((*composite)->boundary, (*composite)->ctm));
+      for (const ContentObject& child : (*composite)->objects) {
+        paint_object(child, fonts, images, list, inner, depth + 1);
+      }
+    }
+  }
+  for (; pushed > 0; --pushed) {
+    list.items.push_back(ClipPopItem{});
+  }
 }
 
 // Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
@@ -715,49 +896,13 @@ void paint_layers(const PageContent& content, std::optional<PaintOrder> slot, Fo
     }
     // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
     // of several blocks nests them in paint order: the pop always follows the items the
-    // push covers.
+    // push covers. A page block's box is written in the page's own space, so its frame is the
+    // identity however deep the layers nest.
     if (layer.clip) {
       list.items.push_back(clip_item(*layer.clip));
     }
     for (const ContentObject& object : layer.objects) {
-      // An object's own `ofd:Clips` bracket it: the pushes go before its items and the pops
-      // after them, so the object alone is cut down and its neighbours are not.
-      const std::vector<ClipArea>& object_clips =
-          std::visit([](const auto& one) -> const std::vector<ClipArea>& { return one.clips; },
-                     object);
-      const BBox& object_boundary =
-          std::visit([](const auto& one) -> const BBox& { return one.boundary; }, object);
-      const bool has_boundary =
-          std::visit([](const auto& one) { return one.has_boundary; }, object);
-      // 表 34: the Boundary is the unit's bounding rectangle, in page space, and a unit that
-      // draws outside it is clipped. A box with no width or no height therefore has nowhere to
-      // draw: the unit paints nothing, which is the answer a document that carries such a box as
-      // a trap is asking for. The attribute is optional, and a unit without one draws to its own
-      // edge with nothing clipping it.
-      if (has_boundary && (object_boundary.w <= 0.0f || object_boundary.h <= 0.0f)) {
-        continue;
-      }
-      int pushed = 0;
-      if (has_boundary) {
-        list.items.push_back(clip_item(object_boundary));
-        ++pushed;
-      }
-      for (const ClipArea& area : object_clips) {
-        if (const std::optional<ClipItem> clip = clip_area_item(area, object_boundary)) {
-          list.items.push_back(*clip);
-          ++pushed;
-        }
-      }
-      if (const TextObject* text = std::get_if<TextObject>(&object)) {
-        add_text(*text, fonts, list);
-      } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
-        add_path(*path, list);
-      } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
-        add_image(*image, images, list);
-      }
-      for (; pushed > 0; --pushed) {
-        list.items.push_back(ClipPopItem{});
-      }
+      paint_object(object, fonts, images, list, Frame{}, 0);
     }
     if (layer.clip) {
       list.items.push_back(ClipPopItem{});
