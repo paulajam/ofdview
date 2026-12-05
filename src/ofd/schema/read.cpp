@@ -70,7 +70,7 @@ bool split_components(std::string_view text, std::vector<std::string_view>& toke
   return !tokens.empty();
 }
 
-std::optional<std::vector<float>> parse_components(const Ctx& ctx, std::string_view name,
+std::optional<std::vector<float>> parse_components(const Ctx& ctx, std::string_view path,
                                                    std::string_view text) {
   std::vector<std::string_view> tokens;
   bool used_comma = false;
@@ -79,7 +79,7 @@ std::optional<std::vector<float>> parse_components(const Ctx& ctx, std::string_v
     return std::nullopt;
   }
   if (used_comma) {
-    record(ctx, Diagnostic::Severity::Legacy, attribute_path(ctx, name),
+    record(ctx, Diagnostic::Severity::Legacy, std::string(path),
            "the standard separates an array with spaces, not commas");
   }
   std::vector<float> values;
@@ -87,7 +87,8 @@ std::optional<std::vector<float>> parse_components(const Ctx& ctx, std::string_v
   for (const std::string_view token : tokens) {
     float value = 0.0f;
     if (!parse_real(token, value)) {
-      record_unreadable(ctx, name, text, "a list of numbers");
+      record(ctx, Diagnostic::Severity::Warning, std::string(path),
+             quoted(text) + " is not a list of numbers");
       return std::nullopt;
     }
     values.push_back(value);
@@ -273,7 +274,12 @@ std::optional<std::vector<float>> attr_array(const Ctx& ctx, pugi::xml_node node
   if (!text) {
     return std::nullopt;
   }
-  return parse_components(ctx, name, *text);
+  return parse_components(ctx, attribute_path(ctx, name), *text);
+}
+
+std::optional<std::vector<float>> parse_array_text(const Ctx& ctx, std::string_view path,
+                                                   std::string_view text) {
+  return parse_components(ctx, path, text);
 }
 
 std::optional<std::string> require_string(const Ctx& ctx, pugi::xml_node node,

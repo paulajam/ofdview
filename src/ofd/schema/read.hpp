@@ -102,6 +102,12 @@ std::optional<Pos> attr_pos(const Ctx& ctx, pugi::xml_node node, std::string_vie
 std::optional<std::vector<float>> attr_array(const Ctx& ctx, pugi::xml_node node,
                                              std::string_view name);
 
+// The same list, for a value that did not come from an attribute of `node`: an element's own
+// text, or a compatibility spelling whose value sits in another attribute. `path` is the full
+// diagnostic path, attribute suffix included.
+std::optional<std::vector<float>> parse_array_text(const Ctx& ctx, std::string_view path,
+                                                   std::string_view text);
+
 // The same readers for an attribute the schema marks `use="required"`: an absent one is an Error
 // as well as no value.
 std::optional<std::string> require_string(const Ctx& ctx, pugi::xml_node node,
