@@ -484,7 +484,9 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
   text.fill = text_fill(n, draw_param, resources);
   // CT_Text's two switches: filled unless `Fill="false"`, stroked only when `Stroke="true"`. The
   // pen's colour and width follow the same order a path's does -- the object's own, then the draw
-  // parameter's, then the OFD default (表34).
+  // parameter's, then the OFD default. 表45 gives text a different default from a path here: a
+  // `StrokeColor` the document leaves out is transparent, so an object that asks to be stroked
+  // and names no pen colour anywhere paints nothing rather than inventing one.
   text.fill_on = !paint_off(n, "Fill");
   text.stroke_on = attr_is_true(n, "Stroke");
   if (text.stroke_on) {
@@ -493,6 +495,10 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
     } else if (const std::optional<Paint> inherited_pen_paint =
                    draw_param_paint(draw_param, resources, false)) {
       text.stroke = *inherited_pen_paint;
+    } else {
+      Paint transparent;
+      transparent.color.alpha = 0.0f;
+      text.stroke = transparent;
     }
   }
   float line_width = 0.0f;

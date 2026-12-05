@@ -1102,6 +1102,11 @@ TEST(content_parses_a_hollow_text_object) {
       "<ofd:TextCode X=\"0\" Y=\"2.752\">HOLLOW</ofd:TextCode></ofd:TextObject>"
       "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3\" Boundary=\"0 0 10 4\">"
       "<ofd:TextCode X=\"0\" Y=\"2.58\">solid</ofd:TextCode></ofd:TextObject>"
+      // 表 45: `StrokeColor` 默认为透明色. A hollow object that names no pen colour anywhere
+      // therefore paints nothing, instead of an outline the file never asked to be black.
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"9\" Boundary=\"0 0 10 9\" "
+      "Stroke=\"true\" Fill=\"false\">"
+      "<ofd:TextCode X=\"0\" Y=\"2\">pen</ofd:TextCode></ofd:TextObject>"
       "</ofd:Layer>");
   REQUIRE(root);
 
@@ -1111,12 +1116,18 @@ TEST(content_parses_a_hollow_text_object) {
   CHECK(!hollow->fill_on);
   CHECK(hollow->stroke_on);
   CHECK_EQ(hollow->line_width_mm, 0.35f);
+  CHECK_EQ(hollow->stroke.color.alpha, 1.0f);
 
   // A text object that says nothing is filled and not stroked -- the CT_Text defaults.
   const ofd::TextObject* solid = object_at<ofd::TextObject>(page, 0, 1);
   REQUIRE(solid != nullptr);
   CHECK(solid->fill_on);
   CHECK(!solid->stroke_on);
+
+  const ofd::TextObject* colourless = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(colourless != nullptr);
+  CHECK(colourless->stroke_on);
+  CHECK_EQ(colourless->stroke.color.alpha, 0.0f);
 }
 
 TEST(content_parses_an_image_mask) {
