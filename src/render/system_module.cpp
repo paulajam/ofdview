@@ -29,10 +29,20 @@ struct Modules {
   }
 };
 
+// The probe a test installs, and nothing else: unset is the production behaviour.
+MissingModuleProbe missing_module_probe = nullptr;
+
 }  // namespace
+
+void set_missing_module_probe_for_testing(MissingModuleProbe probe) noexcept {
+  missing_module_probe = probe;
+}
 
 void* system_proc(const wchar_t* module, const char* name) noexcept {
   if (module == nullptr || name == nullptr) {
+    return nullptr;
+  }
+  if (missing_module_probe != nullptr && missing_module_probe(module)) {
     return nullptr;
   }
   // Deliberately leaked: unloading it in a static destructor would leave any face or target built

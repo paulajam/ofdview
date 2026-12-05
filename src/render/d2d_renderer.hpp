@@ -3,9 +3,8 @@
 // The Direct2D renderer: turns a platform-independent DisplayList into Direct2D draw
 // calls. Paths, clip regions, text runs and images are drawn here.
 
-#include <stdexcept>
-
 #include "ofd/display_list.hpp"
+#include "render/render_error.hpp"
 #include <d2d1.h>
 
 struct ID2D1RenderTarget;
@@ -14,13 +13,6 @@ namespace ofd::render {
 
 class FontProvider;
 class ImageCache;
-
-// Anything the renderer cannot carry on from: a bad argument, or a Direct2D call that
-// failed -- including a target that has to be recreated after a device-lost.
-class RenderError : public std::runtime_error {
- public:
-  using std::runtime_error::runtime_error;
-};
 
 class D2dRenderer {
  public:

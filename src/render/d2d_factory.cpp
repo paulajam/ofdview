@@ -40,7 +40,7 @@ D2dFactory D2dFactory::create() {
   const auto create_factory =
       reinterpret_cast<CreateFactoryFn>(system_proc(L"d2d1.dll", "D2D1CreateFactory"));
   if (create_factory == nullptr) {
-    throw RenderError("Direct2D is not available (d2d1.dll could not be loaded)");
+    throw SystemLibraryMissing("Direct2D is not available (d2d1.dll could not be loaded)");
   }
   const HRESULT hr =
       create_factory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr,

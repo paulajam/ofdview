@@ -145,7 +145,10 @@ also what a host that zeroes the structure, passes no options at all, or was bui
 `ofd_view_options` that predates the field asks for. `OFD_BACKEND_DIRECT2D` and
 `OFD_BACKEND_GDIPLUS` name one backend and get exactly that one: `ofd_view_create` answers
 `OFD_E_BACKEND_UNAVAILABLE` rather than handing back the other backend, because a host that named
-one may be required to run it.
+one may be required to run it. The one exception is a machine that does not have the backend at
+all -- `d2d1.dll` or `DWrite.dll` missing, which the next section covers -- because there is
+nothing to refuse there: the document is shown through GDI+ and the control reports that, so a
+host that named Direct2D reads `OFD_BACKEND_GDIPLUS` back instead of failing to open.
 
 `ofd_view_backend()` never fails: a live control answers the backend fixed when it was created and
 never `OFD_BACKEND_AUTO`, while a null handle has no control behind it and answers
@@ -171,8 +174,12 @@ run actually builds that backend, so a host that paints through GDI+ never maps 
 a run really loaded with `--report-modules`. GDI+ pulls `DWrite.dll` in by itself as soon as it
 creates a font family (measured on Windows 11), so a page with text has that DLL in the process
 whichever backend drew it; what this project guarantees is that it does not ask for it. A machine
-without Direct2D is a backend that cannot be created, which `ofd_view_create` reports as
-`OFD_E_BACKEND_UNAVAILABLE` for a host that will fall back to GDI+.
+without Direct2D is not a document that cannot be shown: a run that named `OFD_BACKEND_DIRECT2D`
+gets GDI+ anyway, and reads that backend back from `ofd_view_backend()` and the
+`OFD_EVENT_BACKEND_SELECTED` message. A Direct2D that is installed but cannot be made -- a factory
+that refuses to start, a surface that cannot be built -- keeps its refusal and stays
+`OFD_E_BACKEND_UNAVAILABLE`, because that is a machine that has the rasteriser and failed to give
+it, not one that has none.
 
 A backend that fails for good -- the surface is gone and cannot be rebuilt, or it cannot be made
 again -- is reported like any other failure that has no status to return it from: an

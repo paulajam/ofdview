@@ -483,7 +483,7 @@ FontProvider::FontProvider() {
   const auto create_factory = reinterpret_cast<CreateFactoryFn>(
       system_proc(L"DWrite.dll", "DWriteCreateFactory"));
   if (create_factory == nullptr) {
-    throw RenderError("DirectWrite is not available (DWrite.dll could not be loaded)");
+    throw SystemLibraryMissing("DirectWrite is not available (DWrite.dll could not be loaded)");
   }
   check(create_factory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
                        reinterpret_cast<IUnknown**>(factory_.GetAddressOf())),

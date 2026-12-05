@@ -23,6 +23,7 @@
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
 #include "render/backend.hpp"
+#include "render/system_module.hpp"
 #include "render/d2d_backend.hpp"
 #include "render/font_provider.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
@@ -47,6 +48,7 @@ using ofd::render::GdiPlusBackend;
 using ofd::render::PagePlacement;
 using ofd::render::create;
 using ofd::render::set_backend_probe_for_testing;
+using ofd::render::set_missing_module_probe_for_testing;
 using ofd::render::to_string;
 using ofd::test::MessageWindow;
 using ofd::test::render_display_list;
@@ -82,6 +84,23 @@ struct Direct2dRefusal {
   Direct2dRefusal(const Direct2dRefusal&) = delete;
   Direct2dRefusal& operator=(const Direct2dRefusal&) = delete;
   ~Direct2dRefusal() { set_backend_probe_for_testing(nullptr); }
+};
+
+// Reports `module` as not installed for as long as it exists, which is what a machine without
+// Direct2D or DirectWrite looks like to the code that resolves them at run time.
+struct MissingLibrary {
+  explicit MissingLibrary(const wchar_t* module) {
+    wanted = module;
+    // Compared by text, not by address: two literals for the same DLL need not be one pointer, and
+    // a probe that quietly matched nothing would let the test pass on the machine it is about.
+    set_missing_module_probe_for_testing(
+        +[](const wchar_t* module) { return ::wcscmp(module, wanted) == 0; });
+  }
+  MissingLibrary(const MissingLibrary&) = delete;
+  MissingLibrary& operator=(const MissingLibrary&) = delete;
+  ~MissingLibrary() { set_missing_module_probe_for_testing(nullptr); }
+
+  static inline const wchar_t* wanted = nullptr;
 };
 
 // Refuses GDI+ and nothing else, for as long as it exists: the probe that tells a GdiPlus request
@@ -892,6 +911,31 @@ TEST(gdiplus_is_the_fallback_when_direct2d_is_refused) {
   CHECK(!refused_error.empty());
 }
 
+TEST(direct2d_falls_back_when_the_library_it_needs_is_missing) {
+  // A machine without d2d1.dll (or without DWrite.dll, which the Direct2D backend's fonts come
+  // from) cannot build that backend at all. That is not a host asking for a rasteriser this build
+  // will not give it: the document is still shown, through GDI+, even when the request named
+  // Direct2D and allowed no fallback.
+  for (const wchar_t* module : {L"d2d1.dll", L"DWrite.dll"}) {
+    const MissingLibrary missing(module);
+    std::string error;
+    const std::unique_ptr<Backend> fallback = create(BackendKind::Direct2D, false, &error);
+    REQUIRE(fallback != nullptr);
+    CHECK(error.empty());
+    CHECK(fallback->kind() == BackendKind::GdiPlus);
+  }
+}
+
+TEST(a_backend_that_fails_for_another_reason_does_not_fall_back) {
+  // What the fallback rule does *not* cover: a Direct2D that is present but cannot be made. A host
+  // that named it and allowed no fallback is still told so, because what it asked for may be what
+  // it is required to run.
+  const Direct2dRefusal refused_direct2d;
+  std::string error;
+  CHECK(create(BackendKind::Direct2D, false, &error) == nullptr);
+  CHECK(!error.empty());
+}
+
 TEST(gdiplus_never_falls_back) {
   // GDI+ is the end of the fallback chain: a host that names it and allows a fallback still gets
   // GDI+ or nothing, never Direct2D. With Direct2D allowed by the probe, only the GdiPlus request
@@ -1349,6 +1393,32 @@ TEST(view_explicit_backend_unavailable_returns_error) {
   {
     const Direct2dRefusal refused_direct2d;
     expect_refusal(options_for(OFD_BACKEND_DIRECT2D));
+  }
+}
+
+TEST(view_named_direct2d_falls_back_when_the_library_is_missing) {
+  // The one case that overrides `OFD_BACKEND_DIRECT2D`: the machine has no Direct2D to give (its
+  // DLL, or the DirectWrite the backend's fonts come from, is not installed), so the document is
+  // shown through GDI+ and the control says which rasteriser that is -- reporting it, and on the
+  // backend-selected event -- rather than leaving the host to find out from the pixels.
+  for (const wchar_t* module : {L"d2d1.dll", L"DWrite.dll"}) {
+    const MissingLibrary missing(module);
+    MessageWindow host;
+    REQUIRE(host.get() != nullptr);
+    const ofd_view_options options = options_for(OFD_BACKEND_DIRECT2D);
+    View view(host.get(), &options);
+    REQUIRE(view.status() == OFD_OK);
+    REQUIRE(view.get() != nullptr);
+    CHECK_EQ(backend_text(ofd_view_backend(view.get())), "gdiplus");
+
+    const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+    EventRecorder recorder;
+    recorder.install(view.get());
+    REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+    REQUIRE(!recorder.entries.empty());
+    CHECK(recorder.entries[0].type == OFD_EVENT_BACKEND_SELECTED);
+    REQUIRE(recorder.entries[0].has_message);
+    CHECK_EQ(recorder.entries[0].message, "gdiplus");
   }
 }
 

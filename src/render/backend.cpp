@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "render/d2d_backend.hpp"
+#include "render/render_error.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 
 namespace ofd::render {
@@ -15,7 +16,10 @@ namespace {
 // The probe create() consults, and nothing else: unset is the production behaviour.
 BackendProbe backend_probe = nullptr;
 
-std::unique_ptr<Backend> create_direct2d(std::string* error) {
+std::unique_ptr<Backend> create_direct2d(std::string* error, bool* library_missing) {
+  if (library_missing != nullptr) {
+    *library_missing = false;
+  }
   if (backend_probe != nullptr && !backend_probe(BackendKind::Direct2D)) {
     if (error != nullptr) {
       *error = "the direct2d backend is not available";
@@ -24,6 +28,16 @@ std::unique_ptr<Backend> create_direct2d(std::string* error) {
   }
   try {
     return std::make_unique<D2dBackend>();
+  } catch (const SystemLibraryMissing& missing) {
+    // `d2d1.dll` or `DWrite.dll` is not on this machine: there is no Direct2D here to ask for,
+    // which is a different answer from one that cannot be made.
+    if (library_missing != nullptr) {
+      *library_missing = true;
+    }
+    if (error != nullptr) {
+      *error = std::string("the direct2d backend is not available: ") + missing.what();
+    }
+    return nullptr;
   } catch (const std::exception& failure) {
     if (error != nullptr) {
       *error = std::string("the direct2d backend could not be created: ") + failure.what();
@@ -72,10 +86,16 @@ std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std:
   switch (requested) {
     case BackendKind::Direct2D: {
       std::string direct2d_error;
-      if (std::unique_ptr<Backend> backend = create_direct2d(&direct2d_error)) {
+      bool library_missing = false;
+      if (std::unique_ptr<Backend> backend = create_direct2d(&direct2d_error, &library_missing)) {
         return backend;
       }
-      if (!allow_fallback) {
+      // A machine without `d2d1.dll` or `DWrite.dll` has no Direct2D to give anyone: GDI+ is what
+      // the document is shown through, and that is forced even for a request that named Direct2D
+      // and allowed no fallback, because the alternative is not showing the document at all. A
+      // Direct2D that is installed but cannot be made is the other case and keeps its refusal
+      // below.
+      if (!allow_fallback && !library_missing) {
         // A host that named Direct2D and allowed no fallback is told it cannot have it, rather
         // than quietly handed the other backend: what it asked for may be what it is required to
         // run.

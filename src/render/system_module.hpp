@@ -19,4 +19,12 @@ namespace ofd::render {
 // caller reports as an error the host can fall back from.
 void* system_proc(const wchar_t* module, const char* name) noexcept;
 
+// Test seam: return true to make `system_proc` report `module` as not installed, which is the only
+// way to see the fallback to the other backend on a machine that has both. Null clears it; unset is
+// the production behaviour, and the seam is only ever set by a test. It and its reader are
+// unsynchronised, which is enough because the control is single-threaded: the seam is set on the
+// thread that creates the backend, like every other call into it.
+using MissingModuleProbe = bool (*)(const wchar_t* module);
+void set_missing_module_probe_for_testing(MissingModuleProbe probe) noexcept;
+
 }  // namespace ofd::render
