@@ -6,11 +6,9 @@
 // them.
 
 #include <optional>
-#include <string_view>
 #include <utility>
 #include <vector>
 
-#include "pugixml.hpp"
 
 namespace ofd {
 
@@ -70,12 +68,6 @@ struct Paint {
       : color(solid), gradient(std::move(ramp)) {}
 };
 
-// One colour value: a component list (`156 82 35`, `1 0 0`, `0.5`), whose components may each be
-// hex (`#ee #20 #25`, `#0 #0 #0`), or a whole colour in hex (`#RRGGBB`, `#RGB`). A value that is
-// neither falls back to opaque black, so an unreadable colour shows up as black ink instead of
-// dropping the object that carries it.
-Color parse_color(std::string_view text);
-
 // One CT_Color (表 26, 表 27) as the paint the renderer draws: `Value` on the channel scale its
 // colour space declares -- or, for a colour the document never names a space for, the scale its
 // own components imply -- else the palette entry `Index` selects, else black. `Alpha` becomes the
@@ -84,10 +76,5 @@ Color parse_color(std::string_view text);
 // that solid colour, and a colour with nothing at all is no paint.
 std::optional<Paint> paint_from_color(const schema::CT_Color& color,
                                       const ColorSpaceRes* color_space);
-
-// The paint an attribute or child element named `local` carries -- `FillColor`, `StrokeColor`,
-// `Color` -- including CT_Color's own `Alpha` and its `AxialShd`/`RadialShd` gradients. Unset when
-// the node carries none, which is what lets a caller fall back to an inherited paint.
-std::optional<Paint> read_paint(pugi::xml_node parent, std::string_view local);
 
 }  // namespace ofd

@@ -368,16 +368,15 @@ These are deliberate for this version, not gaps to be discovered later:
   another size than its picture is sampled nearest-neighbour, so a cut falls on the mask's own edge
   rather than fading across the pixels around it, and a mask that cannot be read leaves the picture
   whole rather than blank.
-- A `CompositeObject` is read as the group the documents write: its `Boundary`, `CTM` and `Clips`
-  bracket the objects nested inside it, whose coordinates are the group's own, and a group may hold
-  groups -- three nested turns of 120 degrees compose back to the identity. The standard puts a
-  group's content in a vector-image resource the `ResourceID` names instead (第 13 章), and gives
-  the object no children; a document written that way draws nothing yet, because no document here
-  carries one and the inline form is what generators emit. A group's `Alpha` is not applied: every
-  child paints with its own, which is the same thing only when the children do not overlap.
-- An image's `Border` and `Substitution`, and a colour space's `Palette` and the
-  `Index` that selects a colour from it, are not read. A document that needs one of these paints
-  the rest of the object correctly and that detail as its default.
+- A `CompositeObject` is read in both forms the documents use: its content is either the objects
+  nested inside it -- what generators emit -- or the `CompositeGraphicUnit` its `ResourceID` names
+  (第 13 章, 表 49/50), which is the standard's own shape. Its `Boundary`, `CTM` and `Clips` bracket
+  the objects, whose coordinates are the group's own, and a group may hold groups. A group's `Alpha`
+  is still not applied: every child paints with its own, which is the same thing only when the
+  children do not overlap.
+- An image's `Border` is modelled with its width, corner radii, dash pattern and colour, and not
+  drawn; its `Substitution` is modelled and never chosen. A colour space's `Palette` and the `Index`
+  that selects an entry from it are used (see the colour bullet below).
 - `CGTransform` is read as 11.4 defines it: each entry counts from the first character of the
   `TextCode` the schema groups it before (表 48), `CodeCount` and `GlyphCount` default to 1, and a
   range may name fewer glyphs than characters (a ligature) or more (a decomposed character) --
@@ -385,9 +384,8 @@ These are deliberate for this version, not gaps to be discovered later:
   characters exactly once to be used; a code covered only in part is mapped through the character
   map instead, and so is a run whose face is not the file it names. A bare CFF subset (a CFF
   table with no sfnt wrapper at all) is not loadable by either backend and is always substituted.
-- One `PublicRes` and one `DocumentRes` document are read; the schema allows any number, and
-  a package that splits its resources over several files has the ones after the first
-  invisible.
+- Every `PublicRes` and `DocumentRes` document the document declares is read, in the order it was
+  written; an entry in a later one replaces an earlier one with the same ID.
 - Layers and templates paint in the order GB/T 33190-2016 gives them (图16): a Background
   template, then the Background layers, a Body template, the Body layers, a Foreground template
   and finally the Foreground layers. `Layer/@Type` decides the slot (`Custom` paints with
@@ -414,23 +412,33 @@ These are deliberate for this version, not gaps to be discovered later:
   document that declares no namespace at all is rejected rather than guessed at.
 - Gradient paints are drawn: `AxialShd` and `RadialShd`, on text and on paths, with the
   ramp's stops in the object's own frame (page millimetres from its `Boundary` origin) and
-  `Extend` mapped to each rasteriser's own modes. `GouraudShd`, `LaGourandShd` and a
+  `Extend` mapped to each rasteriser's own modes. A stop with no `Position` is distributed the way
+  8.3.4.2 says -- the first 0, the last 1.0, the ones between spread evenly -- and an absent
+  `Extend` pads, which is what the reference reader shows. `GouraudShd`, `LaGourandShd` and a
   `Pattern` are not: they fall back to the plain colour the element carries, and an element
   with no such colour paints nothing. A radial ramp is drawn as concentric circles at its
   end point, so a document that puts the two centres apart or asks for an inner radius gets
   the concentric approximation rather than the eccentric ramp it wrote.
-- `ColorSpace` tables are parsed but not consulted in v1: a colour is decoded from how many
-  components it is written with -- one is gray, three RGB, four CMYK -- so a document whose
-  colour space names something else paints the components as if they were one of those three,
-  and no ICC profile is applied. Components written on an 8-bit scale (any value above 1) are
-  divided by 255, and a component may be written as hex instead -- `#ee #20 #25`, `#0` -- which
-  is how one generator writes its whole palette.
+- A colour is decoded the way 表 26/27 describe: a `ColorSpace` reference selects the channel model
+  and `BitsPerComponent`, so a channel is an integer in `[0, 2^BPC-1]`; `Index` selects an entry
+  from that space's `Palette`; `Alpha` is the colour's opacity. A colour that names no colour space
+  falls back to what its components imply -- one is gray, three RGB, four CMYK, a value above 1 is
+  on the 8-bit scale, and a component may be written as hex (`#ee #20 #25`, `#0`). The document's
+  `DefaultCS` is not threaded into that fallback, and no ICC `Profile` is applied.
+
+- Annotations, attachments, custom tags, extensions, outlines, bookmarks, actions, patterns,
+  Gouraud shading and the version list are modelled from the schema but not drawn by this viewer.
+- A page the parser had to fall back on -- a value it could not read, or a required attribute the
+  document left out -- is reported once per page through `OFD_EVENT_ERROR`, naming the first
+  element. A compatibility spelling (a comma in an array, `DrawParamID`, `Data`, an attribute
+  colour) is not a problem and is not reported.
 
 ## Layout
 
 ```
 include/ofdview/    the public C API (ofdview.h) and the C++ wrapper (ofdview.hpp)
-src/ofd/            platform-independent OFD model, ZIP/DEFLATE, XML, layout
+src/ofd/schema/     the standard's object model: one header per schema document, and its parsers
+src/ofd/            platform-independent OFD model, ZIP/DEFLATE, XML, discovery, layout
 src/render/         the backends: Direct2D (factory, target, renderer, fonts, images) and GDI+
 src/view/           the control: window, input, scrolling, painting
 src/api/            the C API implementation: the exception-free boundary
@@ -462,4 +470,7 @@ it is genuinely about what lies behind it.
 - C++20, MSVC `/std:c++20 /permissive- /W4 /WX`.
 - Internal text encoding is UTF-8; Win32 boundaries are UTF-16.
 - Nothing under `src/ofd` may include Windows headers.
+- Schema types live in `namespace ofd::schema`, keep the XSD names (`CT_Text`, `Page`, `TextObject`),
+  and never include a render header. They say what the document wrote; `content.cpp`,
+  `resources.cpp`, `package.cpp` and `signature.cpp` say what the viewer draws.
 - Sources are ASCII.
