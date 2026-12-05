@@ -226,3 +226,19 @@ TEST(signature_resolves_paths_relative_to_the_file_that_writes_them) {
   const ofd::Package seal = ofd::Package::open_bytes(seals[0].package);
   CHECK(seal.pages().size() == std::size_t{1});
 }
+
+TEST(signature_stamp_page_ref_and_boundary_come_from_the_model) {
+  // The StampAnnot's PageRef and Boundary reach the SealStamp unchanged: PageRef names a page ID,
+  // and Boundary is ST_Box "x y w h".
+  const std::vector<std::byte> zip = ofd::test::make_sealed_ofd(
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\"/>", "10 20 30 20");
+  const ofd::Package package = ofd::Package::open_bytes(zip);
+  const std::vector<ofd::SealStamp> stamps = ofd::read_seals(package);
+  REQUIRE(stamps.size() == 1u);
+  CHECK_EQ(stamps[0].page_id, std::string("1"));
+  CHECK_EQ(stamps[0].boundary.x, 10.0f);
+  CHECK_EQ(stamps[0].boundary.y, 20.0f);
+  CHECK_EQ(stamps[0].boundary.w, 30.0f);
+  CHECK_EQ(stamps[0].boundary.h, 20.0f);
+  CHECK(!stamps[0].package.empty());
+}

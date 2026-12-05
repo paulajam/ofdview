@@ -23,19 +23,18 @@ StampAnnot read_stamp_annot(const Ctx& ctx, pugi::xml_node node) {
 
 std::optional<SignedInfo> read_signed_info(const Ctx& ctx, pugi::xml_node node) {
   SignedInfo info;
-  const pugi::xml_node provider = child(ctx, node, "Provider");
-  if (!provider) {
-    if (ctx.diagnostics != nullptr) {
-      ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
-                           "SignedInfo needs a Provider");
-    }
-    return std::nullopt;
+  // `Provider` is required by the schema, and several real signatures leave it out; the stamps a
+  // signature declares are still readable, so its absence is a Warning and the rest is read.
+  if (const pugi::xml_node provider = child(ctx, node, "Provider")) {
+    const Ctx provider_ctx = child_ctx(ctx, "Provider");
+    info.provider.provider_name =
+        require_string(provider_ctx, provider, "ProviderName").value_or("");
+    info.provider.version = attr_string(provider_ctx, provider, "Version");
+    info.provider.company = attr_string(provider_ctx, provider, "Company");
+  } else if (ctx.diagnostics != nullptr) {
+    ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path,
+                         "SignedInfo has no Provider");
   }
-  const Ctx provider_ctx = child_ctx(ctx, "Provider");
-  info.provider.provider_name =
-      require_string(provider_ctx, provider, "ProviderName").value_or("");
-  info.provider.version = attr_string(provider_ctx, provider, "Version");
-  info.provider.company = attr_string(provider_ctx, provider, "Company");
 
   if (const pugi::xml_node method = child(ctx, node, "SignatureMethod")) {
     info.method = element_text(child_ctx(ctx, "SignatureMethod"), method);
