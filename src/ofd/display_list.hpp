@@ -90,6 +90,14 @@ struct GlyphRunItem {
   std::uint32_t stroke_bgra{0xFF000000};
   int stroke_gradient{-1};
   float stroke_width_dip{0};
+  // 表 34's pen, as a path's: the dash pattern in the run's own page DIP (already scaled with the
+  // object, like `stroke_width_dip`), where it starts, how far a mitered corner may reach, and the
+  // end-cap and corner styles. Empty `dash` is a solid outline.
+  std::vector<float> dash;
+  float dash_offset_dip{0};
+  CapStyle cap{CapStyle::Butt};
+  JoinStyle join{JoinStyle::Miter};
+  float miter_limit{4.234f};
 
   // The residual linear part of the object's CTM (a b c d e f): the identity when the CTM
   // only translates and scales, because origin_x/origin_y and size_dip already carry

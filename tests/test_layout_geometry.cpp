@@ -854,6 +854,14 @@ TEST(layout_hollow_text_carries_its_pen_through) {
   text.stroke_on = true;
   text.line_width_mm = 0.35f;
   text.stroke = ofd::Paint{rgb(0.0f, 0.0f, 0.0f)};
+  // 表 34's pen, which a text object strokes with exactly as a path does: a dashed outline in
+  // round-capped, beveled segments. The lengths travel in the run's own page DIP, so the CTM that
+  // scaled the width scaled them too.
+  text.cap = ofd::CapStyle::Round;
+  text.join = ofd::JoinStyle::Bevel;
+  text.miter_limit = 2.5f;
+  text.dash_pattern = "1 2";
+  text.dash_offset_mm = 0.5f;
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -862,6 +870,13 @@ TEST(layout_hollow_text_carries_its_pen_through) {
   CHECK(!run->fill_text);
   CHECK(run->stroke_text);
   CHECK_EQ(run->stroke_width_dip, ofd::mm_to_dip(0.35f));
+  CHECK(run->cap == ofd::CapStyle::Round);
+  CHECK(run->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(run->miter_limit, 2.5f);
+  REQUIRE(run->dash.size() == std::size_t{2});
+  CHECK_EQ(run->dash[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(run->dash[1], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(run->dash_offset_dip, ofd::mm_to_dip(0.5f));
 }
 
 TEST(layout_image_mask_becomes_a_request_of_its_own) {

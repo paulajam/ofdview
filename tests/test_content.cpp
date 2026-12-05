@@ -1130,6 +1130,57 @@ TEST(content_parses_a_hollow_text_object) {
   CHECK_EQ(colourless->stroke.color.alpha, 0.0f);
 }
 
+TEST(content_reads_the_pen_a_hollow_text_is_stroked_with) {
+  // 表 34 gives every 图元 the same pen: `Cap`, `Join`, `MiterLimit`, `DashPattern` and
+  // `DashOffset` on the object, then the draw parameter it names, then the OFD default. A hollow
+  // title was drawn with the width and colour alone, so a document's dashed or beveled outline
+  // came out solid and square.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"9\" Stroke=\"true\" Fill=\"false\" "
+      "Cap=\"Round\" Join=\"Bevel\" MiterLimit=\"2.5\" DashPattern=\"1 2\" "
+      "DashOffset=\"0.5\" DrawParam=\"3\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2\">one</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"9\" Stroke=\"true\" Fill=\"false\" "
+      "DrawParam=\"3\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2\">two</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::ResourceSet resources = [] {
+    pugi::xml_document res;
+    const pugi::xml_node res_root = parse_res_root(
+        res,
+        "<ofd:DrawParams>"
+        "<ofd:DrawParam ID=\"3\" Cap=\"Square\" Join=\"Round\" MiterLimit=\"3\" "
+        "DashPattern=\"2 4\" DashOffset=\"0.2\"/>"
+        "</ofd:DrawParams>");
+    return ofd::parse_resources(res_root);
+  }();
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+  const ofd::TextObject* own = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(own != nullptr);
+  CHECK(own->cap == ofd::CapStyle::Round);
+  CHECK(own->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(own->miter_limit, 2.5f);
+  CHECK_EQ(own->dash_pattern, std::string("1 2"));
+  CHECK_EQ(own->dash_offset_mm, 0.5f);
+
+  // Nothing on the object itself: the pen is the draw parameter's.
+  const ofd::TextObject* inherited = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(inherited != nullptr);
+  CHECK(inherited->cap == ofd::CapStyle::Square);
+  CHECK(inherited->join == ofd::JoinStyle::Round);
+  CHECK_EQ(inherited->miter_limit, 3.0f);
+  CHECK_EQ(inherited->dash_pattern, std::string("2 4"));
+  CHECK_EQ(inherited->dash_offset_mm, 0.2f);
+}
+
 TEST(content_parses_an_image_mask) {
   // `ImageMask` names the 二值图 that cuts the picture out (表 43): a resource of its own, to be
   // read out of the package like the picture is, and empty when the object has no mask.

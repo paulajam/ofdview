@@ -290,6 +290,70 @@ std::optional<T> inherited_pen(const DrawParamRes* param, const ResourceSet& res
   return std::nullopt;
 }
 
+// 表 34's pen: the width, cap, join, miter limit, dash pattern and where it starts -- each from the
+// object's own attribute, then from the draw parameter it names (along that parameter's `Relative`
+// chain), then from the OFD default. Every 图元 strokes with the same pen, so a path and a text
+// object read it here rather than each spelling the override out again.
+struct PenStyle {
+  float line_width_mm{0.353f};
+  CapStyle cap{CapStyle::Butt};
+  JoinStyle join{JoinStyle::Miter};
+  float miter_limit{4.234f};
+  float dash_offset_mm{0};
+  std::string dash_pattern;
+};
+
+PenStyle read_pen(pugi::xml_node n, const DrawParamRes* draw_param, const ResourceSet& resources) {
+  PenStyle pen;
+  float line_width = 0.0f;
+  if (const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
+      width && parse_real(*width, line_width)) {
+    pen.line_width_mm = line_width;
+  } else if (const std::optional<float> inherited_width =
+                 inherited_pen(draw_param, resources, &DrawParamRes::line_width_mm)) {
+    pen.line_width_mm = *inherited_width;
+  }
+  if (const std::optional<CapStyle> cap = cap_of(n)) {
+    pen.cap = *cap;
+  } else if (const std::optional<CapStyle> inherited_cap =
+                 inherited_pen(draw_param, resources, &DrawParamRes::cap)) {
+    pen.cap = *inherited_cap;
+  }
+  if (const std::optional<JoinStyle> join = join_of(n)) {
+    pen.join = *join;
+  } else if (const std::optional<JoinStyle> inherited_join =
+                 inherited_pen(draw_param, resources, &DrawParamRes::join)) {
+    pen.join = *inherited_join;
+  }
+  float miter_limit = 0.0f;
+  if (const std::optional<std::string_view> text = xml::attr(n, "MiterLimit");
+      text && parse_real(*text, miter_limit)) {
+    pen.miter_limit = miter_limit;
+  } else if (const std::optional<float> inherited_limit =
+                 inherited_pen(draw_param, resources, &DrawParamRes::miter_limit)) {
+    pen.miter_limit = *inherited_limit;
+  }
+  float dash_offset = 0.0f;
+  if (const std::optional<std::string_view> text = xml::attr(n, "DashOffset");
+      text && parse_real(*text, dash_offset)) {
+    pen.dash_offset_mm = dash_offset;
+  } else if (const std::optional<float> inherited_offset =
+                 inherited_pen(draw_param, resources, &DrawParamRes::dash_offset_mm)) {
+    pen.dash_offset_mm = *inherited_offset;
+  }
+  // `DashPattern` is a list of lengths, not a number: read as written and resolved by the layout
+  // layer, which turns it into the renderer's own dash lengths.
+  std::string pattern = attr_string(n, "DashPattern");
+  if (pattern.empty()) {
+    const auto inherited_pattern = inherited_pen(draw_param, resources, &DrawParamRes::dash_pattern);
+    if (inherited_pattern) {
+      pattern = *inherited_pattern;
+    }
+  }
+  pen.dash_pattern = std::move(pattern);
+  return pen;
+}
+
 // The draw parameter a unit takes its style from: its own `DrawParam` -- or the `DrawParamID`
 // spelling some generators use -- when it carries one, and otherwise the one its layer declares,
 // since CT_Layer carries the attribute too and the schema's intent is that a layer sets the style
@@ -501,14 +565,14 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
       text.stroke = transparent;
     }
   }
-  float line_width = 0.0f;
-  if (const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
-      width && parse_real(*width, line_width)) {
-    text.line_width_mm = line_width;
-  } else if (const std::optional<float> inherited_width =
-                 inherited_pen(draw_param, resources, &DrawParamRes::line_width_mm)) {
-    text.line_width_mm = *inherited_width;
-  }
+  // 表 34's pen: text strokes with the same cap, join, miter limit and dash pattern a path does.
+  const PenStyle pen = read_pen(n, draw_param, resources);
+  text.line_width_mm = pen.line_width_mm;
+  text.cap = pen.cap;
+  text.join = pen.join;
+  text.miter_limit = pen.miter_limit;
+  text.dash_offset_mm = pen.dash_offset_mm;
+  text.dash_pattern = pen.dash_pattern;
   // CT_Text's own weight and slant. 600 is where weight stops being regular, which is the
   // usual reading of the 400-700 pairs OFD generators emit.
   int weight = 0;
@@ -577,46 +641,16 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
   // The pen's width and style: the object's own attribute covers the draw parameter's, and an
   // absent one takes the parameter's -- measured along its `Relative` chain -- before the OFD
   // default. 表34 states the override in exactly that direction.
-  float line_width = 0.0f;
-  if (const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
-      width && parse_real(*width, line_width)) {
-    path.line_width_mm = line_width;
-  } else if (const std::optional<float> inherited_width =
-                 inherited_pen(draw_param, resources, &DrawParamRes::line_width_mm)) {
-    path.line_width_mm = *inherited_width;
-  }
+  const PenStyle pen = read_pen(n, draw_param, resources);
+  path.line_width_mm = pen.line_width_mm;
+  path.cap = pen.cap;
+  path.join = pen.join;
+  path.miter_limit = pen.miter_limit;
+  path.dash_offset_mm = pen.dash_offset_mm;
   int alpha = 0;
   if (const std::optional<std::string_view> alpha_attr = xml::attr(n, "Alpha");
       alpha_attr && parse_int(*alpha_attr, alpha) && alpha >= 0 && alpha <= 255) {
     path.alpha = alpha;
-  }
-  if (const std::optional<CapStyle> cap = cap_of(n)) {
-    path.cap = *cap;
-  } else if (const std::optional<CapStyle> inherited_cap =
-                 inherited_pen(draw_param, resources, &DrawParamRes::cap)) {
-    path.cap = *inherited_cap;
-  }
-  if (const std::optional<JoinStyle> join = join_of(n)) {
-    path.join = *join;
-  } else if (const std::optional<JoinStyle> inherited_join =
-                 inherited_pen(draw_param, resources, &DrawParamRes::join)) {
-    path.join = *inherited_join;
-  }
-  float miter_limit = 0.0f;
-  if (const std::optional<std::string_view> text = xml::attr(n, "MiterLimit");
-      text && parse_real(*text, miter_limit)) {
-    path.miter_limit = miter_limit;
-  } else if (const std::optional<float> inherited_limit =
-                 inherited_pen(draw_param, resources, &DrawParamRes::miter_limit)) {
-    path.miter_limit = *inherited_limit;
-  }
-  float dash_offset = 0.0f;
-  if (const std::optional<std::string_view> text = xml::attr(n, "DashOffset");
-      text && parse_real(*text, dash_offset)) {
-    path.dash_offset_mm = dash_offset;
-  } else if (const std::optional<float> inherited_offset =
-                 inherited_pen(draw_param, resources, &DrawParamRes::dash_offset_mm)) {
-    path.dash_offset_mm = *inherited_offset;
   }
   // The path's own colours come first; without one it takes the draw parameter's, which is how a
   // stamp writes one red for the whole impression. The stroke is inherited the way a pen is --

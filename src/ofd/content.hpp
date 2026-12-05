@@ -90,6 +90,14 @@ struct TextObject {
   bool stroke_on{false};
   Paint stroke;
   float line_width_mm{0.353f};
+  // The rest of 表 34's pen, which a text object strokes with exactly as a path does: the dash
+  // pattern as written (millimetres, empty when the outline is solid), where it starts, how far a
+  // mitered corner may reach, and the end-cap and corner styles.
+  std::string dash_pattern;
+  float dash_offset_mm{0};
+  float miter_limit{4.234f};
+  CapStyle cap{CapStyle::Butt};
+  JoinStyle join{JoinStyle::Miter};
   int alpha{255};
   // `Weight` (400 is the OFD default) and `Italic`; a face of the family that is bold or
   // slanted is what they ask for.

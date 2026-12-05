@@ -161,34 +161,36 @@ float dash_offset_in_widths(float offset_dip, float width_dip, float total_width
 // it, however the object is scaled. The cap and join keep their OFD spelling: Square and Bevel
 // are not rounded off to Butt and Miter. The caller has already established that the width is
 // finite and positive. False means the pen carries no stroke the item asked for.
-bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
-  const Gdiplus::LineCap cap = item.cap == CapStyle::Round   ? Gdiplus::LineCapRound
-                              : item.cap == CapStyle::Square ? Gdiplus::LineCapSquare
+bool apply_stroke_style(Gdiplus::Pen& pen, CapStyle item_cap, JoinStyle item_join,
+                        float item_miter_limit, const std::vector<float>& item_dash,
+                        float item_dash_offset_dip, float item_stroke_width_dip) {
+  const Gdiplus::LineCap cap = item_cap == CapStyle::Round   ? Gdiplus::LineCapRound
+                              : item_cap == CapStyle::Square ? Gdiplus::LineCapSquare
                                                              : Gdiplus::LineCapFlat;
   // GDI+ has no square dash cap; a square-ended dash is drawn flat, which differs only by the
   // half width a square end adds to a dash a document rarely asks for.
   const Gdiplus::DashCap dash_cap =
-      item.cap == CapStyle::Round ? Gdiplus::DashCapRound : Gdiplus::DashCapFlat;
+      item_cap == CapStyle::Round ? Gdiplus::DashCapRound : Gdiplus::DashCapFlat;
   pen.SetLineCap(cap, cap, dash_cap);
-  pen.SetLineJoin(item.join == JoinStyle::Round   ? Gdiplus::LineJoinRound
-                  : item.join == JoinStyle::Bevel ? Gdiplus::LineJoinBevel
+  pen.SetLineJoin(item_join == JoinStyle::Round   ? Gdiplus::LineJoinRound
+                  : item_join == JoinStyle::Bevel ? Gdiplus::LineJoinBevel
                                                   : Gdiplus::LineJoinMiter);
   // GDI+ refuses a miter limit below 1; OFD's default is 4.234 and its prose states 3.528.
   static_cast<void>(
-      pen.SetMiterLimit(std::isfinite(item.miter_limit) ? std::max(1.0f, item.miter_limit)
+      pen.SetMiterLimit(std::isfinite(item_miter_limit) ? std::max(1.0f, item_miter_limit)
                                                         : 4.234f));
 
-  if (item.dash.empty() || !dash_is_usable(item.dash)) {
+  if (item_dash.empty() || !dash_is_usable(item_dash)) {
     return true;
   }
   std::vector<Gdiplus::REAL> dashes;
-  dashes.reserve(item.dash.size() * 2);
-  for (const float length : item.dash) {
+  dashes.reserve(item_dash.size() * 2);
+  for (const float length : item_dash) {
     // A width small enough to be a denormal turns the ratio into an infinity, which is not a dash
     // length any rasteriser accepts. The Direct2D renderer drops the same stroke when its own
     // width overflows, so an item that cannot be stroked as written leaves its fill and no stroke
     // rather than whatever GDI+ would draw with a pattern it refused.
-    const float multiple = length / item.stroke_width_dip;
+    const float multiple = length / item_stroke_width_dip;
     if (!std::isfinite(multiple)) {
       return false;
     }
@@ -212,7 +214,7 @@ bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
     total += length;
   }
   static_cast<void>(pen.SetDashOffset(
-      dash_offset_in_widths(item.dash_offset_dip, item.stroke_width_dip, total)));
+      dash_offset_in_widths(item_dash_offset_dip, item_stroke_width_dip, total)));
   return true;
 }
 
@@ -463,7 +465,9 @@ void draw_path(Gdiplus::Graphics& graphics, const DisplayList& list, const PathI
         make_paint_brush(list, item.stroke_gradient, *item.stroke, inverse);
     if (brush->GetLastStatus() == Gdiplus::Ok) {
       Gdiplus::Pen pen(brush.get(), item.stroke_width_dip);
-      if (pen.GetLastStatus() == Gdiplus::Ok && apply_stroke_style(pen, item)) {
+      if (pen.GetLastStatus() == Gdiplus::Ok &&
+          apply_stroke_style(pen, item.cap, item.join, item.miter_limit, item.dash,
+                             item.dash_offset_dip, item.stroke_width_dip)) {
         static_cast<void>(graphics.DrawPath(&pen, &path));
       }
     }
@@ -693,7 +697,11 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
       return;
     }
     outline_pen = std::make_unique<Gdiplus::Pen>(stroke_brush.get(), item.stroke_width_dip);
-    if (outline_pen->GetLastStatus() != Gdiplus::Ok) {
+    // 表 34's pen: the run carries the dash pattern, caps, joins and miter limit in its own page
+    // DIP, the same pen a path strokes with.
+    if (outline_pen->GetLastStatus() != Gdiplus::Ok ||
+        !apply_stroke_style(*outline_pen, item.cap, item.join, item.miter_limit, item.dash,
+                            item.dash_offset_dip, item.stroke_width_dip)) {
       return;
     }
   }

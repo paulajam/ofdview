@@ -222,6 +222,27 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, render_text_dashes_the_pen_a_hollow_run_asks_for) {
+  // 表 34's pen belongs to every 图元, a text object included: a dashed `DashPattern` draws the
+  // outline in dashes, so the same letters leave visibly less ink than the solid pen does.
+  GlyphRunItem run = text_run("H", 60.0f, 40.0f, 100.0f);
+  run.fill_text = false;
+  run.stroke_text = true;
+  run.stroke_width_dip = 2.0f;
+  run.stroke_bgra = kBlack;
+  DisplayList solid_list = canvas();
+  solid_list.items.push_back(run);
+
+  run.dash = {2.0f, 6.0f};
+  DisplayList dashed_list = canvas();
+  dashed_list.items.push_back(run);
+
+  const int solid_ink = count_ink(render_display_list(solid_list, 1.0f, &fonts()));
+  const int dashed_ink = count_ink(render_display_list(dashed_list, 1.0f, &fonts()));
+  CHECK(solid_ink > 100);
+  CHECK(dashed_ink < solid_ink / 2);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, render_text_turn_rotates_each_measured_glyph) {
   // `CharDirection` without deltas: the run's advances come from the face, so the layout hands the
   // turn to the renderer. Four capitals in a row turn a quarter clockwise, so the run stands up --

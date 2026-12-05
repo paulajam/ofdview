@@ -245,27 +245,34 @@ float dash_offset_in_widths(float offset_dip, float width_dip, float total_width
 // `length * ctm_scale` page DIP, and dividing that by the DIP width itself
 // (`stroke_width_dip * ctm_scale`) leaves the multiple Direct2D wants. Dividing by the
 // unscaled width instead would leave the dashes unscaled while the width grows.
-ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathItem& item,
-                                            float width_dip, float ctm_scale) {
+ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, CapStyle cap, JoinStyle join,
+                                            float miter_limit, const std::vector<float>& dash,
+                                            float dash_offset_dip, float width_dip,
+                                            float ctm_scale) {
   D2D1_STROKE_STYLE_PROPERTIES properties = D2D1::StrokeStyleProperties();
-  properties.startCap = item.cap == CapStyle::Round    ? D2D1_CAP_STYLE_ROUND
-                        : item.cap == CapStyle::Square ? D2D1_CAP_STYLE_SQUARE
-                                                       : D2D1_CAP_STYLE_FLAT;
+  properties.startCap = cap == CapStyle::Round    ? D2D1_CAP_STYLE_ROUND
+                        : cap == CapStyle::Square ? D2D1_CAP_STYLE_SQUARE
+                                                  : D2D1_CAP_STYLE_FLAT;
   properties.endCap = properties.startCap;
   properties.dashCap = properties.startCap;
-  properties.lineJoin = item.join == JoinStyle::Round   ? D2D1_LINE_JOIN_ROUND
-                        : item.join == JoinStyle::Bevel ? D2D1_LINE_JOIN_BEVEL
-                                                        : D2D1_LINE_JOIN_MITER;
+  properties.lineJoin = join == JoinStyle::Round   ? D2D1_LINE_JOIN_ROUND
+                        : join == JoinStyle::Bevel ? D2D1_LINE_JOIN_BEVEL
+                                                   : D2D1_LINE_JOIN_MITER;
   // OFD's default is 4.234; Direct2D refuses a limit below 1.
-  properties.miterLimit =
-      std::isfinite(item.miter_limit) ? (std::max)(1.0f, item.miter_limit) : 4.234f;
+  properties.miterLimit = std::isfinite(miter_limit) ? (std::max)(1.0f, miter_limit) : 4.234f;
   properties.dashOffset = 0.0f;
 
+  // Direct2D measures a dash and its offset in multiples of the width the geometry is stroked
+  // with. The display list writes both against the width in the object's own DIP, so the dash array
+  // is divided by that same width -- the scaled one the geometry is stroked with, divided back out
+  // of the scale the geometry carries.
   std::vector<float> dashes;
-  if (!item.dash.empty() && dash_is_usable(item.dash)) {
-    dashes.reserve(item.dash.size() * 2);
-    for (const float length : item.dash) {
-      dashes.push_back(length * ctm_scale / width_dip);
+  const float pen_width =
+      ctm_scale > 0.0f && std::isfinite(ctm_scale) ? width_dip / ctm_scale : width_dip;
+  if (!dash.empty() && dash_is_usable(dash) && pen_width > 0.0f) {
+    dashes.reserve(dash.size() * 2);
+    for (const float length : dash) {
+      dashes.push_back(length / pen_width);
     }
     // A custom dash array alternates dash and gap, and Direct2D wants an even count: a short one
     // leaves a length with no gap to pair with, which a stricter implementation answers with
@@ -286,8 +293,7 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
     for (const float length : dashes) {
       total += length;
     }
-    properties.dashOffset =
-        dash_offset_in_widths(item.dash_offset_dip, item.stroke_width_dip, total);
+    properties.dashOffset = dash_offset_in_widths(dash_offset_dip, pen_width, total);
   }
 
   ComPtr<ID2D1StrokeStyle> style;
@@ -385,7 +391,8 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const DisplayLi
     const ComPtr<ID2D1Brush> brush =
         make_paint_brush(target, list, item.stroke_gradient, *item.stroke);
     const ComPtr<ID2D1StrokeStyle> style =
-        build_stroke_style(factory, item, width_dip, stroke_scale);
+        build_stroke_style(factory, item.cap, item.join, item.miter_limit, item.dash,
+                           item.dash_offset_dip, width_dip, stroke_scale);
     target->DrawGeometry(geometry.Get(), brush.Get(), width_dip, style.Get());
   }
 }
@@ -427,7 +434,7 @@ void draw_turned_glyphs(ID2D1RenderTarget* target, ID2D1Factory* factory, const 
                         const std::vector<DWRITE_GLYPH_OFFSET>& offsets, float origin_x,
                         float origin_y, const D2D1_MATRIX_3X2_F& about_origin,
                         const D2D1_MATRIX_3X2_F& page_transform, ID2D1Brush* brush,
-                        ID2D1Brush* stroke_brush) {
+                        ID2D1Brush* stroke_brush, ID2D1StrokeStyle* stroke_style) {
   if (glyphs.glyphCount == 0) {
     return;
   }
@@ -468,7 +475,8 @@ void draw_turned_glyphs(ID2D1RenderTarget* target, ID2D1Factory* factory, const 
             SUCCEEDED(sink->Close())) {
           target->SetTransform(D2D1::Matrix3x2F::Translation(glyph_x, glyph_y) * about_glyph *
                                about_origin * page_transform);
-          target->DrawGeometry(geometry.Get(), stroke_brush, item.stroke_width_dip);
+          target->DrawGeometry(geometry.Get(), stroke_brush, item.stroke_width_dip,
+                               stroke_style);
         }
       }
     }
@@ -504,12 +512,18 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
   const bool stroke = item.stroke_text && item.stroke_width_dip > 0.0f;
   ComPtr<ID2D1Brush> stroke_brush;
   ComPtr<ID2D1Factory> factory;
+  ComPtr<ID2D1StrokeStyle> stroke_style;
   if (stroke) {
     stroke_brush = make_paint_brush(target, list, item.stroke_gradient, item.stroke_bgra);
     target->GetFactory(factory.GetAddressOf());
     if (factory == nullptr) {
       return;
     }
+    // 表 34's pen: the run carries the dash pattern, caps, joins and miter limit in its own page
+    // DIP, so no CTM scale is left to apply -- the run's size and stroke width already carry it.
+    stroke_style = build_stroke_style(factory.Get(), item.cap, item.join, item.miter_limit,
+                                      item.dash, item.dash_offset_dip, item.stroke_width_dip,
+                                      1.0f);
   }
   const D2D1::Matrix3x2F residual = matrix_from(item.transform);
   float hscale = std::isfinite(item.hscale) && item.hscale > 0.0f ? item.hscale : 1.0f;
@@ -579,7 +593,7 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
       // its own pen position, and the pen walks the advances the run carries.
       draw_turned_glyphs(target, factory.Get(), item, segment, glyphs, advances, offsets, origin_x,
                          origin_y, about_origin, page_transform, brush.Get(),
-                         stroke ? stroke_brush.Get() : nullptr);
+                         stroke ? stroke_brush.Get() : nullptr, stroke_style.Get());
       pen_x += segment.advance_dip;
       continue;
     }
@@ -604,7 +618,8 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
             SUCCEEDED(sink->Close())) {
           target->SetTransform(D2D1::Matrix3x2F::Translation(origin_x, origin_y) * about_origin *
                                page_transform);
-          target->DrawGeometry(geometry.Get(), stroke_brush.Get(), item.stroke_width_dip);
+          target->DrawGeometry(geometry.Get(), stroke_brush.Get(), item.stroke_width_dip,
+                               stroke_style.Get());
           target->SetTransform(about_origin * page_transform);
         }
       }

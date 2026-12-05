@@ -430,6 +430,10 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
   }
 }
 
+// One `DashPattern` string as dash and gap lengths in DIP; declared here because the text run reads
+// the same pen a path does and this is where that pen's dashes are turned into the display list's.
+std::vector<float> dash_lengths(std::string_view pattern);
+
 // Appends one glyph run per TextCode of `text`.
 void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const Frame& frame) {
   const ResolvedFont font = fonts.resolve(text);
@@ -522,6 +526,16 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
     run.stroke_bgra = stroke_color;
     run.stroke_gradient = stroke_gradient;
     run.stroke_width_dip = mm_to_dip(text.line_width_mm * scale);
+    // 表 34's pen, in the run's own page DIP: the dash lengths follow the same `scale` the width
+    // did, so the dashes stay as long relative to the outline as the document wrote them.
+    run.dash = dash_lengths(text.dash_pattern);
+    for (float& length : run.dash) {
+      length *= scale;
+    }
+    run.dash_offset_dip = mm_to_dip(text.dash_offset_mm * scale);
+    run.cap = text.cap;
+    run.join = text.join;
+    run.miter_limit = text.miter_limit;
     // What the origin and the size do not already express is the turn the run is drawn under: its
     // own CTM's, composed with the container's, over the one scale both were applied at.
     write_residual_transform(compose(frame, ctm), scale, run.transform);
