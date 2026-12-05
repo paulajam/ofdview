@@ -825,6 +825,24 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
   }
 }
 
+// A run that carries `CharDirection` and neither `DeltaX` nor `DeltaY`: where each character starts
+// is the face's business, so the layout cannot split it into one run per character. The run keeps
+// its advances unmeasured and carries the turn instead, for the renderer to apply glyph by glyph.
+TEST(layout_char_direction_turns_a_run_whose_advances_are_measured) {
+  TextObject text = text_object("ABCD", 0.0f, 0.0f);
+  text.char_direction = 90;
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->utf8, std::string("ABCD"));
+  CHECK_EQ(run->turn, 90);
+  CHECK(run->advances_dip.empty());
+  CHECK(run->offsets_y_dip.empty());
+  CHECK(!run->sideways);
+}
+
 TEST(layout_hollow_text_carries_its_pen_through) {
   // The run says how it is painted as well as what it says: the pen's colour and width travel with
   // it, and `Fill="false"` keeps the fill from painting on top of the hollow letters.

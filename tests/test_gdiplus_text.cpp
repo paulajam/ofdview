@@ -355,6 +355,29 @@ TEST(gdiplus_text_draws_ink) {
   CHECK(box.right > box.left + 40);
 }
 
+TEST(gdiplus_text_turn_rotates_each_measured_glyph) {
+  // `CharDirection` without deltas: the run's advances come from the face, so the layout hands the
+  // turn to the renderer. Four capitals in a row turn a quarter clockwise, so the run stands up --
+  // taller than it is wide -- instead of lying along the page.
+  DisplayList upright = canvas();
+  upright.items.push_back(text_run("IIII", 20.0f, 20.0f, 70.0f));
+
+  GlyphRunItem turned_run = text_run("IIII", 20.0f, 20.0f, 70.0f);
+  turned_run.turn = 90;
+  DisplayList turned = canvas();
+  turned.items.push_back(turned_run);
+
+  const Bounds upright_box = ink_bounds(render_page_with(BackendKind::GdiPlus, upright, 1.0f));
+  const Bounds turned_box = ink_bounds(render_page_with(BackendKind::GdiPlus, turned, 1.0f));
+  REQUIRE(!upright_box.empty());
+  REQUIRE(!turned_box.empty());
+  // `CharDirection` turns each character about its own drawn point and leaves the reading
+  // direction alone, so the four bars lie along the page instead of standing up in a row.
+  CHECK(upright_box.height() > 6);
+  CHECK(turned_box.height() < upright_box.height() - 4);
+  CHECK(turned_box.width() > upright_box.width());
+}
+
 TEST(gdiplus_text_advances_are_respected) {
   // The same three capitals twice, with only the second character's advance different. The second
   // advance is what places the third glyph, so the right-hand edge of the run has to move by exactly

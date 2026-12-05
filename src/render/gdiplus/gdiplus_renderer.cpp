@@ -735,6 +735,16 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
     return;
   }
 
+  // `CharDirection` on a run the layout could not split into one run per character: where each
+  // character starts is what the face measures, so the run carries the turn and every character is
+  // turned here about its own drawn point -- the same quarter turn the layout's own runs carry.
+  const bool turn = item.turn != 0;
+  const bool turns_sideways = item.turn == 90 || item.turn == 270;
+  const double turn_radians =
+      static_cast<double>(item.turn) * 3.14159265358979323846 / 180.0;
+  const float turn_cos = static_cast<float>(std::cos(turn_radians));
+  const float turn_sin = static_cast<float>(std::sin(turn_radians));
+
   // The glyphs the document named, drawn from its own file. GDI+ places a driver string by the
   // glyph positions handed to it, so the pen walks the advances the document wrote (or the ones the
   // face measures where it wrote none) and each glyph lands where its own character would have.
@@ -743,7 +753,7 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   // A stroked run is laid out from its characters rather than its glyph indices: a path is asked
   // for by family and text, and the document's glyph indices mean nothing to that call. Hollow text
   // written with `CGTransform` is rare, and drawing it from the characters is what keeps it visible.
-  if (by_index && exact_file && !stroke) {
+  if (by_index && exact_file && !stroke && item.turn == 0) {
     std::vector<Gdiplus::PointF> positions(characters);
     float pen = 0.0f;
     for (std::size_t index = 0; index < characters; ++index) {
@@ -783,9 +793,22 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
                                : 0.0f;
     // A GDI+ call that refuses one character costs that character alone: the pen still moves by its
     // advance, so the rest of the run lands where it belongs.
+    // A glyph the run turns is placed one em up, exactly as a character the layout did split is:
+    // the turn moves it about that point, so the box fills the row instead of hanging below.
+    const float turn_shift = turns_sideways ? em : 0.0f;
     const float placed_x = item.origin_x + (pen_x - inset) / hscale;
-    const Gdiplus::PointF at(placed_x,
-                             item.origin_y + offset_y - ascent - sideways_shift);
+    const Gdiplus::PointF at(placed_x, item.origin_y + offset_y - ascent - sideways_shift -
+                                          turn_shift);
+    Gdiplus::GraphicsState turn_state = 0;
+    if (turn) {
+      turn_state = graphics.Save();
+      const float pivot_x = item.origin_x + pen_x / hscale;
+      const float pivot_y = item.origin_y + offset_y - turn_shift;
+      const Gdiplus::Matrix turned(turn_cos, turn_sin, -turn_sin, turn_cos,
+                                   pivot_x - (turn_cos * pivot_x - turn_sin * pivot_y),
+                                   pivot_y - (turn_sin * pivot_x + turn_cos * pivot_y));
+      static_cast<void>(graphics.MultiplyTransform(&turned, Gdiplus::MatrixOrderPrepend));
+    }
     if (item.fill_text) {
       static_cast<void>(graphics.DrawString(glyph, glyph_length, font, at, &format, brush.get()));
     }
@@ -803,10 +826,13 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
       }
     }
 
-    // A written advance places the next character; a zero one asks the font, unless the run is a
-    // vertical column, where a zero is the advance the document asked for and its characters stay on
-    // their own rows instead of marching to the right with the font's metric. A damaged document can
-    // write a value no rasteriser should see, which is read as "ask the font" like a zero.
+    if (turn) {
+      static_cast<void>(graphics.Restore(turn_state));
+    }
+
+    // A written advance places the next character -- 0 included, which stacks the next character on
+    // this one; only an entry the document never wrote is measured from the face. A damaged document
+    // can write a value no rasteriser should see, which is read as "ask the font" the same way.
     const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
     const bool use_written = index < item.advances_dip.size() && std::isfinite(written);
     pen_x += use_written ? written

@@ -70,6 +70,10 @@ struct GlyphRunItem {
   // the row's top instead of the body hanging below the row's baseline. Half a turn needs no such
   // move, because the box straddles the baseline either way.
   bool sideways{false};
+  // `CharDirection` for a run the layout could not split into one run per character, because where
+  // each character starts is the face's own measurement: the renderer turns every glyph this many
+  // degrees clockwise about its own pen position. 0 when the layout placed the characters itself.
+  int turn{0};
 
   // 0xAARRGGBB, with the text object's Alpha already multiplied in. This is the fallback when
   // `gradient` is -1, and the first stop's colour when it is not.

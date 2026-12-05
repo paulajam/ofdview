@@ -417,6 +417,66 @@ void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem&
   layers.push_back(layer);
 }
 
+// One glyph at a time, each turned `item.turn` degrees clockwise about its own pen position. The
+// layout hands the turn over when it could not split the run: where a character starts is what the
+// face measures, so only the renderer knows it. A sideways glyph turns about the top of its box,
+// exactly as a run the layout did split does.
+void draw_turned_glyphs(ID2D1RenderTarget* target, ID2D1Factory* factory, const GlyphRunItem& item,
+                        const ShapedSegment& segment, const DWRITE_GLYPH_RUN& glyphs,
+                        const std::vector<float>& advances,
+                        const std::vector<DWRITE_GLYPH_OFFSET>& offsets, float origin_x,
+                        float origin_y, const D2D1_MATRIX_3X2_F& about_origin,
+                        const D2D1_MATRIX_3X2_F& page_transform, ID2D1Brush* brush,
+                        ID2D1Brush* stroke_brush) {
+  if (glyphs.glyphCount == 0) {
+    return;
+  }
+  const bool sideways = item.turn == 90 || item.turn == 270;
+  const D2D1::Matrix3x2F rotation = D2D1::Matrix3x2F::Rotation(static_cast<float>(item.turn));
+  const DWRITE_GLYPH_OFFSET no_offset{0.0f, 0.0f};
+  float pen = 0.0f;
+  for (UINT32 glyph = 0; glyph < glyphs.glyphCount; ++glyph) {
+    const DWRITE_GLYPH_OFFSET offset = offsets.empty() ? no_offset : offsets[glyph];
+    // Where the whole-run path puts the baseline, plus this glyph's own offset: down the page for a
+    // positive DeltaY, which is the negative of the ascender offset the run carries.
+    const float glyph_x = origin_x + pen + offset.advanceOffset;
+    const float glyph_y =
+        origin_y - offset.ascenderOffset - (sideways ? segment.em_dip : 0.0f);
+    const D2D1::Matrix3x2F about_glyph = D2D1::Matrix3x2F::Translation(-glyph_x, -glyph_y) *
+                                         rotation *
+                                         D2D1::Matrix3x2F::Translation(glyph_x, glyph_y);
+
+    DWRITE_GLYPH_RUN one = glyphs;
+    one.glyphCount = 1;
+    one.glyphIndices = glyphs.glyphIndices + glyph;
+    one.glyphAdvances = advances.data() + glyph;
+    one.glyphOffsets = &no_offset;
+
+    target->SetTransform(about_glyph * about_origin * page_transform);
+    if (item.fill_text) {
+      target->DrawGlyphRun(D2D1::Point2F(glyph_x, glyph_y), &one, brush,
+                           DWRITE_MEASURING_MODE_NATURAL);
+    }
+    if (stroke_brush != nullptr && factory != nullptr) {
+      ComPtr<ID2D1PathGeometry> geometry;
+      ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(factory->CreatePathGeometry(geometry.GetAddressOf())) &&
+          SUCCEEDED(geometry->Open(sink.GetAddressOf()))) {
+        if (SUCCEEDED(segment.face->GetGlyphRunOutline(segment.em_dip, one.glyphIndices,
+                                                       one.glyphAdvances, &no_offset, 1, FALSE,
+                                                       FALSE, sink.Get())) &&
+            SUCCEEDED(sink->Close())) {
+          target->SetTransform(D2D1::Matrix3x2F::Translation(glyph_x, glyph_y) * about_glyph *
+                               about_origin * page_transform);
+          target->DrawGeometry(geometry.Get(), stroke_brush, item.stroke_width_dip);
+        }
+      }
+    }
+    pen += advances[glyph];
+  }
+  target->SetTransform(about_origin * page_transform);
+}
+
 // A text run is drawn at its own origin: origin_x/origin_y and size_dip already carry the
 // object CTM's translation and scale, so only the residual linear part -- a rotation or a
 // shear, identity in the common case -- is applied here, about the run origin, before the
@@ -513,6 +573,16 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
     glyphs.glyphOffsets = offsets.empty() ? nullptr : offsets.data();
     glyphs.isSideways = FALSE;
     glyphs.bidiLevel = 0;
+
+    if (item.turn != 0) {
+      // `CharDirection` on a run whose advances only the face knows: every glyph is turned about
+      // its own pen position, and the pen walks the advances the run carries.
+      draw_turned_glyphs(target, factory.Get(), item, segment, glyphs, advances, offsets, origin_x,
+                         origin_y, about_origin, page_transform, brush.Get(),
+                         stroke ? stroke_brush.Get() : nullptr);
+      pen_x += segment.advance_dip;
+      continue;
+    }
 
     target->SetTransform(about_origin * page_transform);
     if (item.fill_text) {

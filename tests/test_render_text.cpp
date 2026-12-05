@@ -222,6 +222,30 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, render_text_turn_rotates_each_measured_glyph) {
+  // `CharDirection` without deltas: the run's advances come from the face, so the layout hands the
+  // turn to the renderer. Four capitals in a row turn a quarter clockwise, so the run stands up --
+  // taller than it is wide -- instead of lying along the page.
+  const float baseline = 70.0f;
+  DisplayList upright = canvas();
+  upright.items.push_back(text_run("IIII", 20.0f, 20.0f, baseline));
+
+  GlyphRunItem turned_run = text_run("IIII", 20.0f, 20.0f, baseline);
+  turned_run.turn = 90;
+  DisplayList turned = canvas();
+  turned.items.push_back(turned_run);
+
+  const Bounds upright_box = ink_bounds(render_display_list(upright, 1.0f, &fonts()));
+  const Bounds turned_box = ink_bounds(render_display_list(turned, 1.0f, &fonts()));
+  REQUIRE(!upright_box.empty());
+  REQUIRE(!turned_box.empty());
+  // `CharDirection` turns each character about its own drawn point and leaves the reading
+  // direction alone, so the four bars lie along the page instead of standing up in a row.
+  CHECK(upright_box.height() > 6);
+  CHECK(turned_box.height() < upright_box.height() - 4);
+  CHECK(turned_box.width() > upright_box.width());
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, render_text_size_scales_height) {
   DisplayList small_list = canvas();
   small_list.items.push_back(text_run("H", 20.0f, 20.0f, 80.0f));

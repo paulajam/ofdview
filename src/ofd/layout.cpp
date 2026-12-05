@@ -384,14 +384,20 @@ void turn_residual(const int turn, float transform[6]) {
 }
 
 // One run per character, each turned on its place. A run whose characters cannot be placed --
-// advances the font has to measure, and no rows -- is left whole rather than stacking every
-// character on the first one.
+// advances the font has to measure, and no rows -- keeps its characters and hands the turn to the
+// renderer, which knows where each glyph starts because it measures them as it draws.
 void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
   const std::vector<std::pair<std::size_t, std::size_t>> spans = utf8_spans(run.utf8);
   const bool placed_sideways = run.advances_are_absolute;
   const bool placed_downwards = !run.offsets_y_dip.empty();
-  if (spans.empty() || (!placed_sideways && !placed_downwards)) {
+  if (spans.empty()) {
     list.items.push_back(run);
+    return;
+  }
+  if (!placed_sideways && !placed_downwards) {
+    GlyphRunItem whole = run;
+    whole.turn = turn;
+    list.items.push_back(std::move(whole));
     return;
   }
   float along = 0.0f;
