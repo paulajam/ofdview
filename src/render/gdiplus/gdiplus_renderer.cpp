@@ -215,6 +215,26 @@ bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
   return true;
 }
 
+// The colour a radial ramp pads with outside its circle -- the last stop -- or 0 when the ramp is
+// not a radial one that pads. GDI+ paints a path gradient only inside its own path, so the caller
+// lays this colour under the ramp.
+std::uint32_t pad_colour(const DisplayList& list, int gradient) {
+  if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
+    return 0;
+  }
+  const GradientItem& item = list.gradients[static_cast<std::size_t>(gradient)];
+  if (item.kind != GradientItem::Kind::Radial || item.stops.size() < std::size_t{2}) {
+    return 0;
+  }
+  // `extend`: 0 none, 1 pad, 2 repeat, 3 reflect. Only pad carries a colour outward; a repeat or a
+  // reflect is not something a single fill underneath can stand in for, and those are left to the
+  // ramp's own edges.
+  if (item.extend == 2 || item.extend == 3) {
+    return 0;
+  }
+  return item.stops.back().bgra;
+}
+
 // One paint as a GDI+ brush: the ramp the item points at, or its solid colour. The gradient's
 // points arrive in page DIP; `space` re-expresses them in whatever space the caller draws in --
 // the object's own for a path, whose geometry is still local, and the page for text, whose
@@ -255,11 +275,29 @@ std::unique_ptr<Gdiplus::Brush> make_paint_brush(const DisplayList& list, int gr
   const Gdiplus::REAL radius = item.r1 > 0.0f ? item.r1 : 1.0f;
   Gdiplus::GraphicsPath ellipse;
   ellipse.AddEllipse(centre.X - radius, centre.Y - radius, radius * 2.0f, radius * 2.0f);
+  // A path gradient runs from its *boundary* inwards, so the ramp's own order is reversed: the last
+  // stop is the one at the edge of the circle and the first is the one at the centre. GDI+ also
+  // leaves everything outside its own path unpainted, which for a shape larger than the ramp is the
+  // box's corners -- "pad" is what both rasterisers' extend modes mean, so the caller paints the pad
+  // colour under the ramp (see draw_path).
+  std::vector<Gdiplus::Color> inward(colors.rbegin(), colors.rend());
+  std::vector<Gdiplus::REAL> inward_positions(positions.rbegin(), positions.rend());
+  for (std::size_t index = 0; index < inward_positions.size(); ++index) {
+    inward_positions[index] = 1.0f - inward_positions[index];
+  }
   auto brush = std::make_unique<Gdiplus::PathGradientBrush>(&ellipse);
   if (brush->GetLastStatus() != Gdiplus::Ok ||
-      brush->SetInterpolationColors(colors.data(), positions.data(),
-                                    static_cast<INT>(colors.size())) != Gdiplus::Ok) {
+      brush->SetInterpolationColors(inward.data(), inward_positions.data(),
+                                    static_cast<INT>(inward.size())) != Gdiplus::Ok) {
     return std::make_unique<Gdiplus::SolidBrush>(color_from_word(word));
+  }
+  // The ramp's own starting point is the brush's centre, which a document that moves it off the
+  // end circle's centre uses for an eccentric ramp, and `r0` is how much of the circle the first
+  // stop fills -- GDI+'s focus scales.
+  static_cast<void>(brush->SetCenterPoint(place(item.x0, item.y0)));
+  if (item.r0 > 0.0f && item.r1 > 0.0f) {
+    const Gdiplus::REAL focus = std::clamp(item.r0 / item.r1, 0.0f, 1.0f);
+    static_cast<void>(brush->SetFocusScales(focus, focus));
   }
   return brush;
 }
@@ -308,6 +346,14 @@ void draw_path(Gdiplus::Graphics& graphics, const DisplayList& list, const PathI
   }
 
   if (item.fill) {
+    // A radial ramp pads past its own circle, and GDI+ paints nothing outside a path gradient's
+    // path: the shape is filled with the ramp's last stop first, and the ramp laid over it. That is
+    // what "pad" means -- the last colour carries on -- and it is why a box larger than the ramp
+    // shows the ramp inside its circle and the last colour everywhere else.
+    if (const std::uint32_t pad = pad_colour(list, item.fill_gradient)) {
+      Gdiplus::SolidBrush under(color_from_word(pad));
+      static_cast<void>(graphics.FillPath(&under, &path));
+    }
     const std::unique_ptr<Gdiplus::Brush> brush =
         make_paint_brush(list, item.fill_gradient, *item.fill, inverse);
     if (brush->GetLastStatus() == Gdiplus::Ok) {

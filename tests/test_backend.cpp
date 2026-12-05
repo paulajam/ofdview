@@ -703,6 +703,134 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_paint_an_axial_gradient) {
   }
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_paint_a_radial_gradient) {
+  // A radial ramp runs from its centre out to its radius, and past the radius the last stop has to
+  // carry on -- "pad" is what both rasterisers' extend modes mean, and a rectangle whose corners
+  // lie outside the ramp's circle is painted, not left blank. A brush that only paints inside its
+  // own circle leaves the corners of the box white, which is what a page of a star-clipped
+  // gradient looked like.
+  constexpr float kScale = 1.0f;
+  constexpr std::uint32_t kRampBlue = 0xFF0000FFu;
+  constexpr std::uint32_t kRampRed = 0xFFFF0000u;
+
+  DisplayList list;
+  list.width_dip = 100.0f;
+  list.height_dip = 40.0f;
+  ofd::PathItem rect;
+  rect.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {0.0f, 0.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {100.0f, 0.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {100.0f, 40.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {0.0f, 40.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  rect.fill = kRampBlue;
+  rect.fill_gradient = 0;
+  list.items.push_back(rect);
+
+  ofd::GradientItem ramp;
+  ramp.kind = ofd::GradientItem::Kind::Radial;
+  ramp.x0 = 50.0f;
+  ramp.y0 = 20.0f;
+  ramp.x1 = 50.0f;
+  ramp.y1 = 20.0f;
+  ramp.r0 = 0.0f;
+  ramp.r1 = 10.0f;
+  ramp.stops.push_back(ofd::GradientStopItem{0.0f, kRampBlue});
+  ramp.stops.push_back(ofd::GradientStopItem{1.0f, kRampRed});
+  list.gradients.push_back(ramp);
+
+  for (const ofd::render::BackendKind kind :
+       {ofd::render::BackendKind::Direct2D, ofd::render::BackendKind::GdiPlus}) {
+    const ofd::test::Bitmap bitmap = ofd::test::render_page_with(kind, list, kScale);
+    REQUIRE(bitmap.w == 100);
+    REQUIRE(bitmap.h == 40);
+    const auto channel = [&bitmap](int x, int y, int index) {
+      const std::uint8_t* const pixel = bitmap.at(x, y);
+      return pixel == nullptr ? -1 : static_cast<int>(pixel[index]);
+    };
+    // The centre holds the first stop; the edge of the radius the last. The tolerance is a step or
+    // two of the ramp: the pixel sampled for "the centre" sits half a pixel off it, which a ten DIP
+    // radius turns into a few levels.
+    CHECK(std::abs(channel(50, 20, 0) - 255) <= 24);
+    CHECK(std::abs(channel(50, 20, 2) - 0) <= 24);
+    CHECK(std::abs(channel(50, 29, 0) - 0) <= 24);
+    CHECK(std::abs(channel(50, 29, 2) - 255) <= 24);
+    // The corners are outside the ramp's circle, and the last stop is what carries on there.
+    CHECK(std::abs(channel(5, 5, 0) - 0) <= 24);
+    CHECK(std::abs(channel(5, 5, 2) - 255) <= 24);
+    CHECK(std::abs(channel(95, 35, 2) - 255) <= 24);
+  }
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_paint_an_eccentric_radial_gradient) {
+  // A ramp whose two circles do not share a centre: the document writes where it starts and where
+  // it ends. 表 29 gives the two circles and no formula for the space between them, so what is
+  // asserted here is not "the interior looks like this" but that both rasterisers read the same
+  // document the same way -- the eccentric ramp is one picture, not two. The end circle's far edge
+  // is the one place the definition pins: the last stop.
+  constexpr float kScale = 1.0f;
+  constexpr std::uint32_t kRampBlue = 0xFF0000FFu;
+  constexpr std::uint32_t kRampRed = 0xFFFF0000u;
+
+  DisplayList list;
+  list.width_dip = 100.0f;
+  list.height_dip = 40.0f;
+  ofd::PathItem rect;
+  rect.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {0.0f, 0.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {100.0f, 0.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {100.0f, 40.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {0.0f, 40.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  rect.fill = kRampBlue;
+  rect.fill_gradient = 0;
+  list.items.push_back(rect);
+
+  ofd::GradientItem ramp;
+  ramp.kind = ofd::GradientItem::Kind::Radial;
+  ramp.x0 = 35.0f;  // where the ramp starts
+  ramp.y0 = 20.0f;
+  ramp.x1 = 50.0f;  // the circle it ends on
+  ramp.y1 = 20.0f;
+  ramp.r0 = 0.0f;
+  ramp.r1 = 10.0f;
+  ramp.stops.push_back(ofd::GradientStopItem{0.0f, kRampBlue});
+  ramp.stops.push_back(ofd::GradientStopItem{1.0f, kRampRed});
+  list.gradients.push_back(ramp);
+
+  const ofd::test::Bitmap direct2d =
+      ofd::test::render_page_with(ofd::render::BackendKind::Direct2D, list, kScale);
+  const ofd::test::Bitmap gdiplus =
+      ofd::test::render_page_with(ofd::render::BackendKind::GdiPlus, list, kScale);
+  REQUIRE(direct2d.w == gdiplus.w);
+  REQUIRE(direct2d.h == gdiplus.h);
+
+  int differing = 0;
+  for (int y = 0; y < direct2d.h; ++y) {
+    for (int x = 0; x < direct2d.w; ++x) {
+      const std::uint8_t* const left = direct2d.at(x, y);
+      const std::uint8_t* const right = gdiplus.at(x, y);
+      REQUIRE(left != nullptr);
+      REQUIRE(right != nullptr);
+      for (int channel = 0; channel < 3; ++channel) {
+        if (std::abs(static_cast<int>(left[channel]) - static_cast<int>(right[channel])) > 24) {
+          ++differing;
+          break;
+        }
+      }
+    }
+  }
+  // A fifty-level band across an unbroken ramp is antialiasing; a ramp read as concentric circles
+  // instead of eccentric ones is the whole box.
+  CHECK(differing * 20 < direct2d.w * direct2d.h);
+
+  // The end circle's far edge holds the last stop, on both.
+  for (const ofd::test::Bitmap* bitmap : {&direct2d, &gdiplus}) {
+    const std::uint8_t* const pixel = bitmap->at(59, 20);
+    REQUIRE(pixel != nullptr);
+    CHECK(std::abs(static_cast<int>(pixel[0]) - 0) <= 24);
+    CHECK(std::abs(static_cast<int>(pixel[2]) - 255) <= 24);
+  }
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_draw_the_same_page) {
   // The claim the two backends make for each other (README, "Render backends"): they do not paint
   // identical pixels, but they put the same document in the same place. One list carrying a path,

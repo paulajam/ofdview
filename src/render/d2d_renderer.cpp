@@ -168,10 +168,19 @@ ComPtr<ID2D1Brush> make_paint_brush(ID2D1RenderTarget* target, const DisplayList
   if (item.stops.size() < std::size_t{2}) {
     return make_brush(target, word);
   }
+  // A radial ramp is a circle at its end point with its origin wherever the document put the start
+  // point: Direct2D takes the origin as an offset from the circle's centre, so an eccentric ramp is
+  // an offset rather than another shape. That ramp runs from a radius of zero at the origin, while
+  // the document's starts at `r0`, so a radial ramp's stops are shifted out: the first one sits at
+  // r0/r1 of the way to the circle, which is where the inner circle is.
+  const float radius = item.r1 > 0.0f ? item.r1 : 1.0f;
+  const bool radial = item.kind == GradientItem::Kind::Radial;
+  const float inner = radial ? std::clamp(item.r0 / radius, 0.0f, 0.9f) : 0.0f;
   std::vector<D2D1_GRADIENT_STOP> stops;
   stops.reserve(item.stops.size());
   for (const GradientStopItem& stop : item.stops) {
-    stops.push_back(D2D1_GRADIENT_STOP{std::clamp(stop.position, 0.0f, 1.0f),
+    const float position = std::clamp(stop.position, 0.0f, 1.0f);
+    stops.push_back(D2D1_GRADIENT_STOP{inner + position * (1.0f - inner),
                                        color_from_word(stop.bgra)});
   }
   ComPtr<ID2D1GradientStopCollection> collection;
@@ -181,7 +190,7 @@ ComPtr<ID2D1Brush> make_paint_brush(ID2D1RenderTarget* target, const DisplayList
                                                   collection.GetAddressOf()))) {
     return make_brush(target, word);
   }
-  if (item.kind == GradientItem::Kind::Axial) {
+  if (!radial) {
     ComPtr<ID2D1LinearGradientBrush> brush;
     const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES properties =
         D2D1::LinearGradientBrushProperties(D2D1::Point2F(item.x0, item.y0),
@@ -192,14 +201,10 @@ ComPtr<ID2D1Brush> make_paint_brush(ID2D1RenderTarget* target, const DisplayList
     }
     return brush;
   }
-  // A radial ramp is drawn as a circle at its end point: Direct2D's radial brush starts at a
-  // radius of zero at its centre, so an inner radius is left to the stops -- a document that
-  // moves the two centres apart gets concentric circles rather than the eccentric ramp it
-  // asked for, which is the one shape of this that does not map.
-  const float radius = item.r1 > 0.0f ? item.r1 : 1.0f;
   ComPtr<ID2D1RadialGradientBrush> brush;
   const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES properties = D2D1::RadialGradientBrushProperties(
-      D2D1::Point2F(item.x1, item.y1), D2D1::Point2F(0.0f, 0.0f), radius, radius);
+      D2D1::Point2F(item.x1, item.y1),
+      D2D1::Point2F(item.x0 - item.x1, item.y0 - item.y1), radius, radius);
   if (FAILED(target->CreateRadialGradientBrush(properties, collection.Get(),
                                                brush.GetAddressOf()))) {
     return make_brush(target, word);
