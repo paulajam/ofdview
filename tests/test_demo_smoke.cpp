@@ -30,7 +30,7 @@ constexpr wchar_t kDemoName[] = L"ofdview_demo.exe";
 // the encoder was handed, so the decoded file says whether the page reached it at all.
 constexpr char kBlueRectPage[] =
     "<ofd:Layer>"
-    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#0000FF\" "
+    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\" FillColor=\"#0000FF\" "
     "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
     "</ofd:Layer>";
 

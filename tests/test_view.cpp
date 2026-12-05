@@ -40,11 +40,11 @@ using ofd::ui::ViewCore;
 // it (表 34), so a rectangle that disagreed with its box would be drawn as nothing.
 constexpr char kRectPageContent[] =
     "<ofd:Layer>"
-    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
+    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\" FillColor=\"#FF0000\" "
     "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
-    "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#0000FF\" "
+    "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" Fill=\"true\" FillColor=\"#0000FF\" "
     "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
-    "<ofd:PathObject ID=\"3\" Boundary=\"10 60 90 8\" FillColor=\"#000000\" "
+    "<ofd:PathObject ID=\"3\" Boundary=\"10 60 90 8\" Fill=\"true\" FillColor=\"#000000\" "
     "Data=\"M 0 0 L 90 0 L 90 8 L 0 8 Z\"/>"
     "</ofd:Layer>";
 
@@ -101,15 +101,15 @@ std::vector<std::byte> make_malformed_ofd() {
 std::string indexed_page_content(int index) {
   std::string content =
       "<ofd:Layer>"
-      "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
+      "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\" FillColor=\"#FF0000\" "
       "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
-      "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#0000FF\" "
+      "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" Fill=\"true\" FillColor=\"#0000FF\" "
       "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>";
   for (int bar = 0; bar <= index; ++bar) {
     const std::string top = std::to_string(80 + bar * 2);
     const std::string bottom = std::to_string(81 + bar * 2);
     content += "<ofd:PathObject ID=\"" + std::to_string(3 + bar) + "\" Boundary=\"10 " + top +
-               " 90 1\" FillColor=\"#000000\" Data=\"M 0 0 L 90 0 L 90 1 L 0 1 Z\"/>";
+               " 90 1\" Fill=\"true\" FillColor=\"#000000\" Data=\"M 0 0 L 90 0 L 90 1 L 0 1 Z\"/>";
   }
   content += "</ofd:Layer>";
   return content;
@@ -717,7 +717,7 @@ TEST(view_paints_the_seal_its_signature_carries) {
   // in the signature's signed value, placed where the SignedInfo's StampAnnot says
   // (90 8 30 20 mm here). The page itself paints nothing, so any ink is the seal.
   const std::vector<std::byte> sealed = ofd::test::make_sealed_ofd(
-      "<ofd:Layer><ofd:PathObject Boundary=\"1 1 28 18\" LineWidth=\"1\">"
+      "<ofd:Layer><ofd:PathObject Boundary=\"1 1 28 18\" LineWidth=\"1\" Fill=\"true\">"
       "<ofd:FillColor Value=\"255 0 0\" ColorSpace=\"5\"/>"
       "<ofd:AbbreviatedData>M 0 0 L 28 0 L 28 18 L 0 18 Z</ofd:AbbreviatedData>"
       "</ofd:PathObject></ofd:Layer>",

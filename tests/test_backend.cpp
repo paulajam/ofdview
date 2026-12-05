@@ -1071,9 +1071,9 @@ namespace {
 // canvas an export starts from, whichever backend drew it.
 constexpr char kInkPageContent[] =
     "<ofd:Layer>"
-    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" FillColor=\"#FF0000\" "
+    "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\" FillColor=\"#FF0000\" "
     "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
-    "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" FillColor=\"#000000\" "
+    "<ofd:PathObject ID=\"2\" Boundary=\"60 10 40 40\" Fill=\"true\" FillColor=\"#000000\" "
     "Data=\"M 60 10 L 100 10 L 100 50 L 60 50 Z\"/>"
     "</ofd:Layer>";
 

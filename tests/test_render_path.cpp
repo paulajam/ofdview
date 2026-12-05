@@ -366,7 +366,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_one_component_fill_is_gray) {
   const pugi::xml_node root = ofd::test::parse_page_root(
       doc,
       "<ofd:Layer>"
-      "<ofd:PathObject ID=\"1\" FillColor=\"0.5\" "
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" FillColor=\"0.5\" "
       "Data=\"M 10 10 L 90 10 L 90 90 L 10 90 Z\"/>"
       "</ofd:Layer>");
   REQUIRE(root);

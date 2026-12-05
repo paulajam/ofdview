@@ -708,9 +708,10 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
   }
   // The path's own colours come first; without one it takes the draw parameter's, which is how a
   // stamp writes one red for the whole impression. The stroke is inherited the way a pen is --
-  // CT_Path strokes unless `Stroke="false"` -- but the fill only when the path asks to be filled.
-  // CT_Path's `Fill` defaults to false, so a path with no fill colour and no flag is the pen
-  // stroke it looks like: lending it the parameter's colour would fill the ring of a stamp solid.
+  // 表35 gives `Stroke` a default of true -- but the fill only when the path asks to be filled:
+  // `Fill` defaults to false, so a `FillColor` an object carries without the flag is a colour the
+  // file wrote and did not ask to show. Every sample the standard gives writes `Fill="true"` on
+  // the shapes it fills, and the fill colour itself defaults to transparent.
   path.stroke = read_paint(n, "StrokeColor");
   if (!path.stroke) {
     path.stroke = draw_param_paint(draw_param, resources, false);
@@ -718,17 +719,18 @@ PathObject parse_path_object(pugi::xml_node n, const ResourceSet& resources,
   if (paint_off(n, "Stroke")) {
     path.stroke.reset();
   }
-  path.fill = read_paint(n, "FillColor");
-  if (!path.fill && attr_is_true(n, "Fill")) {
-    path.fill = draw_param_paint(draw_param, resources, true);
+  if (attr_is_true(n, "Fill")) {
+    path.fill = read_paint(n, "FillColor");
+    if (!path.fill) {
+      path.fill = draw_param_paint(draw_param, resources, true);
+    }
   }
-  if (paint_off(n, "Fill")) {
-    path.fill.reset();
-  }
-  // A path with no colour at all is still visible in every reader: it is stroked in the
-  // default ink. Real e-invoices lean on this -- the circled symbol before a capital amount is
-  // one such path -- and dropping it silently leaves a gap in the line. `Stroke="false"` still
-  // wins, and a path that declares a fill keeps its stroke absent.
+  // A path with no colour at all is still visible in every reader: 表35 gives `Stroke` a default of
+  // true and its colour a default of black, so the path is drawn with the default ink. Real
+  // e-invoices lean on this -- the circled symbol before a capital amount is one such path -- and
+  // dropping it silently leaves a gap in the line. `Stroke="false"` still wins, and a path that
+  // carries a paint of its own is drawn in that paint rather than in a pen nobody named: the
+  // colours a document writes are the pens it asked for, and a fill colour alone is not one.
   if (!path.stroke && !path.fill && !paint_off(n, "Stroke")) {
     path.stroke = Paint{};
   }

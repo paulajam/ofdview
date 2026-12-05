@@ -196,7 +196,8 @@ std::vector<std::byte> make_minimal_ofd_in(std::string_view ns) {
              std::string(kXmlDeclaration) + "<ofd:Page " + declaration +
                  "><ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>"
                  "<ofd:Content><ofd:Layer><ofd:PathObject Boundary=\"1 1 10 10\" "
-                 "LineWidth=\"1\" FillColor=\"#FF0000\" Data=\"M 0 0 L 10 0 L 10 10 Z\"/>"
+                 "LineWidth=\"1\" Fill=\"true\" FillColor=\"#FF0000\" "
+                 "Data=\"M 0 0 L 10 0 L 10 10 Z\"/>"
                  "</ofd:Layer></ofd:Content></ofd:Page>");
   return writer.finish();
 }

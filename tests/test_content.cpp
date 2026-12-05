@@ -227,7 +227,7 @@ TEST(content_path_without_a_colour_is_stroked_in_the_default_ink) {
       "<ofd:AbbreviatedData>M 10.07 5.54 B 10.07 3.04 8.04 1 5.53 1 M 2.3 2.3 L 8.7 8.7"
       "</ofd:AbbreviatedData></ofd:PathObject>"
       "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Stroke=\"false\"/>"
-      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" FillColor=\"#FF0000\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#FF0000\"/>"
       "</ofd:Layer>");
   REQUIRE(root);
 
@@ -250,13 +250,79 @@ TEST(content_path_without_a_colour_is_stroked_in_the_default_ink) {
   REQUIRE(filled->fill.has_value());
 }
 
+TEST(content_fills_a_path_only_when_it_asks_to_be_filled) {
+  // 表 35: `Fill` 默认 false. A `FillColor` on an object that never asked to be filled is a colour
+  // the file wrote and did not ask to show; every sample the standard gives writes `Fill="true"`
+  // on the shapes it means to fill. The pen is the other default -- `Stroke` is true and its
+  // colour black -- so a path that asked for neither still gets its line.
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"2\"><ofd:FillColor Value=\"0 255 0\"/></ofd:DrawParam>"
+      "</ofd:DrawParams>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      // A colour, but no `Fill="true"`: not filled, and stroked in the default ink instead.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" FillColor=\"#FF0000\"/>"
+      // The flag and a colour: filled, and no default pen, because the object named a colour of
+      // its own and that colour is not a stroke.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#FF0000\"/>"
+      // The flag alone: the fill colour comes from the draw parameter the object names.
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\" DrawParam=\"2\"/>"
+      // The flag with no colour anywhere: 表35's default fill colour is transparent, so nothing
+      // fills; the pen is the default ink.
+      "<ofd:PathObject ID=\"4\" Data=\"M 0 0 L 1 1\" Fill=\"true\"/>"
+      // Explicitly off, whatever colour it carries.
+      "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\" Fill=\"false\" FillColor=\"#FF0000\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  const ofd::PathObject* colourless_fill = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(colourless_fill != nullptr);
+  CHECK(!colourless_fill->fill.has_value());
+  REQUIRE(colourless_fill->stroke.has_value());
+  CHECK_EQ(ofd::to_bgra(colourless_fill->stroke->color), 0xFF000000u);
+
+  const ofd::PathObject* filled = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(filled != nullptr);
+  REQUIRE(filled->fill.has_value());
+  CHECK_EQ(ofd::to_bgra(filled->fill->color), 0xFFFF0000u);
+  CHECK(!filled->stroke.has_value());
+
+  const ofd::PathObject* inherited = object_at<ofd::PathObject>(page, 0, 2);
+  REQUIRE(inherited != nullptr);
+  REQUIRE(inherited->fill.has_value());
+  CHECK_EQ(ofd::to_bgra(inherited->fill->color), 0xFF00FF00u);
+
+  // 表35's other default: `Stroke` is true and `StrokeColor` black, so a path that asks only for a
+  // fill -- and names no colour for it -- is the black outline of its own shape.
+  const ofd::PathObject* transparent = object_at<ofd::PathObject>(page, 0, 3);
+  REQUIRE(transparent != nullptr);
+  CHECK(!transparent->fill.has_value());
+  REQUIRE(transparent->stroke.has_value());
+  CHECK_EQ(ofd::to_bgra(transparent->stroke->color), 0xFF000000u);
+
+  const ofd::PathObject* off = object_at<ofd::PathObject>(page, 0, 4);
+  REQUIRE(off != nullptr);
+  CHECK(!off->fill.has_value());
+}
+
 TEST(content_parses_path_object_data) {
   pugi::xml_document doc;
   const pugi::xml_node root = parse_page_root(
       doc,
       "<ofd:Layer>"
       "<ofd:PathObject ID=\"7\" Data=\"M 10 20 L 30 40 C 1 2 3 4 5 6 Z\" LineWidth=\"0.8\" "
-      "StrokeColor=\"#00FF00\" FillColor=\"0.1 0.2 0.3\" Cap=\"Round\" Join=\"Round\" "
+      "StrokeColor=\"#00FF00\" Fill=\"true\" FillColor=\"0.1 0.2 0.3\" Cap=\"Round\" "
+      "Join=\"Round\" "
       "DashPattern=\"1 2\"/>"
       // No usable LineWidth keeps the 0.353 mm default, Fill="false" turns the fill off
       // even though FillColor is still written, and a CMYK stroke is read as four
@@ -264,11 +330,11 @@ TEST(content_parses_path_object_data) {
       "<ofd:PathObject ID=\"8\" Data=\"M 0 0 L 1 1\" LineWidth=\"wide\" Fill=\"false\" "
       "FillColor=\"#FFFFFF\" StrokeColor=\"0 0 0 0\"/>"
       // The `#RGB` shorthand repeats each digit, so #0F0 is full green.
-      "<ofd:PathObject ID=\"9\" Data=\"M 0 0 L 1 1\" FillColor=\"#0F0\"/>"
+      "<ofd:PathObject ID=\"9\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#0F0\"/>"
       // A non-finite component is not a colour this layer can use. std::from_chars reads
       // "nan" happily and a NaN component would survive any clamp, so the value as a whole
       // falls back to opaque black.
-      "<ofd:PathObject ID=\"10\" Data=\"M 0 0 L 1 1\" FillColor=\"nan 0 0\"/>"
+      "<ofd:PathObject ID=\"10\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"nan 0 0\"/>"
       "</ofd:Layer>");
   REQUIRE(root);
 
@@ -405,7 +471,7 @@ TEST(content_reads_a_one_component_colour_as_gray) {
   const pugi::xml_node root = parse_page_root(
       doc,
       "<ofd:Layer>"
-      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" FillColor=\"0.5\"/>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"0.5\"/>"
       "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\" FillColor=\"0.25\">"
       "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
       "</ofd:TextObject>"
@@ -710,12 +776,13 @@ TEST(content_path_takes_its_colours_from_the_draw_param) {
   CHECK(!unstroked->stroke.has_value());
   REQUIRE(unstroked->fill.has_value());
 
-  // A colour of its own wins over anything inherited; with no fill flag it is still not filled,
-  // which is what every real invoice path looks like.
+  // A fill colour with no `Fill="true"` is not a fill: 表35 makes the flag the switch, so the
+  // object keeps the parameter's pen and paints no fill at all.
   const ofd::PathObject* own_fill = object_at<ofd::PathObject>(page, 0, 3);
   REQUIRE(own_fill != nullptr);
-  REQUIRE(own_fill->fill.has_value());
-  CHECK_EQ(ofd::to_bgra(own_fill->fill->color), 0xFF00FF00u);
+  CHECK(!own_fill->fill.has_value());
+  REQUIRE(own_fill->stroke.has_value());
+  CHECK_EQ(ofd::to_bgra(own_fill->stroke->color), 0xFF0000FFu);
 }
 
 TEST(content_resolves_drawparam_reference) {
@@ -1569,7 +1636,7 @@ TEST(content_reads_colour_child_elements) {
       doc,
       "<ofd:Layer>"
       // A real document writes a paint as a child element with its ColorSpace reference.
-      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
       "<ofd:FillColor Value=\"0.1 0.2 0.3\" ColorSpace=\"7\"/>"
       "<ofd:StrokeColor Value=\"0 1 0\" ColorSpace=\"7\"/>"
       "</ofd:PathObject>"
@@ -1624,15 +1691,15 @@ TEST(content_scales_eight_bit_colour_components) {
       doc,
       "<ofd:Layer>"
       // The brown a real e-invoice sets its template in: 8-bit channels, not 0..1 fractions.
-      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
       "<ofd:FillColor Value=\"156 82 35\" ColorSpace=\"5\"/>"
       "</ofd:PathObject>"
       // A component above 255 is clamped to the top of the channel.
-      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
       "<ofd:FillColor Value=\"300 -5 128\" ColorSpace=\"5\"/>"
       "</ofd:PathObject>"
       // All components within 0..1 keep the fractional reading the synthetic fixtures use.
-      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
       "<ofd:FillColor Value=\"1 0.5 0\" ColorSpace=\"5\"/>"
       "</ofd:PathObject>"
       "</ofd:Layer>");

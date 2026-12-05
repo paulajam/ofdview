@@ -327,6 +327,13 @@ These are deliberate for this version, not gaps to be discovered later:
   and that parameter's `Relative` chain -- and only then from the OFD default (表34, 8.2).
   A graphic unit's `Alpha` (0-255) multiplies into its own paints: text, path fills and strokes,
   gradients and pictures alike, so a watermark is as translucent as it says.
+- A path's two switches are 表35's, defaults included. `Fill` defaults to false, so a path is
+  filled only when it says `Fill="true"` -- every shape the standard's own samples fill says so --
+  and its fill colour defaults to transparent. `Stroke` defaults to true and its colour to black,
+  which is the ink a path with no colour of its own is drawn in: the circled symbol before a
+  capital amount an e-invoice carries is one such path, and dropping it leaves a gap in the line.
+  An object that names a paint of its own is drawn in that paint instead of an unnamed pen, so a
+  `FillColor` without `Fill="true"` is a colour the file wrote and did not ask to show.
 - An image is placed by the pair its `CTM` and `Boundary` make, and the two real readings of
   that pair are told apart by the matrix's determinant -- the area it multiplies. A CTM that
   scales (`20 0 0 20 0 0`, what an e-invoice writes for its 20 mm QR code) sizes the unit square
