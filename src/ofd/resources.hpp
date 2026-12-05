@@ -42,6 +42,12 @@ struct FontRes {
   // The face is bold or slanted: what a run that names this font asks the system for.
   bool bold{false};
   bool italic{false};
+  // 表 44's three hints for matching a substitute: the character set, whether the face is serifed
+  // and whether it is fixed width. They describe the face the document was written with, so a run
+  // whose family is not installed can ask for a stand-in of the same shape.
+  std::string charset{"unicode"};
+  bool serif{false};
+  bool fixed_width{false};
 };
 
 // One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel.

@@ -184,6 +184,26 @@ TEST(layout_a_bold_font_resource_makes_the_run_bold) {
   CHECK_EQ(run->font_family, std::string("Verdana"));
 }
 
+TEST(layout_carries_the_shape_hints_a_font_resource_declares) {
+  // 表 44's `Serif` and `FixedWidth` belong to the face, so they travel with the run: a renderer
+  // that has to stand in for a family that is not installed needs them to pick a stand-in of the
+  // same shape.
+  ResourceSet resources;
+  ofd::FontRes font;
+  font.id = "10";
+  font.font_name = "Courier New";
+  font.family_name = "Courier New";
+  font.serif = true;
+  font.fixed_width = true;
+  resources.fonts["10"] = std::move(font);
+
+  const DisplayList list = layout_text(text_object({code("ab")}), &resources);
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(run->fixed_width);
+  CHECK(run->serif);
+}
+
 TEST(layout_text_single_code_origin_and_size) {
   const DisplayList list = layout_text(text_object({code("Hi", 10.0f, 20.0f)}));
 

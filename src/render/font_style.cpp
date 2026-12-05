@@ -41,4 +41,16 @@ std::string style_stand_in(std::string_view requested) {
   return {};
 }
 
+std::vector<std::string> style_substitutes(bool fixed_width, bool serif) {
+  // Fixed width first: a monospaced face is also a sans one, and the width is the property the
+  // document's own layout depends on. Every family named here ships with Windows.
+  if (fixed_width) {
+    return {"Consolas", "Courier New", "Lucida Console"};
+  }
+  if (serif) {
+    return {"Times New Roman", "Georgia", "Cambria"};
+  }
+  return {};
+}
+
 }  // namespace ofd::render

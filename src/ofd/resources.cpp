@@ -77,6 +77,11 @@ void parse_fonts(pugi::xml_node res_root, std::string_view res_dir, ResourceSet&
       font.family_name = attr_string(node, "FamilyName");
       font.bold = attr_is_true(node, "Bold");
       font.italic = attr_is_true(node, "Italic");
+      font.serif = attr_is_true(node, "Serif");
+      font.fixed_width = attr_is_true(node, "FixedWidth");
+      if (const std::string charset = attr_string(node, "Charset"); !charset.empty()) {
+        font.charset = charset;
+      }
       // CT_Font names its file with a FontFile child element, which is what generators write;
       // BaseLoc is the attribute spelling some of them use instead. The file is relative to
       // the Res document's BaseLoc directory, like every other BaseLoc here.

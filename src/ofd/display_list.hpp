@@ -32,6 +32,10 @@ struct GlyphRunItem {
   std::string font_family;
   bool bold{false};
   bool italic{false};
+  // 表 44's `Serif` and `FixedWidth`: the shape of the face the document was written with, which is
+  // what a system stand-in has to match when the family itself is not installed.
+  bool serif{false};
+  bool fixed_width{false};
   int embedded_font{-1};
   float size_dip{0};
   // `HScale`: the glyphs are drawn this many times as wide, about each glyph's own origin, while

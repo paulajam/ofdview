@@ -72,6 +72,32 @@ void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 }  // namespace
 
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_stands_in_a_face_of_the_shape_a_font_declares) {
+  // 表 44 gives a font resource `Serif` and `FixedWidth` "用于匹配替代字型": a family that is not
+  // installed is stood in for by a face of the same shape, so a fixed-width amount column keeps
+  // lining up and a serifed title keeps its serifs.
+  FontProvider provider;
+  const FontChoice fixed = provider.choose("NoSuchFontXYZ", false, false, /*allow_embedded=*/true,
+                                           /*fixed_width=*/true, /*serif=*/false);
+  CHECK(fixed.fallback);
+  CHECK(fixed.family == "Consolas" || fixed.family == "Courier New" ||
+        fixed.family == "Lucida Console");
+
+  const FontChoice serifed = provider.choose("NoSuchFontXYZ", false, false,
+                                             /*allow_embedded=*/true, /*fixed_width=*/false,
+                                             /*serif=*/true);
+  CHECK(serifed.fallback);
+  CHECK(serifed.family == "Times New Roman" || serifed.family == "Georgia" ||
+        serifed.family == "Cambria");
+
+  // A resource that declares neither is left to the chain, which answers with neither shape.
+  const FontChoice plain =
+      provider.choose("NoSuchFontXYZ", false, false, /*allow_embedded=*/true);
+  CHECK(plain.fallback);
+  CHECK(plain.family != "Consolas");
+  CHECK(plain.family != "Times New Roman");
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_loads_embedded_ttf_from_memory) {
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {

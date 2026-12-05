@@ -371,6 +371,12 @@ Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view 
   if (!stand_in.empty()) {
     candidates.push_back(Candidate{nullptr, decode_run_text(stand_in).text, false});
   }
+  // 表 44's `FixedWidth` and `Serif` describe the shape of the face the document was written with:
+  // a monospaced amount column kept in a proportional stand-in stops lining up.
+  for (const std::string& substitute :
+       ofd::render::style_substitutes(run.fixed_width, run.serif)) {
+    candidates.push_back(Candidate{nullptr, decode_run_text(substitute).text, false});
+  }
   for (const wchar_t* fallback : kFallbackFamilies) {
     candidates.push_back(Candidate{nullptr, fallback, false});
   }

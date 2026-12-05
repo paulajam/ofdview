@@ -10,6 +10,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ofd::render {
 
@@ -17,5 +18,11 @@ namespace ofd::render {
 // a Kai, FangSong for a FangSong, Microsoft YaHei for a Hei -- or an empty string when the name
 // declares no style this table knows, which leaves the choice to the system chain.
 std::string style_stand_in(std::string_view requested);
+
+// The installed families to try in place of a document's own, in the order to try them, from the
+// `FixedWidth` and `Serif` a font resource declares (表 44, "用于匹配替代字型"): an invoice's
+// fixed-width amount column read in a proportional face loses its alignment. Empty when the
+// document said neither, which leaves the choice to the chain.
+std::vector<std::string> style_substitutes(bool fixed_width, bool serif);
 
 }  // namespace ofd::render

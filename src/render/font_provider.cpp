@@ -657,7 +657,7 @@ IDWriteFontCollection* FontProvider::collection_for(std::string_view family) con
 }
 
 FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic,
-                               bool allow_embedded) const {
+                               bool allow_embedded, bool fixed_width, bool serif) const {
   if (allow_embedded) {
     if (const LoadedFont* loaded = loaded_font_for(family)) {
       return FontChoice{loaded->family, true, false, loaded->collection.Get()};
@@ -674,6 +674,13 @@ FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic,
   const std::string stand_in = style_stand_in(family);
   if (!stand_in.empty() && family_in(system_.Get(), stand_in)) {
     return FontChoice{stand_in, false, true};
+  }
+  // 表 44's `FixedWidth` and `Serif` describe the shape of the face the document used, which is what
+  // a stand-in has to match: a monospaced amount column set in a proportional face stops lining up.
+  for (const std::string& substitute : style_substitutes(fixed_width, serif)) {
+    if (family_in(system_.Get(), substitute)) {
+      return FontChoice{substitute, false, true};
+    }
   }
 
   // Otherwise choose() has no text to hand the chain, so it probes with a Latin letter -- the character a text font is expected to carry -- and
@@ -846,10 +853,12 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
         exact != nullptr) {
       choice = FontChoice{exact->family, true, false, exact->collection.Get()};
     } else {
-      choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false);
+      choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false,
+                      run.fixed_width, run.serif);
     }
   } else {
-    choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false);
+    choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false,
+                    run.fixed_width, run.serif);
   }
   const ComPtr<IDWriteFontFace> requested = face_for(choice, run.bold, run.italic);
   bool degraded = false;

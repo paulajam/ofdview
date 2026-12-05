@@ -103,8 +103,10 @@ class FontProvider {
   // The font a request resolves to: an embedded font first, then a system family of that
   // name, then the system fallback chain, then "Segoe UI" as the last resort. Only the last
   // two mark the choice as `fallback`.
-  FontChoice choose(std::string_view family, bool bold, bool italic,
-                    bool allow_embedded = true) const;
+  // `fixed_width` and `serif` are 表 44's hints about the face the document was written with; they
+  // only shape the stand-in chosen when the family itself is not installed.
+  FontChoice choose(std::string_view family, bool bold, bool italic, bool allow_embedded = true,
+                    bool fixed_width = false, bool serif = false) const;
 
   // The collection `family` lives in: an embedded font's own one-font collection, or the
   // system collection. Never null once the provider exists.

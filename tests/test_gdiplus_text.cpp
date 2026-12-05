@@ -355,6 +355,24 @@ TEST(gdiplus_text_draws_ink) {
   CHECK(box.right > box.left + 40);
 }
 
+TEST(gdiplus_text_stands_in_a_fixed_width_face_for_a_missing_family) {
+  // 表 44's `FixedWidth` is what a stand-in has to match: the document set an amount column in a
+  // monospaced face, so a proportional substitute breaks the alignment the column depends on.
+  ensure_gdiplus_started();
+  GdiPlusFonts store;
+  GlyphRunItem run = text_run("1234", 16.0f, 10.0f, 40.0f);
+  run.font_family = "NoSuchFontXYZ";
+  run.fixed_width = true;
+
+  bool fell_back = false;
+  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  REQUIRE(face != nullptr);
+  CHECK(fell_back);
+  const std::wstring family = family_of(face);
+  CHECK(family == std::wstring(L"Consolas") || family == std::wstring(L"Courier New") ||
+        family == std::wstring(L"Lucida Console"));
+}
+
 TEST(gdiplus_text_dashes_the_pen_a_hollow_run_asks_for) {
   // 表 34's pen belongs to every 图元, a text object included: a dashed `DashPattern` draws the
   // outline in dashes, so the same letters leave visibly less ink than the solid pen does.

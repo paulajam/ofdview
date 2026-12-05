@@ -102,6 +102,34 @@ TEST(resources_font_file_element_names_the_embedded_file) {
   CHECK(italic->italic);
 }
 
+TEST(resources_read_the_shape_hints_a_font_declares) {
+  // 表 44: `Charset`, `Serif` and `FixedWidth` describe the face, "用于匹配替代字型" -- the hints a
+  // reader uses when the family the document names is not installed. Read as absent, a fixed-width
+  // amount column is stood in for by a proportional face and stops lining up.
+  const std::vector<std::byte> zip = make_resource_ofd(
+      "Res/PublicRes.xml", {},
+      {{"Doc_0/Res/PublicRes.xml",
+        ofd_res_xml("<ofd:Fonts>"
+                    "<ofd:Font ID=\"2\" FontName=\"Courier New\" FamilyName=\"Courier New\" "
+                    "Serif=\"true\" FixedWidth=\"true\" Charset=\"prc\"/>"
+                    "<ofd:Font ID=\"3\" FontName=\"Arial\" FamilyName=\"Arial\"/>"
+                    "</ofd:Fonts>")}});
+  const ofd::ResourceSet resources = load(zip);
+
+  const ofd::FontRes* described = resources.font("2");
+  REQUIRE(described != nullptr);
+  CHECK(described->serif);
+  CHECK(described->fixed_width);
+  CHECK_EQ(described->charset, std::string("prc"));
+
+  // The defaults 表 44 states: no serifs, not fixed width, and the unicode character set.
+  const ofd::FontRes* plain = resources.font("3");
+  REQUIRE(plain != nullptr);
+  CHECK(!plain->serif);
+  CHECK(!plain->fixed_width);
+  CHECK_EQ(plain->charset, std::string("unicode"));
+}
+
 TEST(resources_parse_colorspace_gray_rgb_cmyk) {
   pugi::xml_document doc;
   const pugi::xml_node root = parse_res_root(

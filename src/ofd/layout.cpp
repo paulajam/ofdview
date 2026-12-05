@@ -256,6 +256,9 @@ std::vector<float> rises(const TextCode& code, float scale) {
 struct ResolvedFont {
   std::string family;
   int embedded_font{-1};
+  // 表 44's shape hints, which a system stand-in for a missing family is matched against.
+  bool serif{false};
+  bool fixed_width{false};
   // The face the resource names is itself bold or slanted: `Bold`/`Italic` on CT_Font.
   bool bold{false};
   bool italic{false};
@@ -280,6 +283,8 @@ class FontStore {
     resolved.family = font->family_name.empty() ? font->font_name : font->family_name;
     resolved.bold = font->bold;
     resolved.italic = font->italic;
+    resolved.serif = font->serif;
+    resolved.fixed_width = font->fixed_width;
     if (font->base_loc.empty()) {
       return resolved;
     }
@@ -480,6 +485,8 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
     GlyphRunItem run;
     run.font_family = font.family;
     run.embedded_font = font.embedded_font;
+    run.serif = font.serif;
+    run.fixed_width = font.fixed_width;
     // CT_Text's `Weight` and `Italic` ask for the bold or slanted face, and so does a font
     // resource that names one. 600 is where a weight stops being regular.
     run.bold = text.weight >= 600 || font.bold;
