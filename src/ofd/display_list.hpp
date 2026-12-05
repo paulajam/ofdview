@@ -32,6 +32,10 @@ struct GlyphRunItem {
   std::string font_family;
   bool bold{false};
   bool italic{false};
+  // `Weight` (表 45's 100..900, 400 by default): the face the family should supply. DirectWrite
+  // has the whole range, so a 300 title gets the family's Light face rather than its Regular one;
+  // `bold` above is what a rasteriser with only two faces has to make do with.
+  int weight{400};
   // 表 44's `Serif` and `FixedWidth`: the shape of the face the document was written with, which is
   // what a system stand-in has to match when the family itself is not installed.
   bool serif{false};

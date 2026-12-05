@@ -72,6 +72,61 @@ void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 }  // namespace
 
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_slants_a_family_that_has_no_italic_face) {
+  // `Italic` (表 45) asks for a slanted face. A family that only ships the upright one -- an
+  // embedded subset, here -- gets DirectWrite's simulated oblique, so the run is still slanted and
+  // the page reads the way the document asked; GDI+ synthesises the same slant of its own.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  FontProvider provider;
+  provider.add_embedded_font("Upright Only", font, 0);
+
+  GlyphRunItem upright = letter_run("Upright Only");
+  upright.embedded_font = 0;
+  const ofd::render::ShapedRun upright_run = provider.shape(upright);
+  REQUIRE(first_segment(upright_run) != nullptr);
+  CHECK_EQ(upright_run.segments.front().face->GetSimulations(), DWRITE_FONT_SIMULATIONS_NONE);
+
+  GlyphRunItem slanted = upright;
+  slanted.italic = true;
+  const ofd::render::ShapedRun slanted_run = provider.shape(slanted);
+  REQUIRE(first_segment(slanted_run) != nullptr);
+  CHECK((slanted_run.segments.front().face->GetSimulations() &
+         DWRITE_FONT_SIMULATIONS_OBLIQUE) != 0);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_picks_the_face_a_weight_asks_for) {
+  // 表 45's `Weight` runs 100..900, and 300 is not 400: the family's own Light face is what a
+  // document that asked for one has to get, not the regular face rounded to.
+  FontProvider provider;
+  FontChoice choice = provider.choose("Segoe UI", false, false);
+  if (choice.family != "Segoe UI") {
+    note_skip("Segoe UI is not installed");
+    return;
+  }
+
+  GlyphRunItem light = letter_run("Segoe UI");
+  light.weight = 300;
+  const ofd::render::ShapedRun shaped_light = provider.shape(light);
+  const ofd::render::ShapedSegment* const light_segment = first_segment(shaped_light);
+  REQUIRE(light_segment != nullptr);
+  Microsoft::WRL::ComPtr<IDWriteFontFace3> light_face;
+  REQUIRE(SUCCEEDED(light_segment->face.As(&light_face)));
+  CHECK_EQ(static_cast<int>(light_face->GetWeight()), 300);
+
+  GlyphRunItem black = letter_run("Segoe UI");
+  black.weight = 900;
+  const ofd::render::ShapedRun shaped_black = provider.shape(black);
+  const ofd::render::ShapedSegment* const black_segment = first_segment(shaped_black);
+  REQUIRE(black_segment != nullptr);
+  Microsoft::WRL::ComPtr<IDWriteFontFace3> black_face;
+  REQUIRE(SUCCEEDED(black_segment->face.As(&black_face)));
+  CHECK_EQ(static_cast<int>(black_face->GetWeight()), 900);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_stands_in_a_face_of_the_shape_a_font_declares) {
   // 表 44 gives a font resource `Serif` and `FixedWidth` "用于匹配替代字型": a family that is not
   // installed is stood in for by a face of the same shape, so a fixed-width amount column keeps

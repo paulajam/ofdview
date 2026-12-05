@@ -330,7 +330,7 @@ bool family_in(IDWriteFontCollection* collection, std::string_view family) {
 // The face `collection` holds under `family`, in the weight and slant the run asks for. A
 // missing family yields null rather than an exception: every caller has a fallback.
 ComPtr<IDWriteFontFace> find_face(IDWriteFontCollection* collection, std::string_view family,
-                                  bool bold, bool italic) {
+                                  int weight, bool italic) {
   if (collection == nullptr || family.empty()) {
     return nullptr;
   }
@@ -345,8 +345,11 @@ ComPtr<IDWriteFontFace> find_face(IDWriteFontCollection* collection, std::string
     return nullptr;
   }
   ComPtr<IDWriteFont> font;
+  // 表 45's `Weight` is the range DirectWrite itself offers, so it is handed on as written: the
+  // family answers with the nearest face it has, which is its Light one for a 300 and its Black one
+  // for a 900 rather than the regular face in both cases.
   if (FAILED(font_family->GetFirstMatchingFont(
-          bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+          static_cast<DWRITE_FONT_WEIGHT>(weight), DWRITE_FONT_STRETCH_NORMAL,
           italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, font.GetAddressOf()))) {
     return nullptr;
   }
@@ -694,18 +697,18 @@ FontChoice FontProvider::choose(std::string_view family, bool bold, bool italic,
   return FontChoice{"Segoe UI", false, true};
 }
 
-ComPtr<IDWriteFontFace> FontProvider::face_for(const FontChoice& choice, bool bold,
+ComPtr<IDWriteFontFace> FontProvider::face_for(const FontChoice& choice, int weight,
                                                bool italic) const {
   if (choice.family.empty()) {
     return nullptr;
   }
   IDWriteFontCollection* collection =
       choice.collection != nullptr ? choice.collection : system_.Get();
-  ComPtr<IDWriteFontFace> face = find_face(collection, choice.family, bold, italic);
+  ComPtr<IDWriteFontFace> face = find_face(collection, choice.family, weight, italic);
   if (face == nullptr && collection != system_.Get()) {
     // The embedded font is registered under a name of its own; the choice may have been made
     // against the system collection instead.
-    face = find_face(system_.Get(), choice.family, bold, italic);
+    face = find_face(system_.Get(), choice.family, weight, italic);
   }
   return face;
 }
@@ -860,7 +863,7 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
     choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false,
                     run.fixed_width, run.serif);
   }
-  const ComPtr<IDWriteFontFace> requested = face_for(choice, run.bold, run.italic);
+  const ComPtr<IDWriteFontFace> requested = face_for(choice, run.weight, run.italic);
   bool degraded = false;
 
   // The document may hand the glyphs over itself (`CGTransform`, 11.4). A glyph index addresses

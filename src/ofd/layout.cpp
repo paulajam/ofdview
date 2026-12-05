@@ -491,6 +491,10 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
     // resource that names one. 600 is where a weight stops being regular.
     run.bold = text.weight >= 600 || font.bold;
     run.italic = text.italic || font.italic;
+    // The whole 100..900 range travels: DirectWrite matches the nearest face the family has, so a
+    // light title stays light instead of being rounded to the regular one. A font resource that is
+    // itself the bold face asks for at least the bold weight.
+    run.weight = font.bold ? (std::max)(text.weight, 700) : text.weight;
     run.size_dip = size_dip;
     run.hscale = text.hscale;
     run.utf8 = code.text;

@@ -355,6 +355,35 @@ TEST(gdiplus_text_draws_ink) {
   CHECK(box.right > box.left + 40);
 }
 
+TEST(gdiplus_text_slants_a_family_that_has_no_italic_face) {
+  // `Italic` on an embedded face that only ships the upright one: GDI+ synthesises the slant, which
+  // is what the Direct2D backend gets from DirectWrite's simulated oblique for the same document.
+  // The two backends agree that the page is italic, which is what the document asked for.
+  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  DisplayList upright_list = canvas(220.0f, 140.0f);
+  upright_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});
+  GlyphRunItem upright = text_run("H", 80.0f, 40.0f, 110.0f);
+  upright.embedded_font = 0;
+  upright_list.items.push_back(upright);
+
+  DisplayList slanted_list = canvas(220.0f, 140.0f);
+  slanted_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});
+  GlyphRunItem slanted = upright;
+  slanted.italic = true;
+  slanted_list.items.push_back(slanted);
+
+  const Bounds upright_box = ink_bounds(render_page_with(BackendKind::GdiPlus, upright_list, 1.0f));
+  const Bounds slanted_box = ink_bounds(render_page_with(BackendKind::GdiPlus, slanted_list, 1.0f));
+  REQUIRE(!upright_box.empty());
+  REQUIRE(!slanted_box.empty());
+  CHECK(slanted_box.right > upright_box.right + 3);
+  CHECK(std::abs(slanted_box.left - upright_box.left) <= 4);
+}
+
 TEST(gdiplus_text_stands_in_a_fixed_width_face_for_a_missing_family) {
   // 表 44's `FixedWidth` is what a stand-in has to match: the document set an amount column in a
   // monospaced face, so a proportional substitute breaks the alignment the column depends on.

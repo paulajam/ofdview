@@ -174,7 +174,7 @@ class FontProvider {
                              IDWriteFontCollection* base_collection, bool bold, bool italic,
                              std::size_t position = 0) const;
 
-  Microsoft::WRL::ComPtr<IDWriteFontFace> face_for(const FontChoice& choice, bool bold,
+  Microsoft::WRL::ComPtr<IDWriteFontFace> face_for(const FontChoice& choice, int weight,
                                                    bool italic) const;
 
   Microsoft::WRL::ComPtr<IDWriteFactory5> factory_;

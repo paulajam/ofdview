@@ -222,6 +222,40 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, render_text_slants_a_family_that_has_no_italic_face) {
+  // `Italic` on an embedded face that only has the upright one: DirectWrite draws the letter as it
+  // is, so the renderer slants it -- the way GDI+ does for the same document, and the way the file
+  // asked to be seen. The slanted run reaches further right at the top than the upright one.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  ofd::render::FontProvider provider;
+  provider.add_embedded_font("Upright Only", font, 0);
+
+  DisplayList upright_list = canvas(220.0f, 140.0f);
+  upright_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});
+  GlyphRunItem upright = text_run("H", 80.0f, 40.0f, 110.0f);
+  upright.embedded_font = 0;
+  upright_list.items.push_back(upright);
+
+  DisplayList slanted_list = canvas(220.0f, 140.0f);
+  slanted_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});
+  GlyphRunItem slanted = upright;
+  slanted.italic = true;
+  slanted_list.items.push_back(slanted);
+
+  const Bounds upright_box = ink_bounds(render_display_list(upright_list, 1.0f, &provider));
+  const Bounds slanted_box = ink_bounds(render_display_list(slanted_list, 1.0f, &provider));
+  REQUIRE(!upright_box.empty());
+  REQUIRE(!slanted_box.empty());
+  // The top of the letter leans right: the slanted ink reaches at least a few pixels further.
+  CHECK(slanted_box.right > upright_box.right + 3);
+  // The baseline end stays where it was, which is what a shear about the baseline does.
+  CHECK(std::abs(slanted_box.left - upright_box.left) <= 4);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, render_text_dashes_the_pen_a_hollow_run_asks_for) {
   // 表 34's pen belongs to every 图元, a text object included: a dashed `DashPattern` draws the
   // outline in dashes, so the same letters leave visibly less ink than the solid pen does.
