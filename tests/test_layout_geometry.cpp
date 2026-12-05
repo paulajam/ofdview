@@ -1255,12 +1255,26 @@ TEST(layout_carries_the_glyphs_a_cgtransform_names) {
 }
 
 TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
-  // CGTransform ranges count characters from the start of the object's text, so they can span
-  // TextCodes. A code covered only in part cannot mix named glyphs with mapped characters in one
-  // run -- one advance list, one face -- so neither code of this object is drawn by index.
+  // A code covered only in part cannot mix named glyphs with mapped characters in one run -- one
+  // advance list, one face -- so it is drawn through the character map instead.
+  TextObject text = text_object("ab", 0.0f, 0.0f);
+  text.glyph_maps.push_back(ofd::GlyphMap{1, 1, {12}});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK(run->glyph_ids.empty());
+}
+
+TEST(layout_gives_each_textcode_the_glyphs_its_own_transforms_name) {
+  // 表 48 and the schema: a code's `CGTransform` entries sit immediately before it and count from
+  // that code's first character. Read as offsets into the whole object, the second code's entries
+  // fell past its own text and its glyph indices were dropped.
   TextObject text = text_object("ab", 0.0f, 0.0f);
   text.codes.push_back(TextCode{"cd", 20.0f, 0.0f});
-  text.glyph_maps.push_back(ofd::GlyphMap{1, 2, {11, 12}});
+  text.glyph_maps.push_back(ofd::GlyphMap{0, 2, {11, 12}, 0});
+  text.glyph_maps.push_back(ofd::GlyphMap{0, 2, {21, 22}, 1});
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{2});
@@ -1268,8 +1282,49 @@ TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
   const GlyphRunItem* second = std::get_if<GlyphRunItem>(&list.items[1]);
   REQUIRE(first != nullptr);
   REQUIRE(second != nullptr);
-  CHECK(first->glyph_ids.empty());
-  CHECK(second->glyph_ids.empty());
+  REQUIRE(first->glyph_ids.size() == std::size_t{2});
+  CHECK_EQ(first->glyph_ids[0], std::uint16_t{11});
+  CHECK_EQ(first->glyph_ids[1], std::uint16_t{12});
+  // One glyph per character: where each one starts needs no saying.
+  CHECK(first->glyph_at.empty());
+  REQUIRE(second->glyph_ids.size() == std::size_t{2});
+  CHECK_EQ(second->glyph_ids[0], std::uint16_t{21});
+  CHECK_EQ(second->glyph_ids[1], std::uint16_t{22});
+}
+
+TEST(layout_draws_a_ligature_as_the_one_glyph_it_is) {
+  // 11.4.3: two characters, one glyph. The run has to carry the glyph the layouter chose, say which
+  // character it starts at, and keep the advance of both characters on it -- otherwise the ligature
+  // is a zero-width mark and the rest of the line slides over it.
+  TextObject text = text_object("fl", 0.0f, 0.0f);
+  text.glyph_maps.push_back(ofd::GlyphMap{0, 2, {192}});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->glyph_ids.size() == std::size_t{1});
+  CHECK_EQ(run->glyph_ids[0], std::uint16_t{192});
+  REQUIRE(run->glyph_at.size() == std::size_t{1});
+  CHECK_EQ(run->glyph_at[0], std::size_t{0});
+}
+
+TEST(layout_draws_one_character_as_the_glyphs_it_is_made_of) {
+  // 11.4.4: one character, two glyphs -- a Thai vowel drawn as a base and its mark. Both glyphs
+  // belong to the same character, so both start at it.
+  TextObject text = text_object("\xE0\xB8\xB3", 0.0f, 0.0f);
+  text.glyph_maps.push_back(ofd::GlyphMap{0, 1, {124, 181}});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->glyph_ids.size() == std::size_t{2});
+  CHECK_EQ(run->glyph_ids[0], std::uint16_t{124});
+  CHECK_EQ(run->glyph_ids[1], std::uint16_t{181});
+  REQUIRE(run->glyph_at.size() == std::size_t{2});
+  CHECK_EQ(run->glyph_at[0], std::size_t{0});
+  CHECK_EQ(run->glyph_at[1], std::size_t{0});
 }
 
 TEST(layout_does_not_clip_a_unit_to_its_boundary) {
@@ -1328,15 +1383,21 @@ TEST(layout_text_without_a_boundary_is_still_shown) {
   CHECK_EQ(run->origin_x, ofd::mm_to_dip(1.0f));
 }
 
-TEST(layout_ignores_a_glyph_list_that_does_not_match_its_range) {
-  // A ligature writes fewer glyphs than characters; such a map cannot be drawn one glyph per
-  // character, and a list of a different length would silently shift the run.
+TEST(layout_splits_a_range_over_the_glyphs_it_names) {
+  // 11.4.5: four characters drawn as two glyphs. The groups are monotone, so the first glyph draws
+  // the first half of the range and the second the second half, and every character keeps its
+  // advance instead of the run coming out half as wide as it was laid out.
   TextObject text = text_object("abcd", 0.0f, 0.0f);
   text.glyph_maps.push_back(ofd::GlyphMap{0, 4, {9, 8}});
 
   const DisplayList list = layout_objects({text});
   const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
   REQUIRE(run != nullptr);
-  CHECK(run->glyph_ids.empty());
+  REQUIRE(run->glyph_ids.size() == std::size_t{2});
+  CHECK_EQ(run->glyph_ids[0], std::uint16_t{9});
+  CHECK_EQ(run->glyph_ids[1], std::uint16_t{8});
+  REQUIRE(run->glyph_at.size() == std::size_t{2});
+  CHECK_EQ(run->glyph_at[0], std::size_t{0});
+  CHECK_EQ(run->glyph_at[1], std::size_t{2});
   CHECK_EQ(run->utf8, std::string("abcd"));
 }

@@ -355,6 +355,38 @@ TEST(gdiplus_text_draws_ink) {
   CHECK(box.right > box.left + 40);
 }
 
+TEST(gdiplus_text_draws_a_ligature_as_the_one_glyph_it_names) {
+  // 11.4.3: two characters, one glyph. A driver string places exactly the indices it is handed, so
+  // the pair comes out as one glyph where the two characters started, and the run stays two
+  // characters wide so the next character starts past both of them.
+  const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  DisplayList plain = canvas(220.0f, 140.0f);
+  plain.embedded_fonts.push_back(ofd::EmbeddedFont{"Ligature Sans", font});
+  GlyphRunItem run = text_run("AB", 40.0f, 30.0f, 90.0f);
+  run.embedded_font = 0;
+  plain.items.push_back(run);
+
+  // One glyph index for both characters. Which glyph it is does not matter here: what the test
+  // pins is that the pair is drawn once, at the place the pair starts.
+  DisplayList ligated = canvas(220.0f, 140.0f);
+  ligated.embedded_fonts.push_back(ofd::EmbeddedFont{"Ligature Sans", font});
+  GlyphRunItem ligature = run;
+  ligature.glyph_ids = {36};
+  ligature.glyph_at = {0};
+  ligated.items.push_back(ligature);
+
+  const Bounds plain_box = ink_bounds(render_page_with(BackendKind::GdiPlus, plain, 1.0f));
+  const Bounds ligated_box = ink_bounds(render_page_with(BackendKind::GdiPlus, ligated, 1.0f));
+  REQUIRE(!plain_box.empty());
+  REQUIRE(!ligated_box.empty());
+  CHECK(std::abs(ligated_box.left - plain_box.left) <= 2);
+  CHECK(ligated_box.width() < plain_box.width() - 10);
+}
+
 TEST(gdiplus_text_slants_a_family_that_has_no_italic_face) {
   // `Italic` on an embedded face that only ships the upright one: GDI+ synthesises the slant, which
   // is what the Direct2D backend gets from DirectWrite's simulated oblique for the same document.

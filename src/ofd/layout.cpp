@@ -326,32 +326,67 @@ class FontStore {
   std::map<std::string, int> embedded_by_entry_;
 };
 
-// The glyph indices `maps` give for the `length` characters that start `position` characters into
-// the object's text, or an empty list when the maps do not cover exactly those characters.
-// CGTransform hands over glyphs for a *range* of one string; a range that stops in the middle of a
-// TextCode cannot be mixed with characters the font has to map, because the two would have to
-// share one advance list and one face. So a code is drawn by glyph index only when its characters
-// are covered whole, and each entry's list must be exactly as long as the range it claims.
-std::vector<std::uint16_t> glyph_ids_for(const std::vector<GlyphMap>& maps, std::size_t position,
-                                         std::size_t length) {
-  std::vector<std::uint16_t> ids(length);
-  std::size_t filled = 0;
+// What one TextCode's `CGTransform` entries name: the glyphs to draw, and per glyph the character
+// it draws.
+struct GlyphRunMap {
+  std::vector<std::uint16_t> glyphs;
+  std::vector<std::size_t> at;
+};
+
+// The glyphs `maps` give the `length` characters of TextCode `code_index`, or nothing when the
+// entries do not cover those characters exactly once. 表 48 counts `CodePosition` from the code's
+// own first character, and a code drawn by index needs one glyph for every character it has: a
+// range that stops in the middle of the code, or one that starts past it, cannot be mixed with
+// characters the font has to map, because the two would have to share one advance list and one face.
+GlyphRunMap glyph_ids_for(const std::vector<GlyphMap>& maps, int code_index,
+                          std::size_t length) {
+  GlyphRunMap result;
+  if (length == 0) {
+    return result;
+  }
+  struct Entry {
+    std::size_t position;
+    std::size_t count;
+    const GlyphMap* map;
+  };
+  std::vector<Entry> entries;
   for (const GlyphMap& map : maps) {
-    if (map.code_count <= 0 ||
-        map.glyphs.size() != static_cast<std::size_t>(map.code_count)) {
+    if (map.code_index != code_index || map.code_count <= 0 || map.glyphs.empty()) {
       continue;
     }
-    const std::size_t begin = static_cast<std::size_t>(map.code_position);
-    const std::size_t end = begin + static_cast<std::size_t>(map.code_count);
-    for (std::size_t at = std::max(begin, position); at < std::min(end, position + length); ++at) {
-      ids[at - position] = map.glyphs[at - begin];
-      ++filled;
+    const std::size_t position = static_cast<std::size_t>(map.code_position);
+    const std::size_t count = static_cast<std::size_t>(map.code_count);
+    if (position >= length || count > length - position) {
+      continue;
+    }
+    entries.push_back(Entry{position, count, &map});
+  }
+  std::sort(entries.begin(), entries.end(),
+            [](const Entry& a, const Entry& b) { return a.position < b.position; });
+  std::size_t covered = 0;
+  for (const Entry& entry : entries) {
+    // A gap or an overlap: a range that does not start where the one before it ended leaves the
+    // document's own reading of the code in doubt, so the character map draws it instead.
+    if (entry.position != covered) {
+      return result;
+    }
+    covered += entry.count;
+  }
+  if (covered != length) {
+    return result;
+  }
+  for (const Entry& entry : entries) {
+    const std::size_t glyph_count = entry.map->glyphs.size();
+    for (std::size_t glyph = 0; glyph < glyph_count; ++glyph) {
+      result.glyphs.push_back(entry.map->glyphs[glyph]);
+      // 11.4.2-11.4.5 in one rule: glyph g draws the character its share of the range starts at.
+      // One character made of two glyphs puts both at that character, four characters drawn as two
+      // glyphs split the range in two, and the groups are monotone -- so every character keeps its
+      // advance and the run stays as wide as the document laid it out.
+      result.at.push_back(entry.position + (glyph * entry.count) / glyph_count);
     }
   }
-  if (filled != length || length == 0) {
-    return {};
-  }
-  return ids;
+  return result;
 }
 
 // `CharDirection`: a quarter turn (or half, or three quarters) of every character about its own
@@ -410,7 +445,9 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
     GlyphRunItem one = run;
     one.utf8 = std::string(run.utf8.substr(spans[index].first, spans[index].second -
                                                                      spans[index].first));
-    if (run.glyph_ids.size() == spans.size()) {
+    // Only a run whose glyphs are one per character can be cut into runs of one: a ligature's glyph
+    // belongs to characters this split would separate.
+    if (run.glyph_ids.size() == spans.size() && run.glyph_at.empty()) {
       one.glyph_ids.assign(1, run.glyph_ids[index]);
     } else {
       one.glyph_ids.clear();
@@ -477,9 +514,9 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
   const float row_step = read_direction == 270 ? -size_dip : size_dip;
   const int turn = text.char_direction;
 
-  // CGTransform positions count characters from the start of the object's text, so the codes
-  // are walked with a running character position rather than each one starting over.
-  std::size_t object_position = 0;
+  // Each code answers to the `CGTransform` entries the schema groups before it, whose positions
+  // count from that code's own first character (表 48).
+  int code_index = 0;
   for (const TextCode& code : text.codes) {
     const std::size_t code_length = utf8_length(code.text);
     GlyphRunItem run;
@@ -498,7 +535,17 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
     run.size_dip = size_dip;
     run.hscale = text.hscale;
     run.utf8 = code.text;
-    run.glyph_ids = glyph_ids_for(text.glyph_maps, object_position, code_length);
+    const GlyphRunMap glyphs = glyph_ids_for(text.glyph_maps, code_index, code_length);
+    run.glyph_ids = glyphs.glyphs;
+    // Where a glyph draws a character of its own -- the common case -- there is nothing to say;
+    // only a ligature or a decomposed character needs the glyph-to-character map.
+    bool one_to_one = glyphs.glyphs.size() == code_length;
+    for (std::size_t glyph = 0; one_to_one && glyph < glyphs.at.size(); ++glyph) {
+      one_to_one = glyphs.at[glyph] == glyph;
+    }
+    if (!one_to_one) {
+      run.glyph_at = glyphs.at;
+    }
     run.advances_dip = advances(code, scale);
     // A TextCode that carries DeltaY and no DeltaX is a vertical column label: its
     // characters each sit on their own row (the offsets below) and must not advance to the
@@ -555,7 +602,7 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
     } else {
       append_turned_runs(run, turn, list);
     }
-    object_position += code_length;
+    ++code_index;
   }
 }
 

@@ -55,6 +55,12 @@ struct GlyphRunItem {
   // wrote it. The indices are only meaningful for `embedded_font`; a renderer that has to
   // substitute must ignore them and map the characters instead.
   std::vector<std::uint16_t> glyph_ids;
+  // One per glyph id: the character it draws, by index into `utf8`. Empty when the two are one to
+  // one, which is what a character-map run is; a ligature names one glyph for two characters and a
+  // decomposed mark two glyphs for one, and only this says which. A glyph that starts a character
+  // carries that character's advance, and one that continues it carries none -- the advance of the
+  // characters it spans belongs to the first glyph of the group.
+  std::vector<std::size_t> glyph_at;
   // One advance per UTF-8 character -- never per byte. 0 means "let the font measure
   // this character", and an empty list means that for every character. `advances_are_absolute`
   // flips that reading for vertical text, where a 0 advance is the point: OFD writes a

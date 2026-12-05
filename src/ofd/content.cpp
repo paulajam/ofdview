@@ -506,33 +506,38 @@ bool parse_glyph_list(std::string_view text, std::vector<std::uint16_t>& glyphs)
   return !glyphs.empty();
 }
 
-// The object's `ofd:CGTransform` entries (11.4). Tolerant like the rest of the parser: an entry
-// whose attributes or glyph list cannot be read is dropped, and the run it would have covered is
-// drawn through the character map instead.
-void read_cg_transforms(pugi::xml_node n, TextObject& text) {
-  for (const pugi::xml_node map : xml::children(n, xml::kOfdNs, "CGTransform")) {
-    int position = 0;
-    int count = 0;
-    const std::optional<std::string_view> position_attr = xml::attr(map, "CodePosition");
-    const std::optional<std::string_view> count_attr = xml::attr(map, "CodeCount");
-    if (!position_attr || !parse_int(*position_attr, position) || position < 0 ||
-        !count_attr || !parse_int(*count_attr, count) || count <= 0) {
-      continue;
-    }
-    GlyphMap entry;
-    entry.code_position = position;
-    entry.code_count = count;
-    bool usable = true;
-    for (const pugi::xml_node glyphs : xml::children(map, xml::kOfdNs, "Glyphs")) {
-      if (!parse_glyph_list(xml::text_exact(glyphs), entry.glyphs)) {
-        usable = false;
-        break;
-      }
-    }
-    if (usable && !entry.glyphs.empty()) {
-      text.glyph_maps.push_back(std::move(entry));
+// One `ofd:CGTransform`, or false when it cannot be used. Tolerant like the rest of the parser: an
+// entry whose attributes or glyph list cannot be read is dropped, and the characters it would have
+// covered are drawn through the character map instead. 表 48 makes `CodeCount` and `GlyphCount`
+// optional with a default of 1, and a `GlyphCount` that disagrees with the list it counts is a
+// description of an error, so such an entry is dropped rather than trusted.
+bool read_cg_transform(pugi::xml_node map, GlyphMap& entry) {
+  int position = 0;
+  const std::optional<std::string_view> position_attr = xml::attr(map, "CodePosition");
+  if (!position_attr || !parse_int(*position_attr, position) || position < 0) {
+    return false;
+  }
+  int count = 1;
+  if (const std::optional<std::string_view> count_attr = xml::attr(map, "CodeCount");
+      count_attr && (!parse_int(*count_attr, count) || count <= 0)) {
+    return false;
+  }
+  entry.code_position = position;
+  entry.code_count = count;
+  for (const pugi::xml_node glyphs : xml::children(map, xml::kOfdNs, "Glyphs")) {
+    if (!parse_glyph_list(xml::text_exact(glyphs), entry.glyphs)) {
+      return false;
     }
   }
+  if (entry.glyphs.empty()) {
+    return false;
+  }
+  int glyph_count = static_cast<int>(entry.glyphs.size());
+  if (const std::optional<std::string_view> glyph_attr = xml::attr(map, "GlyphCount");
+      glyph_attr && (!parse_int(*glyph_attr, glyph_count) || glyph_count <= 0)) {
+    return false;
+  }
+  return glyph_count == static_cast<int>(entry.glyphs.size());
 }
 
 TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
@@ -614,11 +619,30 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
     text.alpha = alpha;
   }
   text.ctm = ctm_of(n);
-  read_cg_transforms(n, text);
+  // The object's children in document order: the schema groups each TextCode's `CGTransform`
+  // entries immediately before that code, so the transforms read so far belong to the code that
+  // follows them -- and a transform with no code after it belongs to no run and is dropped.
+  std::vector<GlyphMap> pending;
   float x = 0.0f;
   float y = 0.0f;
-  for (const pugi::xml_node code : xml::children(n, xml::kOfdNs, "TextCode")) {
-    text.codes.push_back(parse_text_code(code, x, y));
+  for (const pugi::xml_node child : n.children()) {
+    if (child.type() != pugi::node_element || !xml::is_ofd_namespace(xml::ns_uri(child))) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child);
+    if (local == "CGTransform") {
+      GlyphMap entry;
+      if (read_cg_transform(child, entry)) {
+        pending.push_back(std::move(entry));
+      }
+    } else if (local == "TextCode") {
+      for (GlyphMap& entry : pending) {
+        entry.code_index = static_cast<int>(text.codes.size());
+        text.glyph_maps.push_back(std::move(entry));
+      }
+      pending.clear();
+      text.codes.push_back(parse_text_code(child, x, y));
+    }
   }
   return text;
 }

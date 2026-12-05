@@ -56,15 +56,19 @@ struct TextCode {
 };
 
 // One `ofd:CGTransform` (11.4): the `code_count` characters that start `code_position`
-// characters into the object's text are drawn with `glyphs`, which index the font's own glyph
-// table. A generator writes it to hand the glyphs over as the original layouter chose them --
-// ligatures, contextual forms, and most usefully the glyphs of a subset that lost its `cmap`.
-// `code_position` counts characters, not bytes, from the first character of the object's first
-// TextCode.
+// characters into a TextCode are drawn with `glyphs`, which index the font's own glyph table. A
+// generator writes it to hand the glyphs over as the original layouter chose them -- ligatures,
+// contextual forms, and most usefully the glyphs of a subset that lost its `cmap`.
+// `code_position` counts characters, not bytes, from the first character of `code_index`'s
+// TextCode: 表 48 says "TextCode 中字符编码的起始位置", and the schema groups each code's transforms
+// immediately before it. `glyphs` need not be as long as the characters it covers: a ligature is
+// two characters and one glyph, a decomposed vowel one character and two glyphs.
 struct GlyphMap {
   int code_position{0};
   int code_count{0};
   std::vector<std::uint16_t> glyphs;
+  // The TextCode of the object this entry belongs to, counted from 0 in document order.
+  int code_index{0};
 };
 
 // One `ofd:TextObject`. `size_mm` is the OFD `Size` in millimetres, `alpha` the 0-255

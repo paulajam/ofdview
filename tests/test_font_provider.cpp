@@ -72,6 +72,69 @@ void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 }  // namespace
 
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_both_characters_advance_on_a_ligature) {
+  // 11.4.3: two characters drawn as one glyph. The ligature carries the advance of both, so the
+  // rest of the line starts where the two characters ended and not where the one glyph does.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  FontProvider provider;
+  provider.add_embedded_font("Ligature Sans", font, 0);
+
+  GlyphRunItem probe = letter_run("Ligature Sans");
+  probe.embedded_font = 0;
+  probe.utf8 = "AB";
+  const ofd::render::ShapedRun mapped = provider.shape(probe);
+  REQUIRE(!mapped.segments.empty());
+  REQUIRE(mapped.segments.front().glyph_indices.size() == std::size_t{2});
+
+  GlyphRunItem ligature = probe;
+  ligature.glyph_ids = {mapped.segments.front().glyph_indices[0]};
+  ligature.glyph_at = {0};
+  ligature.advances_dip = {10.0f, 5.0f};
+  const ofd::render::ShapedRun shaped = provider.shape(ligature);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->glyph_indices.size() == std::size_t{1});
+  CHECK_EQ(segment->glyph_indices[0], mapped.segments.front().glyph_indices[0]);
+  REQUIRE(segment->glyph_advances.size() == std::size_t{1});
+  CHECK_EQ(segment->glyph_advances[0], 15.0f);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_draws_one_character_as_its_two_glyphs) {
+  // 11.4.4: one character, two glyphs. The first carries the character's advance and the second
+  // none, so the pair occupies one character's width and the next character follows it.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  FontProvider provider;
+  provider.add_embedded_font("Mark Sans", font, 0);
+
+  GlyphRunItem probe = letter_run("Mark Sans");
+  probe.embedded_font = 0;
+  probe.utf8 = "A";
+  const ofd::render::ShapedRun mapped = provider.shape(probe);
+  REQUIRE(!mapped.segments.empty());
+  REQUIRE(!mapped.segments.front().glyph_indices.empty());
+  const UINT16 glyph = mapped.segments.front().glyph_indices.front();
+
+  GlyphRunItem composed = probe;
+  composed.glyph_ids = {glyph, glyph};
+  composed.glyph_at = {0, 0};
+  composed.advances_dip = {12.0f};
+  const ofd::render::ShapedRun shaped = provider.shape(composed);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->glyph_indices.size() == std::size_t{2});
+  REQUIRE(segment->glyph_advances.size() == std::size_t{2});
+  CHECK_EQ(segment->glyph_advances[0], 12.0f);
+  CHECK_EQ(segment->glyph_advances[1], 0.0f);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_slants_a_family_that_has_no_italic_face) {
   // `Italic` (表 45) asks for a slanted face. A family that only ships the upright one -- an
   // embedded subset, here -- gets DirectWrite's simulated oblique, so the run is still slanted and

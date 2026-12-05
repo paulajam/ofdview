@@ -649,7 +649,11 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   // shipped even when the subset lost the table. Glyph indices mean nothing to another face, so this
   // needs the file the run names; the face resolution below says whether it got it.
   const std::size_t characters = text.starts.size() - 1;
-  const bool by_index = item.glyph_ids.size() == characters;
+  // 11.4.3-11.4.5: the glyphs a document names need not be as many as its characters -- a ligature
+  // is two characters and one glyph -- and `glyph_at` says which character each glyph draws. A
+  // list of one index per character says nothing and is read in order.
+  const bool by_index = item.glyph_at.empty() ? item.glyph_ids.size() == characters
+                                              : item.glyph_at.size() == item.glyph_ids.size();
 
   // Resolving the face decides which font can draw the characters, so a run whose requested font is
   // missing or incomplete still paints instead of vanishing.
@@ -762,29 +766,61 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   // for by family and text, and the document's glyph indices mean nothing to that call. Hollow text
   // written with `CGTransform` is rare, and drawing it from the characters is what keeps it visible.
   if (by_index && exact_file && !stroke && item.turn == 0) {
-    std::vector<Gdiplus::PointF> positions(characters);
+    const std::size_t glyphs = item.glyph_ids.size();
+    const bool per_glyph = item.glyph_at.size() == glyphs;
+    const auto character_of = [&](std::size_t glyph) {
+      // Clamped so a damaged list cannot index past the run's own characters.
+      const std::size_t at = per_glyph ? item.glyph_at[glyph] : glyph;
+      return at < characters ? at : characters - 1;
+    };
+    std::vector<Gdiplus::PointF> positions(glyphs);
     float pen = 0.0f;
-    for (std::size_t index = 0; index < characters; ++index) {
-      const float offset_y = index < item.offsets_y_dip.size() &&
-                                     std::isfinite(item.offsets_y_dip[index])
-                                 ? item.offsets_y_dip[index]
+    for (std::size_t glyph = 0; glyph < glyphs; ++glyph) {
+      const std::size_t at = character_of(glyph);
+      const float offset_y = at < item.offsets_y_dip.size() &&
+                                     std::isfinite(item.offsets_y_dip[at])
+                                 ? item.offsets_y_dip[at]
                                  : 0.0f;
-      positions[index] = Gdiplus::PointF(item.origin_x + pen / hscale,
-                                        item.origin_y + offset_y - sideways_shift);
+      positions[glyph] = Gdiplus::PointF(item.origin_x + pen / hscale,
+                                         item.origin_y + offset_y - sideways_shift);
+      const bool starts = !per_glyph || glyph == 0 || at != character_of(glyph - 1);
+      if (!starts) {
+        // A glyph that continues the character before it takes no advance of its own.
+        continue;
+      }
       // A written advance -- 0 included -- is the offset the document wrote; only an entry it
-      // never wrote is measured from the face.
-      const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
-      const bool use_written = index < item.advances_dip.size() && std::isfinite(written);
-      pen += use_written ? written
-                         : measured_advance(graphics, font, typographic,
-                                            text.text.c_str() + text.starts[index],
-                                            static_cast<INT>(text.starts[index + 1] -
-                                                             text.starts[index]));
+      // never wrote is measured from the face. A glyph that draws several characters carries all
+      // of their advances, and one that draws part of a character measures the character.
+      std::size_t end = at + 1;
+      for (std::size_t later = glyph + 1; later < glyphs; ++later) {
+        if (character_of(later) != at) {
+          end = character_of(later);
+          break;
+        }
+        end = at + 1;
+      }
+      if (!per_glyph) {
+        end = at + 1;
+      }
+      float written = 0.0f;
+      bool measured = false;
+      for (std::size_t character = at; character < end; ++character) {
+        const float value =
+            character < item.advances_dip.size() ? item.advances_dip[character] : 0.0f;
+        if (character < item.advances_dip.size() && std::isfinite(value)) {
+          written += value;
+          measured = true;
+        }
+      }
+      pen += measured ? written
+                      : measured_advance(graphics, font, typographic,
+                                         text.text.c_str() + text.starts[at],
+                                         static_cast<INT>(text.starts[at + 1] - text.starts[at]));
     }
     // Flags leave `CmapLookup` off, which is what tells GDI+ that the array holds glyph indices;
     // DriverStringOptionsRealizedAdvance would read the positions as advances instead of origins.
     static_cast<void>(graphics.DrawDriverString(
-        item.glyph_ids.data(), static_cast<INT>(characters), font, brush.get(), positions.data(), 0,
+        item.glyph_ids.data(), static_cast<INT>(glyphs), font, brush.get(), positions.data(), 0,
         nullptr));
     static_cast<void>(graphics.SetTransform(&previous));
     return;

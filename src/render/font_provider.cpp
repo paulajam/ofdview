@@ -871,10 +871,15 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
   // the only way a subset that lost its `cmap` can draw the outlines and the weight it shipped.
   // Glyph indices mean nothing to any other face, so this path needs the exact file the run
   // names; when that file is not there the run keeps to the character map and the chain below.
-  // The counts must agree: `glyph_ids` holds one index per character, while `decoded.text` is
-  // UTF-16, so a run outside the basic plane would not line up and is mapped instead.
-  if (requested != nullptr && choice.used_embedded &&
-      run.glyph_ids.size() == decoded.text.size()) {
+  // The counts need not agree: a ligature is two characters and one glyph, a decomposed vowel one
+  // character and two glyphs, and `glyph_at` says which character each glyph draws (11.4.3-11.4.5).
+  // A run that lists one index per character says nothing and is read in order. Either way a
+  // character outside the basic plane would not line up with `decoded.text`'s UTF-16 units, so such
+  // a run is mapped through the character map instead.
+  const bool glyphs_line_up =
+      run.glyph_at.empty() ? run.glyph_ids.size() == decoded.text.size()
+                           : run.glyph_at.size() == run.glyph_ids.size();
+  if (requested != nullptr && choice.used_embedded && glyphs_line_up) {
     DWRITE_FONT_METRICS face_metrics{};
     requested->GetMetrics(&face_metrics);
     const float units =
@@ -882,26 +887,54 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
     const float unit_scale = units > 0.0f ? run.size_dip / units : 0.0f;
 
     const std::size_t count = run.glyph_ids.size();
+    const std::size_t characters = decoded.text.size();
+    const bool per_glyph = run.glyph_at.size() == count;
+    // The character a glyph draws: its own index when the two are one to one, the one it names
+    // otherwise. A glyph that continues a character it shares with the one before it carries no
+    // advance of its own.
+    const auto character_of = [&](std::size_t glyph) {
+      return per_glyph ? run.glyph_at[glyph] : glyph;
+    };
     std::vector<float> advances(count, 0.0f);
     std::vector<DWRITE_GLYPH_OFFSET> offsets(count);
     std::vector<UINT16> need_metrics;
     std::vector<std::size_t> need_positions;
     for (std::size_t index = 0; index < count; ++index) {
-      // A written advance -- 0 included -- is the offset the document wrote; a character it left
-      // unmeasured is read from the face's own glyph metrics below.
-      const float written =
-          index < run.advances_dip.size() ? run.advances_dip[index]
-                                          : std::numeric_limits<float>::quiet_NaN();
-      if (std::isfinite(written)) {
-        advances[index] = written;
-      } else {
-        // A zero advance asks the face how far its glyph goes, exactly as the character path
-        // does; the answer has to come from the same design metrics the outlines are drawn with.
-        need_metrics.push_back(run.glyph_ids[index]);
-        need_positions.push_back(index);
+      const std::size_t at = character_of(index);
+      const bool starts = !per_glyph || index == 0 || run.glyph_at[index] != run.glyph_at[index - 1];
+      if (starts) {
+        // The group's advance is the advance of every character it draws: a ligature takes both
+        // characters' offsets, a mark draws for the one character that contains it.
+        std::size_t end = characters;
+        for (std::size_t later = index + 1; later < count; ++later) {
+          if (character_of(later) != at) {
+            end = character_of(later);
+            break;
+          }
+        }
+        float written = 0.0f;
+        bool measured = false;
+        for (std::size_t character = at; character < (per_glyph ? end : at + 1); ++character) {
+          const float value =
+              character < run.advances_dip.size() ? run.advances_dip[character]
+                                                  : std::numeric_limits<float>::quiet_NaN();
+          if (std::isfinite(value)) {
+            written += value;
+            measured = true;
+          }
+        }
+        if (measured) {
+          advances[index] = written;
+        } else {
+          // Nothing written for these characters asks the face how far its glyph goes, exactly as
+          // the character path does; the answer has to come from the same design metrics the
+          // outlines are drawn with.
+          need_metrics.push_back(run.glyph_ids[index]);
+          need_positions.push_back(index);
+        }
       }
       const float written_y =
-          index < run.offsets_y_dip.size() ? run.offsets_y_dip[index] : 0.0f;
+          at < run.offsets_y_dip.size() ? run.offsets_y_dip[at] : 0.0f;
       offsets[index].advanceOffset = 0.0f;
       // The same direction as the character path above: a positive DeltaY moves the glyph down
       // the page, and an ascender offset runs the other way.

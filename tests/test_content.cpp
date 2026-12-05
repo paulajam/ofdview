@@ -1779,6 +1779,84 @@ TEST(content_parses_the_glyphs_a_cgtransform_names) {
   CHECK_EQ(text->glyph_maps[1].glyphs[1], std::uint16_t{7});
 }
 
+TEST(content_cgtransform_defaults_and_glyph_counts) {
+  // 表 48: `CodeCount` and `GlyphCount` are optional with a default of 1, and a ligature is written
+  // as two codes and one glyph. An entry that omits `CodeCount` was dropped whole, so a document
+  // that leans on the default lost the glyphs the layouter handed it.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"0\"><ofd:Glyphs>7</ofd:Glyphs></ofd:CGTransform>"
+      "<ofd:TextCode X=\"0\" Y=\"4\">ab</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"2\" GlyphCount=\"1\">"
+      "<ofd:Glyphs>42</ofd:Glyphs></ofd:CGTransform>"
+      "<ofd:TextCode X=\"0\" Y=\"4\">fl</ofd:TextCode>"
+      "</ofd:TextObject>"
+      // `GlyphCount` that disagrees with the list is a description of an error: the alignment the
+      // rest of the run depends on cannot be trusted, so the entry is dropped.
+      "<ofd:TextObject ID=\"3\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"1\" GlyphCount=\"3\">"
+      "<ofd:Glyphs>12 13</ofd:Glyphs></ofd:CGTransform>"
+      "<ofd:TextCode X=\"0\" Y=\"4\">ab</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::TextObject* concise = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(concise != nullptr);
+  REQUIRE(concise->glyph_maps.size() == std::size_t{1});
+  CHECK_EQ(concise->glyph_maps[0].code_count, 1);
+  REQUIRE(concise->glyph_maps[0].glyphs.size() == std::size_t{1});
+  CHECK_EQ(concise->glyph_maps[0].glyphs[0], std::uint16_t{7});
+
+  const ofd::TextObject* ligature = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(ligature != nullptr);
+  REQUIRE(ligature->glyph_maps.size() == std::size_t{1});
+  CHECK_EQ(ligature->glyph_maps[0].code_count, 2);
+  REQUIRE(ligature->glyph_maps[0].glyphs.size() == std::size_t{1});
+  CHECK_EQ(ligature->glyph_maps[0].glyphs[0], std::uint16_t{42});
+
+  const ofd::TextObject* inconsistent = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(inconsistent != nullptr);
+  CHECK(inconsistent->glyph_maps.empty());
+}
+
+TEST(content_cgtransform_belongs_to_the_textcode_it_precedes) {
+  // 表 48 counts `CodePosition` “TextCode 中字符编码的起始位置”, and the schema groups each code's
+  // transforms immediately before it. Read as offsets into the object's whole text, the second
+  // code's entries landed past their own characters and every glyph index was thrown away.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"2\"><ofd:Glyphs>11 12</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:TextCode X=\"0\" Y=\"0\">ab</ofd:TextCode>"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"2\"><ofd:Glyphs>21 22</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:TextCode X=\"0\" Y=\"5\">cd</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* text = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(text != nullptr);
+  REQUIRE(text->codes.size() == std::size_t{2});
+  REQUIRE(text->glyph_maps.size() == std::size_t{2});
+  CHECK_EQ(text->glyph_maps[0].code_index, 0);
+  CHECK_EQ(text->glyph_maps[0].glyphs[0], std::uint16_t{11});
+  CHECK_EQ(text->glyph_maps[1].code_index, 1);
+  CHECK_EQ(text->glyph_maps[1].glyphs[0], std::uint16_t{21});
+}
+
 TEST(content_drops_a_cgtransform_it_cannot_read) {
   // A glyph list that is not a list of indices would put every later character on the wrong
   // glyph, so the entry is dropped whole and the run maps its characters instead.
@@ -1793,7 +1871,8 @@ TEST(content_drops_a_cgtransform_it_cannot_read) {
       "<ofd:CGTransform CodePosition=\"-1\" CodeCount=\"2\">"
       "<ofd:Glyphs>12 13</ofd:Glyphs>"
       "</ofd:CGTransform>"
-      "<ofd:CGTransform CodePosition=\"0\">"
+      // No `CodePosition` at all: the entry names no character to start at.
+      "<ofd:CGTransform>"
       "<ofd:Glyphs>12 13</ofd:Glyphs>"
       "</ofd:CGTransform>"
       "<ofd:TextCode>ab</ofd:TextCode>"
