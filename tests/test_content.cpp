@@ -1224,6 +1224,36 @@ TEST(content_parses_read_and_char_direction) {
 // Colour components may be written as hex instead of decimal: `#ee #20 #25` is 238, 32, 37 on the
 // 8-bit scale, and `#0` is 0. Read as an unknown colour, every one of them fell back to black --
 // which turned a document's red seal-red title, and the rule under it, black.
+TEST(content_textcode_decodes_the_escapes_the_standard_writes) {
+  // 表 45: a character outside the XML encoding's range -- and a space, which the standard also
+  // asks to be escaped -- is written as a backslash and four hexadecimal digits. Read literally,
+  // every such document shows the reader its escape instead of its text.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"0\" Y=\"4\">\\00B7\\4E2D\\0020OK</ofd:TextCode>"
+      "</ofd:TextObject>"
+      // A backslash that is not followed by four hexadecimal digits is text, as it always was.
+      "<ofd:TextObject ID=\"2\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"0\" Y=\"4\">a\\b\\12x</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* escaped = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(escaped != nullptr);
+  REQUIRE(escaped->codes.size() == std::size_t{1});
+  CHECK_EQ(escaped->codes[0].text, std::string("\xC2\xB7\xE4\xB8\xAD OK"));
+
+  const ofd::TextObject* literal = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(literal != nullptr);
+  REQUIRE(literal->codes.size() == std::size_t{1});
+  CHECK_EQ(literal->codes[0].text, std::string("a\\b\\12x"));
+}
+
 TEST(content_parses_hex_component_colours) {
   pugi::xml_document doc;
   const pugi::xml_node root = parse_page_root(

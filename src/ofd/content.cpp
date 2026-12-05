@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -324,12 +325,75 @@ Paint text_fill(pugi::xml_node n, const DrawParamRes* draw_param, const Resource
   return Paint{};
 }
 
+// One four-digit hexadecimal escape. 表 45 writes a character outside the XML encoding's range --
+// and a space -- as `\` and four hexadecimal digits, so `\0020` is the space its own rule asks to
+// be escaped.
+bool parse_hex_escape(std::string_view digits, std::uint32_t& value) {
+  if (digits.size() != 4) {
+    return false;
+  }
+  value = 0;
+  for (const char c : digits) {
+    std::uint32_t digit = 0;
+    if (c >= '0' && c <= '9') {
+      digit = static_cast<std::uint32_t>(c - '0');
+    } else if (c >= 'a' && c <= 'f') {
+      digit = static_cast<std::uint32_t>(c - 'a') + 10;
+    } else if (c >= 'A' && c <= 'F') {
+      digit = static_cast<std::uint32_t>(c - 'A') + 10;
+    } else {
+      return false;
+    }
+    value = (value << 4) | digit;
+  }
+  return true;
+}
+
+// The UTF-8 bytes of one code point. A surrogate or a value out of range is not text, so the
+// escape is kept as the document wrote it rather than turned into bytes no reader can decode.
+void append_utf8(std::uint32_t code_point, std::string& out) {
+  if (code_point < 0x80) {
+    out.push_back(static_cast<char>(code_point));
+  } else if (code_point < 0x800) {
+    out.push_back(static_cast<char>(0xC0 | (code_point >> 6)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  } else if (code_point >= 0xD800 && code_point <= 0xDFFF) {
+    // A lone surrogate has no UTF-8 form; nothing here can pair it, so it is dropped.
+    return;
+  } else {
+    out.push_back(static_cast<char>(0xE0 | (code_point >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  }
+}
+
+// `text` with 表 45's escapes resolved. A backslash that is not followed by four hexadecimal digits
+// is a character of the run, as it always was, so a document that needs a literal backslash keeps
+// it.
+std::string decode_text_escapes(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  std::size_t index = 0;
+  while (index < text.size()) {
+    std::uint32_t value = 0;
+    if (text[index] == '\\' && index + 4 < text.size() &&
+        parse_hex_escape(text.substr(index + 1, 4), value)) {
+      append_utf8(value, out);
+      index += 5;
+      continue;
+    }
+    out.push_back(text[index]);
+    ++index;
+  }
+  return out;
+}
+
 TextCode parse_text_code(pugi::xml_node n, float& x, float& y) {
   TextCode code;
   // Whitespace is part of the run: OFD's TextCode is `xs:string`, which preserves it, and a run
   // written as " AI " has an advance for the leading and trailing space in `DeltaX`. Trimming it
   // would apply the space's advance to the first real character, shifting the whole run.
-  code.text = xml::text_exact(n);
+  code.text = decode_text_escapes(xml::text_exact(n));
   // 表 46: an X or a Y the code leaves out is the one the code before it carried -- a block of
   // text writes one code per row, each naming only the coordinate that moved. `x` and `y` are the
   // running values, so a read that finds nothing leaves them at the code before.
