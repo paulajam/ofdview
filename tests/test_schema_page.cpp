@@ -353,7 +353,7 @@ TEST(schema_page_reads_template_references_and_zorder_body_as_legacy) {
   REQUIRE(page.templates.size() == 3u);
   CHECK_EQ(page.templates[0].template_id, std::string("2"));
   CHECK(page.templates[0].z_order == ofd::schema::TemplateOrder::Foreground);
-  CHECK(page.templates[1].z_order == ofd::schema::TemplateOrder::Background);
+  CHECK(page.templates[1].z_order == ofd::schema::TemplateOrder::Body);
   CHECK(page.templates[2].z_order == ofd::schema::TemplateOrder::Background);
   CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 1u);
 }
