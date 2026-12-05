@@ -551,9 +551,14 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   const float b = item.transform[1];
   const float c = item.transform[2] * hscale;
   const float d = item.transform[3];
-  const Gdiplus::Matrix about(a, b, c, d,
-                              item.origin_x - (a * item.origin_x + c * item.origin_y),
-                              item.origin_y - (b * item.origin_x + d * item.origin_y));
+  // A character lying on its side is placed by its box, one em up from its baseline: the row it
+  // sits in is one em tall, and that is what puts the body inside the row instead of hanging it
+  // below. The same shift moves the rotation centre and the glyph, so the pair stays the geometry
+  // the Direct2D renderer draws.
+  const float sideways_shift = item.sideways ? em : 0.0f;
+  const float centre_y = item.origin_y - sideways_shift;
+  const Gdiplus::Matrix about(a, b, c, d, item.origin_x - (a * item.origin_x + c * centre_y),
+                              centre_y - (b * item.origin_x + d * centre_y));
   if (graphics.MultiplyTransform(&about, Gdiplus::MatrixOrderPrepend) != Gdiplus::Ok) {
     static_cast<void>(graphics.SetTransform(&previous));
     return;
@@ -572,8 +577,8 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
                                      std::isfinite(item.offsets_y_dip[index])
                                  ? item.offsets_y_dip[index]
                                  : 0.0f;
-      positions[index] =
-          Gdiplus::PointF(item.origin_x + pen / hscale, item.origin_y + offset_y);
+      positions[index] = Gdiplus::PointF(item.origin_x + pen / hscale,
+                                        item.origin_y + offset_y - sideways_shift);
       const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
       const bool use_written = index < item.advances_dip.size() && std::isfinite(written) &&
                                (item.advances_are_absolute || written != 0.0f);
@@ -605,8 +610,9 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
     // advance, so the rest of the run lands where it belongs.
     const float placed_x = item.origin_x + (pen_x - inset) / hscale;
     static_cast<void>(graphics.DrawString(
-        glyph, glyph_length, font, Gdiplus::PointF(placed_x, item.origin_y + offset_y - ascent),
-        &format, brush.get()));
+        glyph, glyph_length, font,
+        Gdiplus::PointF(placed_x, item.origin_y + offset_y - ascent - sideways_shift), &format,
+        brush.get()));
 
     // A written advance places the next character; a zero one asks the font, unless the run is a
     // vertical column, where a zero is the advance the document asked for and its characters stay on

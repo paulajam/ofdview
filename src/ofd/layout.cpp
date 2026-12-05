@@ -29,6 +29,30 @@ namespace {
 // two for Latin-1 accents -- and would space those runs that much too wide. The count is
 // exact only for well-formed UTF-8, which upstream XML parsing guarantees: a stray
 // continuation byte would be merged with the character before it.
+// The byte range of each character, in order: one entry per character `utf8_length` counted, so a
+// caller can hand one character of a run to a renderer on its own.
+std::vector<std::pair<std::size_t, std::size_t>> utf8_spans(std::string_view text) {
+  std::vector<std::pair<std::size_t, std::size_t>> spans;
+  std::size_t index = 0;
+  while (index < text.size()) {
+    const unsigned char lead = static_cast<unsigned char>(text[index]);
+    std::size_t length = 1;
+    if ((lead & 0xE0u) == 0xC0u) {
+      length = 2;
+    } else if ((lead & 0xF0u) == 0xE0u) {
+      length = 3;
+    } else if ((lead & 0xF8u) == 0xF0u) {
+      length = 4;
+    }
+    if (index + length > text.size()) {
+      length = 1;
+    }
+    spans.emplace_back(index, index + length);
+    index += length;
+  }
+  return spans;
+}
+
 std::size_t utf8_length(std::string_view text) {
   std::size_t characters = 0;
   for (const char byte : text) {
@@ -285,6 +309,79 @@ std::vector<std::uint16_t> glyph_ids_for(const std::vector<GlyphMap>& maps, std:
   return ids;
 }
 
+// `CharDirection`: a quarter turn (or half, or three quarters) of every character about its own
+// origin, counter-clockwise in the matrix's own terms and clockwise on the page, because the page's
+// y axis points down. A run's transform applies to all of its glyphs at once, so a character that
+// lies on its side is drawn as a run of its own -- one character per item -- placed where the
+// code's advances and rows put it.
+void turn_residual(const int turn, float transform[6]) {
+  const float a = transform[0];
+  const float b = transform[1];
+  const float c = transform[2];
+  const float d = transform[3];
+  switch (turn) {
+    case 90:
+      transform[0] = c;
+      transform[1] = d;
+      transform[2] = -a;
+      transform[3] = -b;
+      break;
+    case 180:
+      transform[0] = -a;
+      transform[1] = -b;
+      transform[2] = -c;
+      transform[3] = -d;
+      break;
+    case 270:
+      transform[0] = -c;
+      transform[1] = -d;
+      transform[2] = a;
+      transform[3] = b;
+      break;
+    default:
+      break;
+  }
+}
+
+// One run per character, each turned on its place. A run whose characters cannot be placed --
+// advances the font has to measure, and no rows -- is left whole rather than stacking every
+// character on the first one.
+void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
+  const std::vector<std::pair<std::size_t, std::size_t>> spans = utf8_spans(run.utf8);
+  const bool placed_sideways = run.advances_are_absolute;
+  const bool placed_downwards = !run.offsets_y_dip.empty();
+  if (spans.empty() || (!placed_sideways && !placed_downwards)) {
+    list.items.push_back(run);
+    return;
+  }
+  float along = 0.0f;
+  for (std::size_t index = 0; index < spans.size(); ++index) {
+    GlyphRunItem one = run;
+    one.utf8 = std::string(run.utf8.substr(spans[index].first, spans[index].second -
+                                                                     spans[index].first));
+    if (run.glyph_ids.size() == spans.size()) {
+      one.glyph_ids.assign(1, run.glyph_ids[index]);
+    } else {
+      one.glyph_ids.clear();
+    }
+    // The character is drawn where it sits, so the run carries no advances of its own.
+    one.advances_dip.clear();
+    one.advances_are_absolute = true;
+    one.offsets_y_dip.clear();
+    one.origin_x = run.origin_x + along;
+    one.origin_y = run.origin_y +
+                   (index < run.offsets_y_dip.size() ? run.offsets_y_dip[index] : 0.0f);
+    // A quarter turn puts the glyph on its side, and its box has to go into the row; half a turn
+    // leaves the box straddling the baseline, so it is placed like upright text.
+    one.sideways = turn == 90 || turn == 270;
+    turn_residual(turn, one.transform);
+    if (index < run.advances_dip.size()) {
+      along += run.advances_dip[index];
+    }
+    list.items.push_back(std::move(one));
+  }
+}
+
 // Appends one glyph run per TextCode of `text`.
 void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   const ResolvedFont font = fonts.resolve(text);
@@ -302,6 +399,11 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   // to every DeltaX advance alike.
   const float scale = ctm_scale(ctm);
   const float size_dip = mm_to_dip(text.size_mm * scale);
+
+  // `ReadDirection="1"`: down the page, one character a row. `CharDirection` then turns each
+  // character on its row.
+  const bool vertical = text.read_direction == 1;
+  const int turn = text.char_direction;
 
   // CGTransform positions count characters from the start of the object's text, so the codes
   // are walked with a running character position rather than each one starting over.
@@ -322,12 +424,19 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.advances_dip = advances(code, scale);
     // A TextCode that carries DeltaY and no DeltaX is a vertical column label: its
     // characters each sit on their own row (the offsets below) and must not advance to the
-    // right, so the empty advance list becomes an explicit all-zero one.
-    if (run.advances_dip.empty() && !code.delta_y_mm.empty()) {
-      run.advances_dip.assign(utf8_length(code.text), 0.0f);
+    // right, so the empty advance list becomes an explicit all-zero one. An object that says
+    // `ReadDirection="1"` is the same thing without the deltas: its rows are one size apart.
+    if ((!code.delta_y_mm.empty() || vertical) && run.advances_dip.empty()) {
+      run.advances_dip.assign(code_length, 0.0f);
       run.advances_are_absolute = true;
     }
     run.offsets_y_dip = rises(code, scale);
+    if (vertical && run.offsets_y_dip.empty() && code_length > 0) {
+      run.offsets_y_dip.assign(code_length, 0.0f);
+      for (std::size_t row = 1; row < code_length; ++row) {
+        run.offsets_y_dip[row] = size_dip * static_cast<float>(row);
+      }
+    }
     // A text code's X/Y are the object's own coordinates, so the CTM maps them into the page's
     // and the Boundary origin then places the object: page = Boundary + CTM(code). Applying the
     // CTM to the Boundary as well would rotate the placement and throw a seal's curved text off
@@ -339,7 +448,11 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.color_bgra = color;
     run.gradient = gradient;
     write_residual_transform(ctm, scale, run.transform);
-    list.items.push_back(std::move(run));
+    if (turn == 0) {
+      list.items.push_back(std::move(run));
+    } else {
+      append_turned_runs(run, turn, list);
+    }
     object_position += code_length;
   }
 }

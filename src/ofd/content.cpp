@@ -418,6 +418,21 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
     text.weight = weight;
   }
   text.italic = attr_is_true(n, "Italic");
+  int direction = 0;
+  if (const std::optional<std::string_view> read_attr = xml::attr(n, "ReadDirection");
+      read_attr && parse_int(*read_attr, direction)) {
+    text.read_direction = direction != 0 ? 1 : 0;
+  }
+  if (const std::optional<std::string_view> char_attr = xml::attr(n, "CharDirection");
+      char_attr && parse_int(*char_attr, direction)) {
+    // A quarter of a turn and its multiples are what the attribute means; anything else leaves
+    // the characters upright rather than turning them by an angle no reader agrees on.
+    text.char_direction = direction % 360 == 0   ? 0
+                          : direction % 360 == 90  ? 90
+                          : direction % 360 == 180 ? 180
+                          : direction % 360 == 270 ? 270
+                                                   : 0;
+  }
   float hscale = 0.0f;
   const std::optional<std::string_view> hscale_attr = xml::attr(n, "HScale");
   if (hscale_attr && parse_real(*hscale_attr, hscale) && hscale > 0.0f &&

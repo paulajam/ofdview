@@ -81,6 +81,12 @@ struct TextObject {
   // slanted is what they ask for.
   int weight{400};
   bool italic{false};
+  // `ReadDirection="1"`: the object's characters run down the page, one row each, instead of
+  // along it. 0 (the default) is left to right.
+  int read_direction{0};
+  // `CharDirection`: how far each character is turned on its own row, in degrees clockwise --
+  // 90 is a label whose glyphs lie on their side. 0 leaves them upright.
+  int char_direction{0};
   // `HScale`: how far the glyphs are squeezed horizontally, 1.0 by default. The advances the
   // document writes are not scaled with them, which is what makes a title whose characters sit
   // apart render on a narrower face.

@@ -1050,6 +1050,41 @@ TEST(content_parses_object_clips_written_as_path_objects) {
   CHECK_EQ(path->clips.front().boundary.h, 34.0f);
 }
 
+// A vertical label says so on the object: `ReadDirection="1"` sets its characters one per row
+// down the page, and `CharDirection` (0/90/180/270, clockwise) turns each character on its row.
+// Neither was read at all, so a document's vertical title came out as one horizontal line, over
+// whatever sat beside it.
+TEST(content_parses_read_and_char_direction) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\" ReadDirection=\"1\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\">竖排文字</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"1\" CharDirection=\"90\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\">竖排文字</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\">横向文字</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* upright = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(upright != nullptr);
+  CHECK_EQ(upright->read_direction, 1);
+  CHECK_EQ(upright->char_direction, 0);
+
+  const ofd::TextObject* turned = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(turned != nullptr);
+  CHECK_EQ(turned->read_direction, 1);
+  CHECK_EQ(turned->char_direction, 90);
+
+  const ofd::TextObject* horizontal = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(horizontal != nullptr);
+  CHECK_EQ(horizontal->read_direction, 0);
+  CHECK_EQ(horizontal->char_direction, 0);
+}
+
 // Colour components may be written as hex instead of decimal: `#ee #20 #25` is 238, 32, 37 on the
 // 8-bit scale, and `#0` is 0. Read as an unknown colour, every one of them fell back to black --
 // which turned a document's red seal-red title, and the rule under it, black.

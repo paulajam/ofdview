@@ -707,6 +707,77 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
   CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
 }
 
+// A vertical label: `ReadDirection="1"` puts one character per row down the page, a size apart,
+// and none of them advances to the right. The row offsets are what the font provider folds into
+// per-glyph offsets, so the run stays a single item.
+TEST(layout_vertical_text_stacks_one_character_per_row) {
+  TextObject text;
+  text.font_id = "10";
+  text.boundary = BBox{14.0f, 80.0f, 4.2f, 22.0f};
+  text.size_mm = 3.6f;
+  text.read_direction = 1;
+  TextCode code;
+  code.text = "竖排文字";
+  code.x = 0.0f;
+  code.y = 3.1f;
+  text.codes.push_back(code);
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->offsets_y_dip.size() == std::size_t{4});
+  REQUIRE(run->advances_dip.size() == std::size_t{4});
+  // One row per character, a size apart, and no sideways advance at all.
+  const float size = ofd::mm_to_dip(3.6f);
+  for (std::size_t i = 0; i < 4; ++i) {
+    CHECK(near(run->offsets_y_dip[i], size * static_cast<float>(i)));
+    CHECK_EQ(run->advances_dip[i], 0.0f);
+  }
+  CHECK(run->advances_are_absolute);
+  // The first character keeps the baseline the code gave it.
+  CHECK(near(run->origin_x, ofd::mm_to_dip(14.0f)));
+  CHECK(near(run->origin_y, ofd::mm_to_dip(80.0f + 3.1f)));
+}
+
+// `CharDirection="90"` turns each character on its row, a quarter clockwise: its top faces the
+// right. A run carries one transform for all of its glyphs, so each turned character is a run of
+// its own, placed where its row put it.
+TEST(layout_char_direction_turns_each_character_on_its_row) {
+  TextObject text;
+  text.font_id = "10";
+  text.boundary = BBox{40.0f, 80.0f, 4.2f, 22.0f};
+  text.size_mm = 3.6f;
+  text.read_direction = 1;
+  text.char_direction = 90;
+  TextCode code;
+  code.text = "竖排文字";
+  code.x = 0.0f;
+  code.y = 3.1f;
+  text.codes.push_back(code);
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{4});
+  const float size = ofd::mm_to_dip(3.6f);
+  for (std::size_t i = 0; i < 4; ++i) {
+    const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[i]);
+    REQUIRE(run != nullptr);
+    CHECK_EQ(run->offsets_y_dip.size(), std::size_t{0});
+    CHECK_EQ(run->advances_dip.size(), std::size_t{0});
+    // One character each, on its own row, at the same column.
+    CHECK_EQ(run->utf8.size(), std::size_t{3});  // one CJK character is three UTF-8 bytes
+    CHECK(near(run->origin_x, ofd::mm_to_dip(40.0f)));
+    CHECK(near(run->origin_y, ofd::mm_to_dip(80.0f + 3.1f) + size * static_cast<float>(i)));
+    // On its side: the renderer moves the glyph by its ascent so its box fills the row.
+    CHECK(run->sideways);
+    // A quarter turn clockwise: (x, y) -> (-y, x).
+    CHECK(near(run->transform[0], 0.0f));
+    CHECK(near(run->transform[1], 1.0f));
+    CHECK(near(run->transform[2], -1.0f));
+    CHECK(near(run->transform[3], 0.0f));
+  }
+}
+
 TEST(layout_image_ctm_draws_unit_square) {
   // The real e-invoice shape: a 20x CTM draws the object's unit square 20 mm wide, and the
   // Boundary origin then places it at (8.5, 3.5) mm. Reading the Boundary as the size

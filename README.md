@@ -260,10 +260,13 @@ These are deliberate for this version, not gaps to be discovered later:
   verified, so a seal on screen says nothing about the document.
 - No editing and no saving of documents, and no print dialog: printing is the host's, from
   the bitmap `ofd_view_render_to_bitmap` exports and the DPI it reports.
-- No general vertical writing mode: a page of CJK set vertically is not supported. OFD's
-  column labels -- a `TextCode` with `DeltaY` and no `DeltaX`, where every character sits on
-  its own row -- are supported, as are the run-length `g <count> <value>` forms of `DeltaX`
-  and `DeltaY` that real invoices use.
+- Vertical writing is what the document says and no more: `ReadDirection="1"` sets one character
+  a row, a size apart down the page, and `CharDirection` turns each character on its row
+  (90/180/270, clockwise) -- so a vertical label, standing upright or lying on its side, reads as
+  the document wrote it. A page laid out the way a typesetter would set it -- punctuation moved
+  into the top-right of its cell, ruby, mixed columns -- is not. OFD's column labels -- a
+  `TextCode` with `DeltaY` and no `DeltaX` -- are the same machinery, as are the run-length
+  `g <count> <value>` forms of `DeltaX` and `DeltaY` that real invoices use.
 - No complex OpenType features (ligatures, kerning) and no colour fonts; an embedded font
   subset that cannot be used falls back to a system font and is reported as an
   `OFD_EVENT_ERROR`. Bold and italic are asked for -- a `Weight` of 600 or more, `Italic`, or

@@ -405,10 +405,13 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
     }
 
     const float origin_x = item.origin_x + pen_x;
+    // A character lying on its side is turned about the top of its box, so the box -- one em tall
+    // -- is what fills the row; leaving it on the baseline would hang the body below the row.
+    const float origin_y = item.sideways ? item.origin_y - segment.em_dip : item.origin_y;
     const D2D1::Matrix3x2F about_origin =
-        D2D1::Matrix3x2F::Translation(-origin_x, -item.origin_y) *
+        D2D1::Matrix3x2F::Translation(-origin_x, -origin_y) *
         D2D1::Matrix3x2F::Scale(hscale, 1.0f) * residual *
-        D2D1::Matrix3x2F::Translation(origin_x, item.origin_y);
+        D2D1::Matrix3x2F::Translation(origin_x, origin_y);
 
     // The squeezes divides the advances and the glyphs' own x offsets; the y offsets are the
     // rows of a column label and are not touched.
@@ -434,7 +437,7 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
     glyphs.bidiLevel = 0;
 
     target->SetTransform(about_origin * page_transform);
-    target->DrawGlyphRun(D2D1::Point2F(origin_x, item.origin_y), &glyphs, brush.Get(),
+    target->DrawGlyphRun(D2D1::Point2F(origin_x, origin_y), &glyphs, brush.Get(),
                          DWRITE_MEASURING_MODE_NATURAL);
     pen_x += segment.advance_dip;
   }

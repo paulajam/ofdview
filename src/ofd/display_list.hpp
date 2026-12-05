@@ -64,6 +64,12 @@ struct GlyphRunItem {
   // Baseline origin of the first character, in page DIP.
   float origin_x{0};
   float origin_y{0};
+  // The characters are turned a quarter on their side (`CharDirection` 90 or 270), which is how a
+  // vertical label's glyphs lie. Such a glyph is placed by its box, not by its baseline: the row it
+  // sits in is one em tall, and the renderer moves the glyph up by its ascent so the box starts at
+  // the row's top instead of the body hanging below the row's baseline. Half a turn needs no such
+  // move, because the box straddles the baseline either way.
+  bool sideways{false};
 
   // 0xAARRGGBB, with the text object's Alpha already multiplied in. This is the fallback when
   // `gradient` is -1, and the first stop's colour when it is not.
