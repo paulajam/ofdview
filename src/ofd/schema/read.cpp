@@ -98,13 +98,15 @@ std::optional<std::vector<float>> parse_components(const Ctx& ctx, std::string_v
 
 // The list a BBox/Matrix/Pos reader needs, each with its own length. A value of the wrong length
 // is all-or-nothing: half a box is worse than none.
-std::optional<std::vector<float>> parse_fixed_list(const Ctx& ctx, std::string_view name,
-                                                   std::string_view text, std::size_t expected,
-                                                   std::string_view description) {
+std::optional<std::vector<float>> parse_fixed_list_path(const Ctx& ctx, std::string_view path,
+                                                       std::string_view text,
+                                                       std::size_t expected,
+                                                       std::string_view description) {
   std::vector<std::string_view> tokens;
   bool used_comma = false;
   if (!split_components(text, tokens, used_comma) || tokens.size() != expected) {
-    record_unreadable(ctx, name, text, description);
+    record(ctx, Diagnostic::Severity::Warning, std::string(path),
+           quoted(text) + " is not " + std::string(description));
     return std::nullopt;
   }
   std::vector<float> values;
@@ -112,12 +114,19 @@ std::optional<std::vector<float>> parse_fixed_list(const Ctx& ctx, std::string_v
   for (const std::string_view token : tokens) {
     float value = 0.0f;
     if (!parse_real(token, value)) {
-      record_unreadable(ctx, name, text, description);
+      record(ctx, Diagnostic::Severity::Warning, std::string(path),
+             quoted(text) + " is not " + std::string(description));
       return std::nullopt;
     }
     values.push_back(value);
   }
   return values;
+}
+
+std::optional<std::vector<float>> parse_fixed_list(const Ctx& ctx, std::string_view name,
+                                                   std::string_view text, std::size_t expected,
+                                                   std::string_view description) {
+  return parse_fixed_list_path(ctx, attribute_path(ctx, name), text, expected, description);
 }
 
 bool is_true(std::string_view text) {
@@ -280,6 +289,16 @@ std::optional<std::vector<float>> attr_array(const Ctx& ctx, pugi::xml_node node
 std::optional<std::vector<float>> parse_array_text(const Ctx& ctx, std::string_view path,
                                                    std::string_view text) {
   return parse_components(ctx, path, text);
+}
+
+std::optional<BBox> parse_box_text(const Ctx& ctx, std::string_view path,
+                                   std::string_view text) {
+  const std::optional<std::vector<float>> values =
+      parse_fixed_list_path(ctx, path, text, 4, "\"x y w h\"");
+  if (!values) {
+    return std::nullopt;
+  }
+  return BBox{(*values)[0], (*values)[1], (*values)[2], (*values)[3]};
 }
 
 std::optional<std::string> require_string(const Ctx& ctx, pugi::xml_node node,

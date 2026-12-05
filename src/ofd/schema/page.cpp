@@ -1,5 +1,7 @@
 #include "ofd/schema/page.hpp"
 
+#include "ofd/numbers.hpp"
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -164,6 +166,9 @@ std::vector<CT_GouraudPoint> read_gouraud_points(const Ctx& ctx, pugi::xml_node 
 
 }  // namespace
 
+// Defined below, with the pattern parser it needs; declared here because a colour may carry one.
+void read_color_pattern(const Ctx& ctx, pugi::xml_node color_node, CT_Color& color);
+
 CT_Color read_color(const Ctx& ctx, pugi::xml_node element) {
   CT_Color color;
   if (const std::optional<std::vector<float>> value = attr_array(ctx, element, "Value")) {
@@ -172,6 +177,7 @@ CT_Color read_color(const Ctx& ctx, pugi::xml_node element) {
   color.index = attr_int(ctx, element, "Index");
   color.color_space = attr_string(ctx, element, "ColorSpace");
   color.alpha = read_alpha(ctx, element, color.alpha);
+  read_color_pattern(ctx, element, color);
 
   if (const pugi::xml_node axial = child(ctx, element, "AxialShd")) {
     const Ctx axial_ctx = child_ctx(ctx, "AxialShd");
@@ -313,6 +319,733 @@ CT_GraphicUnit read_graphic_unit(const Ctx& ctx, pugi::xml_node node) {
   unit.dash_pattern = attr_array(ctx, node, "DashPattern");
   unit.alpha = read_alpha(ctx, node, unit.alpha);
   return unit;
+}
+
+// Defined below, but a clip's `Text` area needs it: the text parser is shared by an object and an
+// area.
+CT_Text read_ct_text(const Ctx& ctx, pugi::xml_node node);
+
+namespace {
+
+// How deep a page block or composite may nest. pugixml's own parser has no depth limit, so a walk
+// that recursed once per wrapper would be the one thing a hostile document could make expensive;
+// 64 is far past any page a generator writes.
+constexpr int kMaxContainerDepth = 64;
+
+bool before_limit(const Ctx& ctx, int depth) {
+  if (depth < kMaxContainerDepth) {
+    return true;
+  }
+  if (ctx.diagnostics != nullptr) {
+    ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
+                         "containers nest deeper than 64 levels; the rest is not read");
+  }
+  return false;
+}
+
+std::optional<LayerType> layer_type_of(std::string_view text) {
+  if (text == "Body") {
+    return LayerType::Body;
+  }
+  if (text == "Background") {
+    return LayerType::Background;
+  }
+  if (text == "Foreground") {
+    return LayerType::Foreground;
+  }
+  if (text == "Custom") {
+    return LayerType::Custom;
+  }
+  return std::nullopt;
+}
+
+std::optional<FillRule> fill_rule_of(std::string_view text) {
+  if (text == "NonZero") {
+    return FillRule::NonZero;
+  }
+  // The schema spells it "Even-Odd"; generators write "EvenOdd".
+  if (text == "Even-Odd") {
+    return FillRule::EvenOdd;
+  }
+  return std::nullopt;
+}
+
+std::optional<ReflectMethod> reflect_method_of(std::string_view text) {
+  if (text == "Normal") {
+    return ReflectMethod::Normal;
+  }
+  if (text == "Row") {
+    return ReflectMethod::Row;
+  }
+  if (text == "Column") {
+    return ReflectMethod::Column;
+  }
+  if (text == "RowAndColumn") {
+    return ReflectMethod::RowAndColumn;
+  }
+  return std::nullopt;
+}
+
+std::optional<RelativeTo> relative_to_of(std::string_view text) {
+  if (text == "Page") {
+    return RelativeTo::Page;
+  }
+  if (text == "Object") {
+    return RelativeTo::Object;
+  }
+  return std::nullopt;
+}
+
+// A `Glyphs` list: whitespace- or comma-separated glyph indices. One token that is not an index
+// makes the whole list unusable, because a short list would shift every later glyph onto the wrong
+// character.
+bool read_glyphs(const Ctx& ctx, pugi::xml_node node, std::vector<std::uint16_t>& out) {
+  const std::string text = element_text(ctx, node);
+  std::size_t index = 0;
+  while (index < text.size()) {
+    while (index < text.size() &&
+           (numbers::is_space(text[index]) || text[index] == ',')) {
+      ++index;
+    }
+    if (index >= text.size()) {
+      break;
+    }
+    std::size_t end = index;
+    while (end < text.size() && !numbers::is_space(text[end]) && text[end] != ',') {
+      ++end;
+    }
+    int value = 0;
+    if (!parse_int(std::string_view(text).substr(index, end - index), value) || value < 0 ||
+        value > 0xFFFF) {
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path,
+                             "the glyph list is not a list of glyph indices; the entry is dropped");
+      }
+      return false;
+    }
+    out.push_back(static_cast<std::uint16_t>(value));
+    index = end;
+  }
+  return !out.empty();
+}
+
+// CT_CGTransform (表 48).
+std::optional<CT_CGTransform> read_transform(const Ctx& ctx, pugi::xml_node node) {
+  CT_CGTransform transform;
+  const std::optional<int> position = require_int(ctx, node, "CodePosition");
+  if (!position || *position < 0) {
+    return std::nullopt;
+  }
+  transform.code_position = *position;
+  if (const std::optional<int> count = attr_int(ctx, node, "CodeCount")) {
+    if (*count <= 0) {
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@CodeCount",
+                             "a transform's character count must be at least 1");
+      }
+      return std::nullopt;
+    }
+    transform.code_count = *count;
+  }
+  for (const pugi::xml_node glyphs : children(ctx, node, "Glyphs")) {
+    if (!read_glyphs(child_ctx(ctx, "Glyphs"), glyphs, transform.glyphs)) {
+      return std::nullopt;
+    }
+  }
+  if (transform.glyphs.empty()) {
+    if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path,
+                           "a CGTransform without Glyphs is dropped");
+    }
+    return std::nullopt;
+  }
+  if (const std::optional<int> glyph_count = attr_int(ctx, node, "GlyphCount")) {
+    if (*glyph_count > 0 && *glyph_count != static_cast<int>(transform.glyphs.size())) {
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@GlyphCount",
+                             "GlyphCount disagrees with the glyph list; the entry is dropped");
+      }
+      return std::nullopt;
+    }
+    if (*glyph_count > 0) {
+      transform.glyph_count = *glyph_count;
+    }
+  } else {
+    transform.glyph_count = static_cast<int>(transform.glyphs.size());
+  }
+  return transform;
+}
+
+// One `ofd:TextCode` (表 46). The text is kept exactly as written: a run " AI " uses its spaces,
+// and its DeltaX has an advance for every one of them.
+CT_TextCode read_text_code(const Ctx& ctx, pugi::xml_node node) {
+  CT_TextCode code;
+  code.text = element_text_exact(ctx, node);
+  code.x = attr_real(ctx, node, "X");
+  code.y = attr_real(ctx, node, "Y");
+  code.delta_x = attr_array(ctx, node, "DeltaX");
+  code.delta_y = attr_array(ctx, node, "DeltaY");
+  return code;
+}
+
+// CT_Dest (表 54).
+CT_Dest read_dest(const Ctx& ctx, pugi::xml_node node) {
+  CT_Dest dest;
+  dest.type = attr_string(ctx, node, "Type");
+  dest.page_id = attr_string(ctx, node, "PageID");
+  dest.left = attr_real(ctx, node, "Left");
+  dest.top = attr_real(ctx, node, "Top");
+  dest.right = attr_real(ctx, node, "Right");
+  dest.bottom = attr_real(ctx, node, "Bottom");
+  dest.zoom = attr_real(ctx, node, "Zoom");
+  return dest;
+}
+
+// CT_Region: one closed subpath per `Area`, its segments in document order.
+CT_Region read_region(const Ctx& ctx, pugi::xml_node node) {
+  CT_Region region;
+  const std::vector<pugi::xml_node> areas = children(ctx, node, "Area");
+  for (std::size_t index = 0; index < areas.size(); ++index) {
+    const Ctx area_ctx = child_ctx(ctx, "Area", index + 1);
+    CT_Region::Area area;
+    area.start = attr_pos(area_ctx, areas[index], "Start").value_or(Pos{});
+    for (pugi::xml_node segment = areas[index].first_child(); segment;
+         segment = segment.next_sibling()) {
+      if (!is_ofd_element(segment, xml::local_name(segment))) {
+        continue;
+      }
+      const std::string_view local = xml::local_name(segment);
+      RegionSegment parsed;
+      if (local == "Move") {
+        parsed.kind = RegionSegment::Kind::Move;
+      } else if (local == "Line") {
+        parsed.kind = RegionSegment::Kind::Line;
+      } else if (local == "QuadraticBezier") {
+        parsed.kind = RegionSegment::Kind::QuadraticBezier;
+      } else if (local == "CubicBezier") {
+        parsed.kind = RegionSegment::Kind::CubicBezier;
+      } else if (local == "Arc") {
+        parsed.kind = RegionSegment::Kind::Arc;
+      } else if (local == "Close") {
+        parsed.kind = RegionSegment::Kind::Close;
+        area.segments.push_back(parsed);
+        continue;
+      } else {
+        continue;
+      }
+      const Ctx segment_ctx = child_ctx(area_ctx, local);
+      parsed.point1 = attr_pos(segment_ctx, segment, "Point1").value_or(Pos{});
+      parsed.point2 = attr_pos(segment_ctx, segment, "Point2").value_or(Pos{});
+      parsed.point3 = attr_pos(segment_ctx, segment, "Point3").value_or(Pos{});
+      parsed.sweep_direction = attr_bool(segment_ctx, segment, "SweepDirection").value_or(false);
+      parsed.large_arc = attr_bool(segment_ctx, segment, "LargeArc").value_or(false);
+      parsed.rotation_angle = attr_real(segment_ctx, segment, "RotationAngle").value_or(0.0f);
+      parsed.ellipse_size = attr_array(segment_ctx, segment, "EllipseSize");
+      parsed.end_point = attr_pos(segment_ctx, segment, "EndPoint");
+      area.segments.push_back(parsed);
+    }
+    region.areas.push_back(std::move(area));
+  }
+  return region;
+}
+
+// CT_Action (表 51-58). The choice's element decides `kind`; the other fields follow it.
+CT_Action read_action(const Ctx& ctx, pugi::xml_node node) {
+  CT_Action action;
+  action.event = attr_string(ctx, node, "Event").value_or("");
+  if (const pugi::xml_node region = child(ctx, node, "Region")) {
+    action.region = read_region(child_ctx(ctx, "Region"), region);
+  }
+  if (const pugi::xml_node goto_node = child(ctx, node, "Goto")) {
+    const Ctx goto_ctx = child_ctx(ctx, "Goto");
+    if (const pugi::xml_node dest = child(goto_ctx, goto_node, "Dest")) {
+      action.kind = CT_Action::Kind::GotoDest;
+      action.dest = read_dest(child_ctx(goto_ctx, "Dest"), dest);
+    } else if (const pugi::xml_node bookmark = child(goto_ctx, goto_node, "Bookmark")) {
+      action.kind = CT_Action::Kind::GotoBookmark;
+      action.bookmark = attr_string(goto_ctx, bookmark, "Name").value_or("");
+    }
+  } else if (const pugi::xml_node uri = child(ctx, node, "URI")) {
+    action.kind = CT_Action::Kind::Uri;
+    action.uri = attr_string(ctx, uri, "URI");
+    action.base = attr_string(ctx, uri, "Base");
+    action.target = attr_string(ctx, uri, "Target");
+  } else if (const pugi::xml_node goto_a = child(ctx, node, "GotoA")) {
+    action.kind = CT_Action::Kind::GotoA;
+    action.attach_id = attr_string(ctx, goto_a, "AttachID");
+    action.new_window = attr_bool(ctx, goto_a, "NewWindow");
+  } else if (const pugi::xml_node sound = child(ctx, node, "Sound")) {
+    action.kind = CT_Action::Kind::Sound;
+    action.resource_id = attr_string(ctx, sound, "ResourceID");
+    action.volume = attr_int(ctx, sound, "Volume");
+    action.repeat = attr_bool(ctx, sound, "Repeat");
+    action.synchronous = attr_bool(ctx, sound, "Synchronous");
+  } else if (const pugi::xml_node movie = child(ctx, node, "Movie")) {
+    action.kind = CT_Action::Kind::Movie;
+    action.resource_id = attr_string(ctx, movie, "ResourceID");
+    action.movie_operator = attr_string(ctx, movie, "Operator");
+  }
+  return action;
+}
+
+void read_actions(const Ctx& ctx, pugi::xml_node parent, std::vector<CT_Action>& out) {
+  const pugi::xml_node actions = child(ctx, parent, "Actions");
+  if (!actions) {
+    return;
+  }
+  const Ctx actions_ctx = child_ctx(ctx, "Actions");
+  const std::vector<pugi::xml_node> nodes = children(actions_ctx, actions, "Action");
+  for (std::size_t index = 0; index < nodes.size(); ++index) {
+    out.push_back(read_action(child_ctx(actions_ctx, "Action", index + 1), nodes[index]));
+  }
+}
+
+CT_Clip read_clip(const Ctx& ctx, pugi::xml_node node) {
+  CT_Clip clip;
+  const std::vector<pugi::xml_node> areas = children(ctx, node, "Area");
+  for (std::size_t index = 0; index < areas.size(); ++index) {
+    const Ctx area_ctx = child_ctx(ctx, "Area", index + 1);
+    ClipArea area;
+    area.draw_param = attr_string(area_ctx, areas[index], "DrawParam");
+    area.ctm = attr_matrix(area_ctx, areas[index], "CTM");
+    if (const pugi::xml_node path_object = child(area_ctx, areas[index], "PathObject")) {
+      // What documents carry; the schema spells it Path.
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Legacy, area_ctx.path,
+                             "the schema names a clip's path Path, not PathObject");
+      }
+      area.content = read_path_object(child_ctx(area_ctx, "PathObject"), path_object);
+    } else if (const pugi::xml_node path = child(area_ctx, areas[index], "Path")) {
+      area.content = read_path_object(child_ctx(area_ctx, "Path"), path);
+    } else if (const pugi::xml_node text = child(area_ctx, areas[index], "Text")) {
+      area.content = read_ct_text(child_ctx(area_ctx, "Text"), text);
+    } else if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Warning, area_ctx.path,
+                           "a clip area holds no path or text");
+    }
+    clip.areas.push_back(std::move(area));
+  }
+  return clip;
+}
+
+void read_clips(const Ctx& ctx, pugi::xml_node parent, std::vector<CT_Clip>& out) {
+  const pugi::xml_node clips = child(ctx, parent, "Clips");
+  if (!clips) {
+    return;
+  }
+  const Ctx clips_ctx = child_ctx(ctx, "Clips");
+  const std::vector<pugi::xml_node> nodes = children(clips_ctx, clips, "Clip");
+  for (std::size_t index = 0; index < nodes.size(); ++index) {
+    out.push_back(read_clip(child_ctx(clips_ctx, "Clip", index + 1), nodes[index]));
+  }
+}
+
+// CT_Image (表 43).
+Border read_border(const Ctx& ctx, pugi::xml_node node) {
+  Border border;
+  border.line_width = attr_real(ctx, node, "LineWidth").value_or(border.line_width);
+  border.horizonal_corner_radius =
+      attr_real(ctx, node, "HorizonalCornerRadius").value_or(0.0f);
+  border.vertical_corner_radius = attr_real(ctx, node, "VerticalCornerRadius").value_or(0.0f);
+  border.dash_offset = attr_real(ctx, node, "DashOffset").value_or(0.0f);
+  border.dash_pattern = attr_array(ctx, node, "DashPattern");
+  border.color = read_color_child(ctx, node, "BorderColor");
+  return border;
+}
+
+}  // namespace
+
+CT_Text read_ct_text(const Ctx& ctx, pugi::xml_node node) {
+  CT_Text text;
+  static_cast<CT_GraphicUnit&>(text) = read_graphic_unit(ctx, node);
+  text.font = require_string(ctx, node, "Font");
+  if (const std::optional<float> size = require_real(ctx, node, "Size")) {
+    text.size = *size;
+  }
+  text.stroke = attr_bool(ctx, node, "Stroke");
+  text.fill = attr_bool(ctx, node, "Fill");
+  if (const std::optional<float> hscale = attr_real(ctx, node, "HScale")) {
+    text.hscale = *hscale;
+  }
+  if (const std::optional<int> direction = attr_int(ctx, node, "ReadDirection")) {
+    text.read_direction = *direction;
+  }
+  if (const std::optional<int> direction = attr_int(ctx, node, "CharDirection")) {
+    text.char_direction = *direction;
+  }
+  if (const std::optional<int> weight = attr_int(ctx, node, "Weight")) {
+    text.weight = *weight;
+  }
+  if (const std::optional<bool> italic = attr_bool(ctx, node, "Italic")) {
+    text.italic = *italic;
+  }
+  read_actions(ctx, node, text.actions);
+  read_clips(ctx, node, text.clips);
+
+  // The schema groups each TextCode's CGTransform entries immediately before that code, so the
+  // transforms read so far belong to the code that follows them.
+  std::vector<CT_CGTransform> pending;
+  for (pugi::xml_node child_node = node.first_child(); child_node;
+       child_node = child_node.next_sibling()) {
+    if (!is_ofd_element(child_node, xml::local_name(child_node))) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child_node);
+    const Ctx child_context = child_ctx(ctx, local);
+    if (local == "FillColor") {
+      text.fill_color = read_color(child_context, child_node);
+    } else if (local == "StrokeColor") {
+      text.stroke_color = read_color(child_context, child_node);
+    } else if (local == "CGTransform") {
+      if (std::optional<CT_CGTransform> transform =
+              read_transform(child_context, child_node)) {
+        pending.push_back(std::move(*transform));
+      }
+    } else if (local == "TextCode") {
+      for (CT_CGTransform& transform : pending) {
+        transform.code_index = static_cast<int>(text.codes.size());
+        text.transforms.push_back(std::move(transform));
+      }
+      pending.clear();
+      text.codes.push_back(read_text_code(child_context, child_node));
+    }
+  }
+  return text;
+}
+
+TextObject read_text_object(const Ctx& ctx, pugi::xml_node node) {
+  TextObject object;
+  static_cast<CT_Text&>(object) = read_ct_text(ctx, node);
+  object.id = attr_string(ctx, node, "ID");
+  object.has_boundary = raw_attr(ctx, node, "Boundary").has_value();
+  return object;
+}
+
+PathObject read_path_object(const Ctx& ctx, pugi::xml_node node) {
+  PathObject object;
+  static_cast<CT_GraphicUnit&>(object) = read_graphic_unit(ctx, node);
+  object.stroke = attr_bool(ctx, node, "Stroke");
+  object.fill = attr_bool(ctx, node, "Fill");
+  if (const std::optional<std::string> rule = attr_string(ctx, node, "Rule")) {
+    if (*rule == "Even-Odd") {
+      object.rule = FillRule::EvenOdd;
+    } else if (*rule == "NonZero") {
+      object.rule = FillRule::NonZero;
+    } else if (*rule == "EvenOdd") {
+      // Close enough to the schema's "Even-Odd" that user generators write it this way.
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Legacy, ctx.path + "@Rule",
+                             "the schema spells this rule Even-Odd");
+      }
+      object.rule = FillRule::EvenOdd;
+    } else if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@Rule",
+                           "\"" + *rule + "\" is not a fill rule");
+    }
+  }
+  object.stroke_color = read_color_child(ctx, node, "StrokeColor");
+  object.fill_color = read_color_child(ctx, node, "FillColor");
+  // The schema writes the outline in an AbbreviatedData element; the `Data` attribute is what some
+  // generators write instead.
+  if (const pugi::xml_node data = child(ctx, node, "AbbreviatedData")) {
+    object.abbreviated_data = element_text(child_ctx(ctx, "AbbreviatedData"), data);
+  } else if (const std::optional<std::string> attribute_data = attr_string(ctx, node, "Data")) {
+    if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Legacy, ctx.path + "@Data",
+                           "the standard writes the outline as an AbbreviatedData element");
+    }
+    object.abbreviated_data = *attribute_data;
+  }
+  read_actions(ctx, node, object.actions);
+  read_clips(ctx, node, object.clips);
+  object.id = attr_string(ctx, node, "ID");
+  object.has_boundary = raw_attr(ctx, node, "Boundary").has_value();
+  return object;
+}
+
+ImageObject read_image_object(const Ctx& ctx, pugi::xml_node node) {
+  ImageObject object;
+  static_cast<CT_GraphicUnit&>(object) = read_graphic_unit(ctx, node);
+  object.resource_id = require_string(ctx, node, "ResourceID");
+  object.substitution = attr_string(ctx, node, "Substitution");
+  object.image_mask = attr_string(ctx, node, "ImageMask");
+  if (const pugi::xml_node border = child(ctx, node, "Border")) {
+    object.border = read_border(child_ctx(ctx, "Border"), border);
+  }
+  read_actions(ctx, node, object.actions);
+  read_clips(ctx, node, object.clips);
+  object.id = attr_string(ctx, node, "ID");
+  object.has_boundary = raw_attr(ctx, node, "Boundary").has_value();
+  return object;
+}
+
+namespace {
+
+// CT_Pattern (8.3.3). CellContent is a page block of its own.
+std::shared_ptr<CT_Pattern> read_pattern(const Ctx& ctx, pugi::xml_node node) {
+  auto pattern = std::make_shared<CT_Pattern>();
+  pattern->width = require_real(ctx, node, "Width").value_or(0.0f);
+  pattern->height = require_real(ctx, node, "Height").value_or(0.0f);
+  pattern->x_step = attr_real(ctx, node, "XStep");
+  pattern->y_step = attr_real(ctx, node, "YStep");
+  if (const std::optional<ReflectMethod> reflect = read_enum<ReflectMethod>(
+          ctx, node, "ReflectMethod", "Normal, Row, Column, RowAndColumn", reflect_method_of)) {
+    pattern->reflect_method = *reflect;
+  }
+  if (const std::optional<RelativeTo> relative = read_enum<RelativeTo>(
+          ctx, node, "RelativeTo", "Page, Object", relative_to_of)) {
+    pattern->relative_to = *relative;
+  }
+  pattern->ctm = attr_matrix(ctx, node, "CTM");
+  pattern->thumbnail = attr_string(ctx, node, "Thumbnail");
+  pattern->cell_content = std::make_shared<CT_PageBlock>();
+  if (const pugi::xml_node cell = child(ctx, node, "CellContent")) {
+    read_page_objects(child_ctx(ctx, "CellContent"), cell, pattern->cell_content->objects, 0);
+  }
+  return pattern;
+}
+
+}  // namespace
+
+// The pattern a colour names is read here rather than in read_color, because it needs the page
+// block's parser; a colour with a Pattern child keeps the pattern and its own solid fallback.
+void read_color_pattern(const Ctx& ctx, pugi::xml_node color_node, CT_Color& color) {
+  if (const pugi::xml_node pattern = child(ctx, color_node, "Pattern")) {
+    color.pattern = read_pattern(child_ctx(ctx, "Pattern"), pattern);
+  }
+}
+
+namespace {
+
+void read_objects_into(const Ctx& ctx, pugi::xml_node parent, std::vector<PageObject>& objects,
+                       int depth);
+
+}  // namespace
+
+PageBlock read_page_block(const Ctx& ctx, pugi::xml_node node, int depth) {
+  PageBlock block;
+  block.id = attr_string(ctx, node, "ID");
+  // CT_PageBlock carries no Boundary (表 16); a generator that writes one means it as a group clip.
+  if (const std::optional<BBox> boundary = attr_box(ctx, node, "Boundary")) {
+    if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Legacy, ctx.path + "@Boundary",
+                           "the schema gives a PageBlock no Boundary");
+    }
+    block.boundary = *boundary;
+  }
+  if (before_limit(ctx, depth)) {
+    read_objects_into(ctx, node, block.objects, depth + 1);
+  }
+  return block;
+}
+
+CompositeObject read_composite_object(const Ctx& ctx, pugi::xml_node node, int depth) {
+  CompositeObject composite;
+  static_cast<CT_GraphicUnit&>(composite) = read_graphic_unit(ctx, node);
+  composite.resource_id = require_string(ctx, node, "ResourceID");
+  read_actions(ctx, node, composite.actions);
+  read_clips(ctx, node, composite.clips);
+  composite.id = attr_string(ctx, node, "ID");
+  composite.has_boundary = raw_attr(ctx, node, "Boundary").has_value();
+  if (before_limit(ctx, depth)) {
+    read_objects_into(ctx, node, composite.inline_objects, depth + 1);
+  }
+  return composite;
+}
+
+namespace {
+
+void read_objects_into(const Ctx& ctx, pugi::xml_node parent, std::vector<PageObject>& objects,
+                       int depth) {
+  for (pugi::xml_node child_node = parent.first_child(); child_node;
+       child_node = child_node.next_sibling()) {
+    if (child_node.type() != pugi::node_element) {
+      continue;
+    }
+    if (!xml::is_ofd_namespace(xml::ns_uri(child_node))) {
+      // A foreign-namespace element is not OFD content; it is not this layer's to judge.
+      continue;
+    }
+    const std::string_view local = xml::local_name(child_node);
+    const Ctx child_context = child_ctx(ctx, local);
+    if (local == "TextObject") {
+      objects.emplace_back(read_text_object(child_context, child_node));
+    } else if (local == "PathObject") {
+      objects.emplace_back(read_path_object(child_context, child_node));
+    } else if (local == "ImageObject") {
+      objects.emplace_back(read_image_object(child_context, child_node));
+    } else if (local == "CompositeObject") {
+      objects.emplace_back(
+          std::make_shared<CompositeObject>(read_composite_object(child_context, child_node, depth)));
+    } else if (local == "PageBlock") {
+      objects.emplace_back(
+          std::make_shared<PageBlock>(read_page_block(child_context, child_node, depth)));
+    } else {
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Warning, child_context.path,
+                             "an element this model has no object for is skipped");
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void read_page_objects(const Ctx& ctx, pugi::xml_node parent, std::vector<PageObject>& objects,
+                       int depth) {
+  read_objects_into(ctx, parent, objects, depth);
+}
+
+namespace {
+
+// CT_PageArea (表 4).
+CT_PageArea read_page_area(const Ctx& ctx, pugi::xml_node node) {
+  CT_PageArea area;
+  const pugi::xml_node physical = child(ctx, node, "PhysicalBox");
+  if (physical) {
+    if (const std::optional<BBox> box = parse_box_text(
+            ctx, child_ctx(ctx, "PhysicalBox").path, element_text(ctx, physical))) {
+      area.physical_box = *box;
+    }
+  } else {
+    if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
+                           "a page area needs a PhysicalBox");
+    }
+  }
+  if (const pugi::xml_node box = child(ctx, node, "ApplicationBox")) {
+    area.application_box =
+        parse_box_text(ctx, child_ctx(ctx, "ApplicationBox").path, element_text(ctx, box));
+  }
+  if (const pugi::xml_node box = child(ctx, node, "ContentBox")) {
+    area.content_box =
+        parse_box_text(ctx, child_ctx(ctx, "ContentBox").path, element_text(ctx, box));
+  }
+  if (const pugi::xml_node box = child(ctx, node, "BleedBox")) {
+    area.bleed_box = parse_box_text(ctx, child_ctx(ctx, "BleedBox").path, element_text(ctx, box));
+  }
+  return area;
+}
+
+// The layers of a page, in document order. The schema puts them under `Content`, and the documents
+// in the wild also group them in `PageBlock`s -- which is why the walk descends through a block
+// and carries its Boundary as the layer's clip.
+void collect_layers(const Ctx& ctx, pugi::xml_node parent, std::optional<BBox> block_boundary,
+                    Page& page, int depth) {
+  for (pugi::xml_node child_node = parent.first_child(); child_node;
+       child_node = child_node.next_sibling()) {
+    if (child_node.type() != pugi::node_element ||
+        !xml::is_ofd_namespace(xml::ns_uri(child_node))) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child_node);
+    const Ctx child_context = child_ctx(ctx, local);
+    if (local == "Layer") {
+      Layer layer;
+      if (const std::optional<std::string> type = attr_string(child_context, child_node, "Type")) {
+        if (const std::optional<LayerType> parsed =
+                layer_type_of(*type)) {
+          layer.type = *parsed;
+        } else if (child_context.diagnostics != nullptr) {
+          child_context.diagnostics->add(Diagnostic::Severity::Warning,
+                                         child_context.path + "@Type",
+                                         "\"" + *type + "\" is not a layer type");
+        }
+      }
+      layer.id = attr_string(child_context, child_node, "ID");
+      layer.draw_param = attr_string(child_context, child_node, "DrawParam");
+      layer.block_boundary = block_boundary;
+      if (before_limit(child_context, depth)) {
+        read_objects_into(child_context, child_node, layer.objects, depth + 1);
+      }
+      page.layers.push_back(std::move(layer));
+      continue;
+    }
+    if (local == "Actions" || local == "Area" || local == "Template" || local == "PageRes") {
+      continue;
+    }
+    // Another container -- `Content`, a `PageBlock`, or an element from a later revision: descend.
+    std::optional<BBox> boundary = block_boundary;
+    if (local == "PageBlock") {
+      boundary = attr_box(child_context, child_node, "Boundary");
+    }
+    if (before_limit(child_context, depth)) {
+      collect_layers(child_context, child_node, boundary, page, depth + 1);
+    }
+  }
+}
+
+bool is_page_root(pugi::xml_node root) {
+  return root.type() == pugi::node_element &&
+         xml::is_ofd_namespace(xml::ns_uri(root)) && xml::local_name(root) == "Page";
+}
+
+}  // namespace
+
+Page parse_page(const Ctx& ctx, pugi::xml_node root) {
+  if (!is_page_root(root)) {
+    throw SchemaError("ofd schema: root is not an ofd:Page element");
+  }
+  Page page;
+  for (pugi::xml_node child_node = root.first_child(); child_node;
+       child_node = child_node.next_sibling()) {
+    if (child_node.type() != pugi::node_element ||
+        !xml::is_ofd_namespace(xml::ns_uri(child_node))) {
+      continue;
+    }
+    const std::string_view local = xml::local_name(child_node);
+    const Ctx child_context = child_ctx(ctx, local);
+    if (local == "Template") {
+      PageTemplateRef reference;
+      reference.template_id = require_string(child_context, child_node, "TemplateID").value_or("");
+      if (reference.template_id.empty()) {
+        continue;
+      }
+      if (const std::optional<std::string> z_order =
+              attr_string(child_context, child_node, "ZOrder")) {
+        if (*z_order == "Foreground") {
+          reference.z_order = TemplateOrder::Foreground;
+        } else if (*z_order == "Background") {
+          reference.z_order = TemplateOrder::Background;
+        } else {
+          // `ZOrder` accepts Background and Foreground only (表 12); "Body" is what a generator
+          // writes for the template that paints with the body.
+          if (child_context.diagnostics != nullptr) {
+            child_context.diagnostics->add(Diagnostic::Severity::Legacy,
+                                           child_context.path + "@ZOrder",
+                                           "\"" + *z_order + "\" is read as Background");
+          }
+        }
+      }
+      page.templates.push_back(std::move(reference));
+    } else if (local == "PageRes") {
+      const std::string entry = element_text(child_context, child_node);
+      if (!entry.empty()) {
+        page.page_res.push_back(entry);
+      }
+    } else if (local == "Area") {
+      page.area = read_page_area(child_context, child_node);
+    } else if (local == "Content") {
+      collect_layers(child_context, child_node, std::nullopt, page, 0);
+    } else if (local == "Actions") {
+      const std::vector<pugi::xml_node> nodes = children(child_context, child_node, "Action");
+      for (std::size_t index = 0; index < nodes.size(); ++index) {
+        page.actions.push_back(read_action(child_ctx(child_context, "Action", index + 1),
+                                           nodes[index]));
+      }
+    }
+  }
+  return page;
+}
+
+Page parse_page(pugi::xml_node root, Diagnostics* diagnostics) {
+  if (!is_page_root(root)) {
+    throw SchemaError("ofd schema: root is not an ofd:Page element");
+  }
+  Ctx ctx;
+  ctx.diagnostics = diagnostics;
+  ctx.path = "Page";
+  return parse_page(ctx, root);
 }
 
 }  // namespace ofd::schema

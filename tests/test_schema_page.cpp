@@ -173,3 +173,217 @@ TEST(schema_page_graphic_unit_reports_an_unreadable_cap) {
   CHECK(!unit.cap.has_value());
   CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
 }
+
+TEST(schema_page_parses_text_object_with_codes_and_transforms) {
+  Fixture f(std::string("<ofd:TextObject ") + std::string(kNs) +
+            " ID=\"6\" Font=\"10\" Size=\"3.5\" Boundary=\"1 2 3 4\" Weight=\"700\""
+            " Italic=\"true\" ReadDirection=\"1\" CharDirection=\"90\" HScale=\"0.8\""
+            " Stroke=\"true\" Fill=\"false\">"
+            "<ofd:CGTransform CodePosition=\"1\" CodeCount=\"3\" GlyphCount=\"1\">"
+            "<ofd:Glyphs>511</ofd:Glyphs></ofd:CGTransform>"
+            "<ofd:TextCode X=\"0\" Y=\"2.7\" DeltaX=\"1 2\">abc</ofd:TextCode>"
+            "</ofd:TextObject>");
+  const ofd::schema::TextObject text = ofd::schema::read_text_object(f.ctx, f.node);
+  REQUIRE(text.id.has_value());
+  CHECK_EQ(*text.id, std::string("6"));
+  REQUIRE(text.font.has_value());
+  CHECK_EQ(*text.font, std::string("10"));
+  CHECK_EQ(text.size, 3.5f);
+  CHECK(text.has_boundary);
+  CHECK_EQ(text.boundary.w, 3.0f);
+  CHECK_EQ(text.weight, 700);
+  CHECK(text.italic);
+  CHECK_EQ(text.read_direction, 1);
+  CHECK_EQ(text.char_direction, 90);
+  CHECK_EQ(text.hscale, 0.8f);
+  CHECK_EQ(text.stroke.value_or(false), true);
+  CHECK_EQ(text.fill.value_or(true), false);
+  REQUIRE(text.transforms.size() == 1u);
+  CHECK_EQ(text.transforms[0].glyphs.size(), 1u);
+  CHECK_EQ(text.transforms[0].glyphs[0], 511);
+  CHECK_EQ(text.transforms[0].code_index, 0);
+  REQUIRE(text.codes.size() == 1u);
+  CHECK_EQ(text.codes[0].text, std::string("abc"));
+  REQUIRE(text.codes[0].delta_x.has_value());
+  CHECK_EQ((*text.codes[0].delta_x)[1], 2.0f);
+  CHECK(f.diagnostics.empty());
+}
+
+TEST(schema_page_parses_path_object_with_abbreviated_data) {
+  Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) +
+            " ID=\"7\" Boundary=\"0 0 5 5\" Fill=\"true\">"
+            "<ofd:FillColor Value=\"0 128 0\"/>"
+            "<ofd:AbbreviatedData>M 0 0 L 1 1</ofd:AbbreviatedData></ofd:PathObject>");
+  const ofd::schema::PathObject path = ofd::schema::read_path_object(f.ctx, f.node);
+  CHECK_EQ(path.abbreviated_data, std::string("M 0 0 L 1 1"));
+  CHECK_EQ(path.fill.value_or(false), true);
+  CHECK(!path.stroke.has_value());
+  REQUIRE(path.fill_color.has_value());
+  REQUIRE(path.fill_color->value.has_value());
+  CHECK_EQ((*path.fill_color->value)[1], 128.0f);
+  CHECK(f.diagnostics.empty());
+}
+
+TEST(schema_page_path_reads_the_data_attribute_as_legacy) {
+  Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) + " Data=\"M 0 0 L 1 1\"/>");
+  const ofd::schema::PathObject path = ofd::schema::read_path_object(f.ctx, f.node);
+  CHECK_EQ(path.abbreviated_data, std::string("M 0 0 L 1 1"));
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 1u);
+}
+
+TEST(schema_page_parses_image_object_with_border) {
+  Fixture f(std::string("<ofd:ImageObject ") + std::string(kNs) +
+            " ID=\"8\" Boundary=\"0 0 4 4\" ResourceID=\"3\" Substitution=\"4\" ImageMask=\"5\">"
+            "<ofd:Border LineWidth=\"0.5\" HorizonalCornerRadius=\"1\">"
+            "<ofd:BorderColor Value=\"255 0 0\"/></ofd:Border></ofd:ImageObject>");
+  const ofd::schema::ImageObject image = ofd::schema::read_image_object(f.ctx, f.node);
+  REQUIRE(image.resource_id.has_value());
+  CHECK_EQ(*image.resource_id, std::string("3"));
+  REQUIRE(image.substitution.has_value());
+  CHECK_EQ(*image.substitution, std::string("4"));
+  REQUIRE(image.image_mask.has_value());
+  CHECK_EQ(*image.image_mask, std::string("5"));
+  REQUIRE(image.border.has_value());
+  CHECK_EQ(image.border->line_width, 0.5f);
+  CHECK_EQ(image.border->horizonal_corner_radius, 1.0f);
+  REQUIRE(image.border->color.has_value());
+  REQUIRE(image.border->color->value.has_value());
+  CHECK_EQ((*image.border->color->value)[0], 255.0f);
+}
+
+TEST(schema_page_reads_a_composite_inline_and_its_resource_id) {
+  Fixture f(std::string("<ofd:CompositeObject ") + std::string(kNs) +
+            " ID=\"9\" Boundary=\"0 0 10 10\" ResourceID=\"12\">"
+            "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"3\" Boundary=\"0 0 5 5\">"
+            "<ofd:TextCode X=\"0\" Y=\"2\">A</ofd:TextCode></ofd:TextObject>"
+            "</ofd:CompositeObject>");
+  const ofd::schema::CompositeObject composite =
+      ofd::schema::read_composite_object(f.ctx, f.node);
+  REQUIRE(composite.resource_id.has_value());
+  CHECK_EQ(*composite.resource_id, std::string("12"));
+  REQUIRE(composite.inline_objects.size() == 1u);
+  CHECK(std::holds_alternative<ofd::schema::TextObject>(composite.inline_objects[0]));
+}
+
+TEST(schema_page_parses_clip_areas_as_pathobject_text_and_legacy_path) {
+  Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) + " Boundary=\"0 0 9 9\">"
+            "<ofd:Clips><ofd:Clip>"
+            "<ofd:Area CTM=\"1 0 0 1 2 2\"><ofd:PathObject Boundary=\"0 0 5 5\""
+            " Data=\"M 0 0 L 5 5\"/></ofd:Area>"
+            "<ofd:Area><ofd:Text Font=\"1\" Size=\"3\" Boundary=\"0 0 5 5\">"
+            "<ofd:TextCode X=\"0\" Y=\"2\">A</ofd:TextCode></ofd:Text></ofd:Area>"
+            "</ofd:Clip></ofd:Clips></ofd:PathObject>");
+  const ofd::schema::PathObject path = ofd::schema::read_path_object(f.ctx, f.node);
+  REQUIRE(path.clips.size() == 1u);
+  REQUIRE(path.clips[0].areas.size() == 2u);
+  CHECK(std::holds_alternative<ofd::schema::PathObject>(path.clips[0].areas[0].content));
+  CHECK(std::holds_alternative<ofd::schema::CT_Text>(path.clips[0].areas[1].content));
+  REQUIRE(path.clips[0].areas[0].ctm.has_value());
+  CHECK_EQ(path.clips[0].areas[0].ctm->e, 2.0f);
+  // Two legacy spellings here: PathObject is the documents' spelling (the schema names it Path),
+  // and the area's path writes its outline as Data.
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 2u);
+
+  Fixture standard(std::string("<ofd:PathObject ") + std::string(kNs) + " Boundary=\"0 0 9 9\">"
+                   "<ofd:Clips><ofd:Clip><ofd:Area><ofd:Path Boundary=\"0 0 5 5\""
+                   " Data=\"M 0 0 L 5 5\"/></ofd:Area></ofd:Clip></ofd:Clips>"
+                   "</ofd:PathObject>");
+  const ofd::schema::PathObject path2 = ofd::schema::read_path_object(standard.ctx, standard.node);
+  REQUIRE(path2.clips.size() == 1u);
+  REQUIRE(path2.clips[0].areas.size() == 1u);
+  CHECK(std::holds_alternative<ofd::schema::PathObject>(path2.clips[0].areas[0].content));
+  CHECK_EQ(standard.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 1u);
+}
+
+TEST(schema_page_layer_keeps_its_type_and_draw_param) {
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Content>"
+            "<ofd:Layer ID=\"1\" Type=\"Background\" DrawParam=\"2\">"
+            "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/></ofd:Layer>"
+            "</ofd:Content></ofd:Page>");
+  const ofd::schema::Page page = ofd::schema::parse_page(f.ctx, f.node);
+  REQUIRE(page.layers.size() == 1u);
+  const ofd::schema::Layer& layer = page.layers[0];
+  CHECK(layer.type == ofd::schema::LayerType::Background);
+  REQUIRE(layer.id.has_value());
+  CHECK_EQ(*layer.id, std::string("1"));
+  REQUIRE(layer.draw_param.has_value());
+  CHECK_EQ(*layer.draw_param, std::string("2"));
+  REQUIRE(layer.objects.size() == 1u);
+  CHECK(!layer.block_boundary.has_value());
+}
+
+TEST(schema_page_parses_nested_page_blocks) {
+  Fixture f(std::string("<ofd:Layer ") + std::string(kNs) + ">"
+            "<ofd:PageBlock ID=\"3\"><ofd:PageBlock ID=\"4\">"
+            "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\"/></ofd:PageBlock>"
+            "</ofd:PageBlock></ofd:Layer>");
+  const ofd::schema::PageBlock block = ofd::schema::read_page_block(f.ctx, f.node.first_child());
+  REQUIRE(block.objects.size() == 1u);
+  const auto* inner = std::get_if<std::shared_ptr<ofd::schema::PageBlock>>(&block.objects[0]);
+  REQUIRE(inner != nullptr);
+  REQUIRE((*inner)->objects.size() == 1u);
+  const auto* path =
+      std::get_if<ofd::schema::PathObject>(&(*inner)->objects[0]);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->id.has_value());
+  CHECK_EQ(*path->id, std::string("5"));
+}
+
+TEST(schema_page_reads_page_area_as_x_y_w_h) {
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Area>"
+            "<ofd:PhysicalBox>10 20 100 50</ofd:PhysicalBox>"
+            "<ofd:ContentBox>0 0 1 1</ofd:ContentBox></ofd:Area></ofd:Page>");
+  const ofd::schema::Page page = ofd::schema::parse_page(f.ctx, f.node);
+  REQUIRE(page.area.has_value());
+  CHECK_EQ(page.area->physical_box.x, 10.0f);
+  CHECK_EQ(page.area->physical_box.y, 20.0f);
+  CHECK_EQ(page.area->physical_box.w, 100.0f);
+  CHECK_EQ(page.area->physical_box.h, 50.0f);
+  REQUIRE(page.area->content_box.has_value());
+  CHECK_EQ(page.area->content_box->w, 1.0f);
+}
+
+TEST(schema_page_reads_template_references_and_zorder_body_as_legacy) {
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + ">"
+            "<ofd:Template TemplateID=\"2\" ZOrder=\"Foreground\"/>"
+            "<ofd:Template TemplateID=\"3\" ZOrder=\"Body\"/>"
+            "<ofd:Template TemplateID=\"4\"/></ofd:Page>");
+  const ofd::schema::Page page = ofd::schema::parse_page(f.ctx, f.node);
+  REQUIRE(page.templates.size() == 3u);
+  CHECK_EQ(page.templates[0].template_id, std::string("2"));
+  CHECK(page.templates[0].z_order == ofd::schema::TemplateOrder::Foreground);
+  CHECK(page.templates[1].z_order == ofd::schema::TemplateOrder::Background);
+  CHECK(page.templates[2].z_order == ofd::schema::TemplateOrder::Background);
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 1u);
+}
+
+TEST(schema_page_rejects_wrong_root) {
+  Fixture f(std::string("<ofd:Res ") + std::string(kNs) + "/>");
+  CHECK(ofd::test::throws<ofd::schema::SchemaError>(
+      [&] { (void)ofd::schema::parse_page(f.ctx, f.node); }));
+}
+
+TEST(schema_page_keeps_unknown_objects_as_a_warning) {
+  Fixture f(std::string("<ofd:Layer ") + std::string(kNs) + ">"
+            "<ofd:UnknownObject/><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/>"
+            "</ofd:Layer>");
+  const ofd::schema::PageBlock block = ofd::schema::read_page_block(f.ctx, f.node);
+  REQUIRE(block.objects.size() == 1u);
+  CHECK(std::holds_alternative<ofd::schema::PathObject>(block.objects[0]));
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
+  CHECK(f.diagnostics.entries().front().path.find("UnknownObject") != std::string::npos);
+}
+
+TEST(schema_page_reads_the_pattern_a_colour_names) {
+  Fixture f(std::string("<ofd:FillColor ") + std::string(kNs) +
+            "><ofd:Pattern Width=\"4\" Height=\"2\" XStep=\"4\" YStep=\"2\">"
+            "<ofd:CellContent><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/></ofd:CellContent>"
+            "</ofd:Pattern></ofd:FillColor>");
+  const ofd::schema::CT_Color color = ofd::schema::read_color(f.ctx, f.node);
+  REQUIRE(color.pattern.has_value());
+  CHECK_EQ((*color.pattern)->width, 4.0f);
+  CHECK_EQ((*color.pattern)->height, 2.0f);
+  REQUIRE((*color.pattern)->cell_content != nullptr);
+  CHECK_EQ((*color.pattern)->cell_content->objects.size(), 1u);
+  CHECK(!color.is_solid());
+}
