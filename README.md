@@ -157,8 +157,15 @@ creating the control still hears which backend paints its pages. The OFDVIEW_BAC
 variable (`direct2d` or `gdiplus`) replaces the choice for AUTO only, for a test run or a diagnosis
 in the field; it is not a switch either, since it is read when the control is created.
 
-A backend that fails for good -- the device is gone and cannot be rebuilt, or the surface cannot be
-made again -- is reported like any other failure that has no status to return it from: an
+The Direct2D side is written against the 1.0 render targets: the window is an
+`ID2D1HwndRenderTarget`, a page is exported through an `ID2D1WicBitmapRenderTarget` over a WIC
+bitmap, and nothing in this project creates a Direct3D device or a DXGI swap chain. So neither
+`ofdview_demo.exe` nor `ofdview_tests.exe` imports `d3d11.dll` or `dxgi.dll` -- the test suite
+asserts that against the executables' own import tables. What `d2d1.dll` does inside itself is
+Microsoft's business; the requirement here is that this project does not depend on Direct3D.
+
+A backend that fails for good -- the surface is gone and cannot be rebuilt, or it cannot be made
+again -- is reported like any other failure that has no status to return it from: an
 `OFD_EVENT_ERROR`. There is no way to move a control to the other backend, and that is deliberate:
 the answer is to destroy the control and create another one that names the backend to use instead.
 
@@ -292,12 +299,13 @@ These are deliberate for this version, not gaps to be discovered later:
 - The backend is fixed when the control is created: there is no switching one for another
   afterwards, and the two do not paint identical pixels (see "Render backends"). A GDI+ page is
   assembled from one `DrawString` per character, which is exact and more calls than DirectWrite.
-  Measured on the machine this was developed on (Release, twenty runs): exporting one dense page of
-  a 4 MB invoice -- `set OFDVIEW_BACKEND=gdiplus && ofdview_demo.exe --export-png <file> <out.png> 40`
-  -- took about 104 ms per run; the same loop through Direct2D took about 195 ms. Both numbers
-  include process start, device creation and PNG encoding, so they say more about start-up than
-  about the page: what they establish is that a GDI+ export is not slower in practice, not that its
-  per-character drawing is cheap.
+  Measured on the machine this was developed on (Release, twenty runs of
+  `ofdview_demo.exe --backend <kind> --export-png fapiao.ofd <out.png>`): a GDI+ export took a
+  median of 107 ms per run and a Direct2D one 159 ms. Both numbers include process start, backend
+  creation and PNG encoding, so they say more about start-up than about the page. Direct2D's
+  export is the slower one because it is software rendering by construction: a page is rasterised
+  into a WIC bitmap, which is also what makes it readable without a staging copy. Drawing to the
+  window is still hardware-accelerated wherever Direct2D finds a device for the window target.
 - The control has no UI of its own beyond the pages: no toolbar, menu or scrollbars; the
   wheel, the page keys and the host's own controls are the navigation.
 - A `PathObject` that names no colour is stroked in the default black ink, which is what
@@ -325,7 +333,7 @@ These are deliberate for this version, not gaps to be discovered later:
 ```
 include/ofdview/    the public C API (ofdview.h) and the C++ wrapper (ofdview.hpp)
 src/ofd/            platform-independent OFD model, ZIP/DEFLATE, XML, layout
-src/render/         the backends: Direct2D (device, renderer, fonts, images) and GDI+
+src/render/         the backends: Direct2D (factory, target, renderer, fonts, images) and GDI+
 src/view/           the control: window, input, scrolling, painting
 src/api/            the C API implementation: the exception-free boundary
 demo/               the Win32 demo host
@@ -345,7 +353,7 @@ TEST(my_case) {
 }
 ```
 
-A case that asserts on Direct2D's own device, swap chain or font provider -- things the `Backend`
+A case that asserts on Direct2D's own render target or font provider -- things the `Backend`
 interface deliberately does not expose -- is declared with `TEST_REQUIRES_BACKEND(Direct2D, name)`
 instead: it runs in the Direct2D entry and is skipped, and counted, in the GDI+ one. Everything
 else runs under both, so a new case should reach the control through the `Backend` interface unless

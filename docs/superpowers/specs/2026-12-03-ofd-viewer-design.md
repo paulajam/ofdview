@@ -166,6 +166,9 @@ tests/         自研极简测试框架 + 测试 + 合成 OFD 夹具
   设备丢失（`D2DERR_RECREATE_TARGET` / `DXGI_ERROR_DEVICE_REMOVED` / `RESET`）时整组设备对象
   重建并重画一帧。离屏用同一个 context 上的 `D2D1_BITMAP_OPTIONS_TARGET` 位图，再复制到
   `CPU_READ` 位图读回，用于 `render_to_bitmap` 与像素测试 —— 不用 WIC 的位图渲染目标。
+  > **2026-12-05 修订**：本节已作废。D2D 后端退回 1.0 渲染目标（窗口 `ID2D1HwndRenderTarget`、
+  > 导出 `ID2D1WicBitmapRenderTarget`），工程不再链接或调用 D3D11/DXGI。见
+  > `2026-12-05-d2d-1-0-render-targets-design.md`。
 - 图像：WIC 解码到 `IWICFormatConverter → 32bppPBGRA`，按 `ResourceID` 缓存（LRU，上限 64 MB）。
 
 ### 6.4 控件与 API

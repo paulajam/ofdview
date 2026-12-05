@@ -274,3 +274,21 @@ docs/.../2026-12-03-ofd-viewer-design.md   D2D 路线描述加修订说明
 4. README（Dependencies / Render backends / 性能）与
    `docs/superpowers/specs/2026-12-03-ofd-viewer-design.md` 的 D2D 描述同步；本设计文档一起提交。
 5. 真样张（`fapiao.ofd`、Foxit 手册）在 direct2d 后端下人工比对，与改前一致。
+
+## 13. 实现状态（2026-12-05）
+
+已实现并验证：`D2dFactory` 取代 `D2dDevice`；窗口 `ID2D1HwndRenderTarget`、导出
+`ID2D1WicBitmapRenderTarget`；`ImageCache` 解码一次 + `set_target` 换 target 丢 bitmap；渲染器只认
+`ID2D1Factory` + `ID2D1RenderTarget`；`d3d11`/`dxgi` 从链接表消失；`tests/test_no_d3d_imports.cpp`
+成了常驻守卫。
+
+与设计的两处偏离（都记在实现记录里）：`make_wic_target` 返回一个带 `IWICBitmap` 的 `WicTarget`
+结构体而不是裸 `ComPtr<ID2D1RenderTarget>`（target 写进那张位图，位图必须活得一样久）；`set_rebuild_failure_for_testing`
+只覆盖 `reset_document()`，`create()` 侧的 AUTO 回退仍由既有的 probe 缝覆盖。
+
+实测（Release，各 20 次，`--export-png fapiao.ofd`）：Direct2D 中位 159 ms，GDI+ 中位 107 ms；
+两个 exe 的导入表都没有 `d3d11.dll` / `dxgi.dll` / `d3d12.dll`。
+
+已知遗留：`gdiplus_glyph_indices_answer_with_the_run_s_own_file` 在整轮全量运行里约有 10-15% 的概率
+失败 3 条断言（`exact_file` / `!fell_back` / `again_exact`）。该 flake 在本次改动之前的基线上同样复现
+（20 次里 2 次），与 Direct2D 后端无关，未在本次修。
