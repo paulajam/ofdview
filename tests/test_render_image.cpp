@@ -12,6 +12,7 @@
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/image_cache.hpp"
+#include "render/image_mask.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -287,4 +288,48 @@ TEST(render_image_mask_of_another_size_is_sampled_nearest) {
   CHECK(matches(bitmap, 13, 21, 0, 0, 255));
   CHECK(matches(bitmap, 21, 13, 255, 255, 255));
   CHECK(matches(bitmap, 21, 21, 255, 255, 255));
+}
+
+TEST(apply_binary_mask_walks_a_bottom_up_picture_the_right_way_round) {
+  // A decoder may hand its rows bottom-up, which a negative stride says: the first row of the
+  // picture is the last one in memory. A mask that took the stride for a length would walk forward
+  // from the last row and clear the wrong pixels -- or leave the buffer.
+  constexpr int kWidth = 2;
+  constexpr int kHeight = 2;
+  constexpr std::ptrdiff_t kStride = -static_cast<std::ptrdiff_t>(kWidth) * 4;
+  std::uint8_t picture[2 * 2 * 4];
+  for (std::uint8_t& byte : picture) {
+    byte = 0x7F;  // an opaque grey in every channel
+  }
+  // The mask keeps its left column and hides its right one, stored bottom-up like the picture: a
+  // negative stride means the rows run backwards from the address the decoder named.
+  std::uint8_t mask[2 * 2 * 4];
+  for (std::uint8_t& byte : mask) {
+    byte = 0xFF;
+  }
+  // The address of the first row is the *last* row of the buffer when the stride is negative.
+  std::uint8_t* const picture_top = picture + (kHeight - 1) * (-kStride);
+  std::uint8_t* const mask_top = mask + (kHeight - 1) * (-kStride);
+  for (int row = 0; row < kHeight; ++row) {
+    std::uint8_t* const mask_row = mask_top + row * kStride;
+    for (int column = 1; column < kWidth; ++column) {
+      std::uint8_t* const pixel = mask_row + column * 4;
+      pixel[0] = 0;
+      pixel[1] = 0;
+      pixel[2] = 0;
+    }
+  }
+
+  ofd::render::PixelView picture_view{picture_top, kWidth, kHeight, kStride};
+  const ofd::render::MaskView mask_view{mask_top, kWidth, kHeight, kStride};
+  REQUIRE(ofd::render::apply_binary_mask(picture_view, mask_view));
+
+  // The left column of both rows is untouched; the right column of both was cleared to transparent
+  // black, whichever way round the rows ran.
+  for (int row = 0; row < kHeight; ++row) {
+    const std::uint8_t* const picture_row = picture_top + row * kStride;
+    CHECK_EQ(static_cast<int>(picture_row[3]), 0x7F);
+    CHECK_EQ(static_cast<int>(picture_row[4 + 3]), 0);
+    CHECK_EQ(static_cast<int>(picture_row[4]), 0);
+  }
 }

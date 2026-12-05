@@ -36,21 +36,15 @@ bool apply_binary_mask(const PixelView& picture, const MaskView& mask) noexcept 
     return false;
   }
 
-  std::uint8_t* const picture_top =
-      picture.stride < 0
-          ? picture.pixels + static_cast<std::ptrdiff_t>(picture.height - 1) * -picture.stride
-          : picture.pixels;
-  const std::uint8_t* const mask_top =
-      mask.stride < 0 ? mask.pixels + static_cast<std::ptrdiff_t>(mask.height - 1) * -mask.stride
-                      : mask.pixels;
-  const std::ptrdiff_t picture_stride = row_step(picture.stride);
-  const std::ptrdiff_t mask_stride = row_step(mask.stride);
-
+  // A row is reached by adding the stride as written, so a decoder that hands its rows bottom-up --
+  // a negative stride -- walks backwards from the address it gave, which is how Direct2D and GDI+
+  // both describe one.
   for (int row = 0; row < picture.height; ++row) {
-    std::uint8_t* const picture_row = picture_top + static_cast<std::ptrdiff_t>(row) * picture_stride;
+    std::uint8_t* const picture_row =
+        picture.pixels + static_cast<std::ptrdiff_t>(row) * picture.stride;
     const std::uint8_t* const mask_row =
-        mask_top + static_cast<std::ptrdiff_t>(sample_index(row, picture.height, mask.height)) *
-                       mask_stride;
+        mask.pixels + static_cast<std::ptrdiff_t>(sample_index(row, picture.height, mask.height)) *
+                          mask.stride;
     for (int column = 0; column < picture.width; ++column) {
       const std::size_t mask_at =
           static_cast<std::size_t>(sample_index(column, picture.width, mask.width)) * 4u;
