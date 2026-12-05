@@ -94,6 +94,10 @@ class GdiPlusFonts {
   // a run on the display list's baseline. 0 for a face this store does not hold, and for one whose
   // family reported no metrics -- a run is not drawn with either.
   float ascent_dip(const Gdiplus::Font* face) const;
+  // The family `face` was made from, or null for a face this store did not make. A glyph outline is
+  // asked for by family rather than by font, and this is the one the face was made from -- an
+  // embedded file's own design, not whatever the system has under that name.
+  const Gdiplus::FontFamily* family_of(const Gdiplus::Font* face) const;
 
   // Drops every registration, every cached face and the collection they were read from: what a new
   // document is drawn from. A pointer face_for() handed out is dangling afterwards, and the count
@@ -147,6 +151,11 @@ class GdiPlusFonts {
   // proportion and does not change with the size the run asks for.
   struct Face {
     std::unique_ptr<Gdiplus::Font> font;
+    // The family the face was made from, kept for the calls that are asked by family rather than by
+    // font -- a glyph outline is one. It is made where the font is, from the same collection, so an
+    // embedded file's outlines are its own design rather than whatever the system has under that
+    // name.
+    std::unique_ptr<Gdiplus::FontFamily> family;
     float ascent_ratio{0.0f};
   };
 
@@ -155,6 +164,7 @@ class GdiPlusFonts {
   const EmbeddedFont* embedded_at(std::size_t index) const noexcept;
   Gdiplus::Font* font_for(const EmbeddedFont* embedded, std::wstring_view family, float size,
                           int style);
+
   bool covers(std::wstring_view family, std::string_view text);
   bool check_coverage(std::wstring_view family, std::string_view text);
 

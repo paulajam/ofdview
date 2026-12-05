@@ -242,6 +242,18 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   held->cell_ascent = added.GetCellAscent(Gdiplus::FontStyleRegular);
 }
 
+const Gdiplus::FontFamily* GdiPlusFonts::family_of(const Gdiplus::Font* face) const {
+  if (face == nullptr) {
+    return nullptr;
+  }
+  for (const std::pair<const FaceKey, Face>& entry : faces_) {
+    if (entry.second.font.get() == face) {
+      return entry.second.family.get();
+    }
+  }
+  return nullptr;
+}
+
 const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_at(std::size_t index) const noexcept {
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
     if (std::find(held->indices.begin(), held->indices.end(), index) != held->indices.end()) {
@@ -271,6 +283,8 @@ Gdiplus::Font* GdiPlusFonts::font_for(const EmbeddedFont* embedded, std::wstring
     if (face.font->GetLastStatus() != Gdiplus::Ok) {
       face.font.reset();
     } else if (embedded->em_height != 0) {
+      face.family =
+          std::make_unique<Gdiplus::FontFamily>(name.c_str(), embedded->collection.get());
       face.ascent_ratio =
           static_cast<float>(embedded->cell_ascent) / static_cast<float>(embedded->em_height);
     }
@@ -293,6 +307,7 @@ Gdiplus::Font* GdiPlusFonts::font_for(const EmbeddedFont* embedded, std::wstring
     if (face.font->GetLastStatus() != Gdiplus::Ok) {
       return nullptr;
     }
+    face.family = std::make_unique<Gdiplus::FontFamily>(name.c_str());
     face.ascent_ratio =
         static_cast<float>(installed.GetCellAscent(style)) / static_cast<float>(em_units);
   }

@@ -77,6 +77,16 @@ struct GlyphRunItem {
   // Index into DisplayList::gradients, or -1 for the solid colour.
   int gradient{-1};
 
+  // How the run is painted: filled unless the document turned the fill off, and stroked when it
+  // asked to be -- `Stroke="true" Fill="false"` is a hollow title, its letters drawn as outlines
+  // `stroke_width_dip` wide in `stroke_bgra`. The pen's colour, index into DisplayList::gradients
+  // and width are the ones a path's stroke carries, so a renderer paints both the same way.
+  bool fill_text{true};
+  bool stroke_text{false};
+  std::uint32_t stroke_bgra{0xFF000000};
+  int stroke_gradient{-1};
+  float stroke_width_dip{0};
+
   // The residual linear part of the object's CTM (a b c d e f): the identity when the CTM
   // only translates and scales, because origin_x/origin_y and size_dip already carry
   // both. A rotation or a shear is left here for the renderer to apply about the run

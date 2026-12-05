@@ -1054,6 +1054,36 @@ TEST(content_parses_object_clips_written_as_path_objects) {
 // down the page, and `CharDirection` (0/90/180/270, clockwise) turns each character on its row.
 // Neither was read at all, so a document's vertical title came out as one horizontal line, over
 // whatever sat beside it.
+TEST(content_parses_a_hollow_text_object) {
+  // CT_Text's `Fill` defaults to true and `Stroke` to false, so hollow letters are the one case a
+  // document has to spell out: `Stroke="true" Fill="false"` with a pen width and a pen colour.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"9\" Boundary=\"14 116 129 12\" "
+      "Stroke=\"true\" Fill=\"false\" LineWidth=\"0.35\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2.752\">HOLLOW</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3\" Boundary=\"0 0 10 4\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">solid</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* hollow = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(hollow != nullptr);
+  CHECK(!hollow->fill_on);
+  CHECK(hollow->stroke_on);
+  CHECK_EQ(hollow->line_width_mm, 0.35f);
+
+  // A text object that says nothing is filled and not stroked -- the CT_Text defaults.
+  const ofd::TextObject* solid = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(solid != nullptr);
+  CHECK(solid->fill_on);
+  CHECK(!solid->stroke_on);
+}
+
 TEST(content_parses_an_image_mask) {
   // `ImageMask` names the 二值图 that cuts the picture out (表 43): a resource of its own, to be
   // read out of the package like the picture is, and empty when the object has no mask.

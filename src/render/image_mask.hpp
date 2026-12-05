@@ -12,13 +12,14 @@
 
 namespace ofd::render {
 
-// A picture's decoded pixels, writable.
+// A picture's decoded pixels, writable. `stride` is signed because a decoder may hand its rows
+// bottom-up -- a negative stride walks backwards from the last row -- and a mask that walked the
+// wrong way through a bitmap would corrupt whatever the heap put next to it.
 struct PixelView {
   std::uint8_t* pixels{nullptr};
   int width{0};
   int height{0};
-  // Bytes between the start of one row and the next; at least four per pixel.
-  std::size_t stride{0};
+  std::ptrdiff_t stride{0};
 };
 
 // The mask's decoded pixels, which a picture of another size samples.
@@ -26,7 +27,7 @@ struct MaskView {
   const std::uint8_t* pixels{nullptr};
   int width{0};
   int height{0};
-  std::size_t stride{0};
+  std::ptrdiff_t stride{0};
 };
 
 // Hides the part of `picture` its mask hides: a dark mask pixel clears the picture's pixel to

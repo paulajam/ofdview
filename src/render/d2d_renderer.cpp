@@ -373,6 +373,19 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
 
   const ComPtr<ID2D1Brush> brush =
       make_paint_brush(target, list, item.gradient, item.color_bgra);
+  // A hollow run is stroked instead of filled: the pen is a paint of its own, and the letters are
+  // their outline -- `GetGlyphRunOutline` on the same shaped stretch the fill would draw, so the
+  // two agree glyph for glyph.
+  const bool stroke = item.stroke_text && item.stroke_width_dip > 0.0f;
+  ComPtr<ID2D1Brush> stroke_brush;
+  ComPtr<ID2D1Factory> factory;
+  if (stroke) {
+    stroke_brush = make_paint_brush(target, list, item.stroke_gradient, item.stroke_bgra);
+    target->GetFactory(factory.GetAddressOf());
+    if (factory == nullptr) {
+      return;
+    }
+  }
   const D2D1::Matrix3x2F residual = matrix_from(item.transform);
   float hscale = std::isfinite(item.hscale) && item.hscale > 0.0f ? item.hscale : 1.0f;
   if (hscale > 8.0f) {
@@ -437,8 +450,30 @@ void draw_text(ID2D1RenderTarget* target, FontProvider& fonts, const DisplayList
     glyphs.bidiLevel = 0;
 
     target->SetTransform(about_origin * page_transform);
-    target->DrawGlyphRun(D2D1::Point2F(origin_x, origin_y), &glyphs, brush.Get(),
-                         DWRITE_MEASURING_MODE_NATURAL);
+    if (item.fill_text) {
+      target->DrawGlyphRun(D2D1::Point2F(origin_x, origin_y), &glyphs, brush.Get(),
+                           DWRITE_MEASURING_MODE_NATURAL);
+    }
+    if (stroke) {
+      // The outline is asked for in the same em cell, at the same advances and offsets, so the pen
+      // follows the glyph the fill would have drawn. Its geometry is in the run's own space -- the
+      // baseline origin at (0, 0), which `DrawGlyphRun` is handed separately -- so the run origin
+      // is prepended to the matrix the run draws under.
+      ComPtr<ID2D1PathGeometry> geometry;
+      ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(factory->CreatePathGeometry(geometry.GetAddressOf())) &&
+          SUCCEEDED(geometry->Open(sink.GetAddressOf()))) {
+        if (SUCCEEDED(segment.face->GetGlyphRunOutline(
+                segment.em_dip, glyphs.glyphIndices, glyphs.glyphAdvances, glyphs.glyphOffsets,
+                glyphs.glyphCount, FALSE, FALSE, sink.Get())) &&
+            SUCCEEDED(sink->Close())) {
+          target->SetTransform(D2D1::Matrix3x2F::Translation(origin_x, origin_y) * about_origin *
+                               page_transform);
+          target->DrawGeometry(geometry.Get(), stroke_brush.Get(), item.stroke_width_dip);
+          target->SetTransform(about_origin * page_transform);
+        }
+      }
+    }
     pen_x += segment.advance_dip;
   }
   target->SetTransform(page_transform);

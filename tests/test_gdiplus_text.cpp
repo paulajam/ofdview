@@ -878,3 +878,32 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   REQUIRE(store->face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
   CHECK(again_exact);
 }
+
+TEST(gdiplus_hollow_text_strokes_the_outline_instead_of_filling) {
+  // `Stroke="true" Fill="false"`: an I is a plain bar, so filled it is solid and stroked only its
+  // middle is paper. The two boxes agreeing is what says the pen follows the glyph the fill would
+  // have drawn: GDI+ lays a path's glyphs out through a size of its own, and a size taken for the
+  // wrong unit draws the outline at the wrong scale inside the right advances.
+  DisplayList filled_list = canvas();
+  filled_list.items.push_back(text_run("I", 60.0f, 40.0f, 80.0f));
+
+  DisplayList hollow_list = canvas();
+  GlyphRunItem hollow_run = text_run("I", 60.0f, 40.0f, 80.0f);
+  hollow_run.fill_text = false;
+  hollow_run.stroke_text = true;
+  hollow_run.stroke_bgra = kBlack;
+  hollow_run.stroke_width_dip = 1.5f;
+  hollow_list.items.push_back(hollow_run);
+
+  const Bitmap filled = render_page_with(BackendKind::GdiPlus, filled_list, 1.0f);
+  const Bitmap hollow = render_page_with(BackendKind::GdiPlus, hollow_list, 1.0f);
+  const Bounds filled_box = ink_bounds(filled);
+  const Bounds hollow_box = ink_bounds(hollow);
+  REQUIRE(!filled_box.empty());
+  REQUIRE(!hollow_box.empty());
+
+  CHECK(std::abs(filled_box.left - hollow_box.left) <= 3);
+  CHECK(std::abs(filled_box.right - hollow_box.right) <= 3);
+  CHECK(std::abs(filled_box.top - hollow_box.top) <= 3);
+  CHECK(std::abs(filled_box.bottom - hollow_box.bottom) <= 3);
+}

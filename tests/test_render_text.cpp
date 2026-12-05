@@ -342,3 +342,57 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_deltay_stacks_glyphs) {
   CHECK_EQ(row_ink_count(bitmap, 35), 0);
   CHECK_EQ(row_ink_count(bitmap, 85), 0);
 }
+
+// True when the pixel at (x, y) is plainly inked: antialiased edges are neither.
+bool is_ink(const Bitmap& bitmap, int x, int y) {
+  const std::uint8_t* const pixel = bitmap.at(x, y);
+  return pixel != nullptr && pixel[2] < kInkThreshold && pixel[1] < kInkThreshold &&
+         pixel[0] < kInkThreshold;
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, render_hollow_text_strokes_the_outline_instead_of_filling) {
+  // `Stroke="true" Fill="false"`: the letters are their outline. An I is a plain bar -- filled it is
+  // solid, stroked only its middle is paper -- so the same glyph twice says what the two switches
+  // did, and the box they agree on says the pen follows the glyph the fill would have drawn.
+  DisplayList filled_list = canvas();
+  filled_list.items.push_back(text_run("I", 60.0f, 40.0f, 80.0f));
+
+  DisplayList hollow_list = canvas();
+  GlyphRunItem hollow_run = text_run("I", 60.0f, 40.0f, 80.0f);
+  hollow_run.fill_text = false;
+  hollow_run.stroke_text = true;
+  hollow_run.stroke_bgra = kBlack;
+  hollow_run.stroke_width_dip = 1.5f;
+  hollow_list.items.push_back(hollow_run);
+
+  const Bitmap filled = render_display_list(filled_list, 1.0f, &fonts());
+  const Bitmap hollow = render_display_list(hollow_list, 1.0f, &fonts());
+  const Bounds filled_box = ink_bounds(filled);
+  const Bounds hollow_box = ink_bounds(hollow);
+  REQUIRE(!filled_box.empty());
+  REQUIRE(!hollow_box.empty());
+
+  // The outline is the glyph the fill would have drawn: the same bar, give or take the pen.
+  CHECK(std::abs(filled_box.left - hollow_box.left) <= 3);
+  CHECK(std::abs(filled_box.right - hollow_box.right) <= 3);
+  CHECK(std::abs(filled_box.top - hollow_box.top) <= 3);
+  CHECK(std::abs(filled_box.bottom - hollow_box.bottom) <= 3);
+
+  // The middle of the bar is inked when it is filled and paper when it is only outlined.
+  const int middle_x = (filled_box.left + filled_box.right) / 2;
+  const int middle_y = (filled_box.top + filled_box.bottom) / 2;
+  CHECK(is_ink(filled, middle_x, middle_y));
+  CHECK(!is_ink(hollow, middle_x, middle_y));
+  // ... and the outline itself is there, on both edges of the bar. A 1.5 DIP pen is a couple of
+  // pixels wide, so its edge is looked for rather than a pixel counted to.
+  const auto edge_inked = [&hollow, middle_y](int from, int to) {
+    for (int x = from; x <= to; ++x) {
+      if (is_ink(hollow, x, middle_y)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  CHECK(edge_inked(hollow_box.left, hollow_box.left + 2));
+  CHECK(edge_inked(hollow_box.right - 2, hollow_box.right));
+}

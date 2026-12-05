@@ -518,6 +518,10 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   // not make, which no run can be drawn with.
   const float ascent = fonts.ascent_dip(font);
   const float em = font->GetSize();
+  // A glyph outline is asked for by family and style, which is what the face was made from -- kept
+  // by the store beside the font, so an embedded file's outlines are its own design. A face the
+  // store does not know has no family to ask, and the pen is skipped rather than guessed at.
+  const Gdiplus::FontFamily* const family = fonts.family_of(font);
   if (!(ascent > 0.0f)) {
     return;
   }
@@ -533,6 +537,21 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
       make_paint_brush(list, item.gradient, item.color_bgra, page_space);
   if (brush->GetLastStatus() != Gdiplus::Ok) {
     return;
+  }
+  // A hollow run is stroked instead of filled: the letters are their outline, and the pen is a
+  // paint of its own -- the same brush machinery a path's stroke uses.
+  const bool stroke = item.stroke_text && item.stroke_width_dip > 0.0f;
+  std::unique_ptr<Gdiplus::Brush> stroke_brush;
+  std::unique_ptr<Gdiplus::Pen> outline_pen;
+  if (stroke) {
+    stroke_brush = make_paint_brush(list, item.stroke_gradient, item.stroke_bgra, page_space);
+    if (stroke_brush->GetLastStatus() != Gdiplus::Ok) {
+      return;
+    }
+    outline_pen = std::make_unique<Gdiplus::Pen>(stroke_brush.get(), item.stroke_width_dip);
+    if (outline_pen->GetLastStatus() != Gdiplus::Ok) {
+      return;
+    }
   }
   // NoClip: the run is placed by its own characters, not clipped to a layout rectangle nobody asked
   // for. MeasureTrailingSpaces: a space is part of the text's width, and a run of them must not
@@ -577,7 +596,10 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   // face measures where it wrote none) and each glyph lands where its own character would have.
   // Nothing here is inset: a driver string is placed by its glyph origins, not by the padded box
   // DrawString lays a string out in.
-  if (by_index && exact_file) {
+  // A stroked run is laid out from its characters rather than its glyph indices: a path is asked
+  // for by family and text, and the document's glyph indices mean nothing to that call. Hollow text
+  // written with `CGTransform` is rare, and drawing it from the characters is what keeps it visible.
+  if (by_index && exact_file && !stroke) {
     std::vector<Gdiplus::PointF> positions(characters);
     float pen = 0.0f;
     for (std::size_t index = 0; index < characters; ++index) {
@@ -617,10 +639,24 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
     // A GDI+ call that refuses one character costs that character alone: the pen still moves by its
     // advance, so the rest of the run lands where it belongs.
     const float placed_x = item.origin_x + (pen_x - inset) / hscale;
-    static_cast<void>(graphics.DrawString(
-        glyph, glyph_length, font,
-        Gdiplus::PointF(placed_x, item.origin_y + offset_y - ascent - sideways_shift), &format,
-        brush.get()));
+    const Gdiplus::PointF at(placed_x,
+                             item.origin_y + offset_y - ascent - sideways_shift);
+    if (item.fill_text) {
+      static_cast<void>(graphics.DrawString(glyph, glyph_length, font, at, &format, brush.get()));
+    }
+    if (stroke) {
+      // The outline of the same character, so the pen follows the glyph the fill would have drawn.
+      // A path is laid out from the string's own origin, without the sixth-of-an-em padding
+      // `DrawString` adds to the box it lays a string out in, so the pen position is the run's
+      // own -- the fill's minus that padding.
+      Gdiplus::GraphicsPath outline;
+      const Gdiplus::PointF outline_at(item.origin_x + pen_x / hscale, at.Y);
+      if (family != nullptr &&
+          outline.AddString(glyph, glyph_length, family, font->GetStyle(), em, outline_at,
+                            typographic) == Gdiplus::Ok) {
+        static_cast<void>(graphics.DrawPath(outline_pen.get(), &outline));
+      }
+    }
 
     // A written advance places the next character; a zero one asks the font, unless the run is a
     // vertical column, where a zero is the advance the document asked for and its characters stay on

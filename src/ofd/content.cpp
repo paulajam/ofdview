@@ -411,7 +411,29 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
   text.has_boundary = boundary.has_value();
   text.boundary = boundary.value_or(BBox{});
   read_real_attr(n, "Size", text.size_mm);
-  text.fill = text_fill(n, object_draw_param(n, resources, inherited), resources);
+  const DrawParamRes* const draw_param = object_draw_param(n, resources, inherited);
+  text.fill = text_fill(n, draw_param, resources);
+  // CT_Text's two switches: filled unless `Fill="false"`, stroked only when `Stroke="true"`. The
+  // pen's colour and width follow the same order a path's does -- the object's own, then the draw
+  // parameter's, then the OFD default (表34).
+  text.fill_on = !paint_off(n, "Fill");
+  text.stroke_on = attr_is_true(n, "Stroke");
+  if (text.stroke_on) {
+    if (const std::optional<Paint> own = read_paint(n, "StrokeColor")) {
+      text.stroke = *own;
+    } else if (const std::optional<Paint> inherited_pen_paint =
+                   draw_param_paint(draw_param, resources, false)) {
+      text.stroke = *inherited_pen_paint;
+    }
+  }
+  float line_width = 0.0f;
+  if (const std::optional<std::string_view> width = xml::attr(n, "LineWidth");
+      width && parse_real(*width, line_width)) {
+    text.line_width_mm = line_width;
+  } else if (const std::optional<float> inherited_width =
+                 inherited_pen(draw_param, resources, &DrawParamRes::line_width_mm)) {
+    text.line_width_mm = *inherited_width;
+  }
   // CT_Text's own weight and slant. 600 is where weight stops being regular, which is the
   // usual reading of the 400-700 pairs OFD generators emit.
   int weight = 0;

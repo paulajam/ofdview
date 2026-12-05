@@ -777,6 +777,27 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
   }
 }
 
+TEST(layout_hollow_text_carries_its_pen_through) {
+  // The run says how it is painted as well as what it says: the pen's colour and width travel with
+  // it, and `Fill="false"` keeps the fill from painting on top of the hollow letters.
+  TextObject text = text_object("HOLLOW", 0.0f, 2.0f);
+  text.size_mm = 9.0f;
+  text.boundary = BBox{14.0f, 116.0f, 129.0f, 12.0f};
+  text.has_boundary = true;
+  text.fill_on = false;
+  text.stroke_on = true;
+  text.line_width_mm = 0.35f;
+  text.stroke = ofd::Paint{rgb(0.0f, 0.0f, 0.0f)};
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[1]);
+  REQUIRE(run != nullptr);
+  CHECK(!run->fill_text);
+  CHECK(run->stroke_text);
+  CHECK_EQ(run->stroke_width_dip, ofd::mm_to_dip(0.35f));
+}
+
 TEST(layout_image_mask_becomes_a_request_of_its_own) {
   // The mask is a picture file in the same package, so the item names it the way it names the
   // picture -- a second request -- and the renderer decides where each pixel of the picture goes.

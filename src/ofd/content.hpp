@@ -81,6 +81,14 @@ struct TextObject {
   bool has_boundary{false};
   float size_mm{3.5f};
   Paint fill;
+  // `Fill` and `Stroke` (CT_Text): text is filled and not stroked unless the document says
+  // otherwise, and `Stroke="true" Fill="false"` is the hollow title -- letters drawn as their
+  // outline, `line_width_mm` wide, in `stroke`. A stroke the object does not colour itself is the
+  // pen of the draw parameter it answers to, and failing that the default ink.
+  bool fill_on{true};
+  bool stroke_on{false};
+  Paint stroke;
+  float line_width_mm{0.353f};
   int alpha{255};
   // `Weight` (400 is the OFD default) and `Italic`; a face of the family that is bold or
   // slanted is what they ask for.

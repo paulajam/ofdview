@@ -22,20 +22,35 @@ int sample_index(int index, int picture_size, int mask_size) noexcept {
 
 namespace ofd::render {
 
+// The first row's address and the step to the next one, for a stride a decoder may have written
+// negative: rows run top-down in the picture's own order either way.
+std::ptrdiff_t row_step(std::ptrdiff_t stride) noexcept {
+  return stride < 0 ? -stride : stride;
+}
+
 bool apply_binary_mask(const PixelView& picture, const MaskView& mask) noexcept {
   if (picture.pixels == nullptr || mask.pixels == nullptr || picture.width <= 0 ||
       picture.height <= 0 || mask.width <= 0 || mask.height <= 0 ||
-      picture.stride < static_cast<std::size_t>(picture.width) * 4u ||
-      mask.stride < static_cast<std::size_t>(mask.width) * 4u) {
+      row_step(picture.stride) < static_cast<std::ptrdiff_t>(picture.width) * 4 ||
+      row_step(mask.stride) < static_cast<std::ptrdiff_t>(mask.width) * 4) {
     return false;
   }
 
+  std::uint8_t* const picture_top =
+      picture.stride < 0
+          ? picture.pixels + static_cast<std::ptrdiff_t>(picture.height - 1) * -picture.stride
+          : picture.pixels;
+  const std::uint8_t* const mask_top =
+      mask.stride < 0 ? mask.pixels + static_cast<std::ptrdiff_t>(mask.height - 1) * -mask.stride
+                      : mask.pixels;
+  const std::ptrdiff_t picture_stride = row_step(picture.stride);
+  const std::ptrdiff_t mask_stride = row_step(mask.stride);
+
   for (int row = 0; row < picture.height; ++row) {
-    std::uint8_t* const picture_row =
-        picture.pixels + static_cast<std::size_t>(row) * picture.stride;
+    std::uint8_t* const picture_row = picture_top + static_cast<std::ptrdiff_t>(row) * picture_stride;
     const std::uint8_t* const mask_row =
-        mask.pixels + static_cast<std::size_t>(sample_index(row, picture.height, mask.height)) *
-                          mask.stride;
+        mask_top + static_cast<std::ptrdiff_t>(sample_index(row, picture.height, mask.height)) *
+                       mask_stride;
     for (int column = 0; column < picture.width; ++column) {
       const std::size_t mask_at =
           static_cast<std::size_t>(sample_index(column, picture.width, mask.width)) * 4u;

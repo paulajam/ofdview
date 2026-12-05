@@ -390,6 +390,16 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
   // gradient.
   const int gradient =
       append_paint(list, text.fill, text.boundary, static_cast<float>(text.alpha) / 255.0f);
+  // The pen is a paint of its own: a hollow title's outline is one more ramp in the same list, and
+  // its colour stands in for it when it is solid.
+  const int stroke_gradient =
+      text.stroke_on
+          ? append_paint(list, text.stroke, text.boundary, static_cast<float>(text.alpha) / 255.0f)
+          : -1;
+  const std::uint32_t stroke_color =
+      text.stroke_on
+          ? paint_word(text.stroke, text.alpha)
+          : 0xFF000000u;
 
   Matrix ctm;  // identity unless the object carries one
   if (text.ctm) {
@@ -447,6 +457,11 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
     run.origin_y = mm_to_dip(text.boundary.y + local_y);
     run.color_bgra = color;
     run.gradient = gradient;
+    run.fill_text = text.fill_on;
+    run.stroke_text = text.stroke_on;
+    run.stroke_bgra = stroke_color;
+    run.stroke_gradient = stroke_gradient;
+    run.stroke_width_dip = mm_to_dip(text.line_width_mm * scale);
     write_residual_transform(ctm, scale, run.transform);
     if (turn == 0) {
       list.items.push_back(std::move(run));

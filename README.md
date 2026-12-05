@@ -288,6 +288,12 @@ These are deliberate for this version, not gaps to be discovered later:
   synthetic page of one rectangle behaves. What the clip saves in practice is the damage a
   misread transform does: an image whose `CTM` was taken for the wrong object space spills a
   gigantic picture across its neighbours, and the box keeps it in its own corner.
+- Text is painted by its two CT_Text switches: `Fill="false" Stroke="true"` is a hollow title, its
+  letters drawn as the outline `LineWidth` wide in the `StrokeColor` the object or its draw
+  parameter names -- the same pens a path strokes with, and the same glyphs the fill would have
+  drawn, so the outline sits exactly where the solid letters would. Both backends outline the
+  shaped run rather than re-shaping it: Direct2D asks the face for the glyph run's outline, GDI+
+  lays the path out from the family the face was made from.
 - The stroke and fill of a graphic unit follow the standard: `Cap` keeps `Square` distinct from
   `Butt`, `Join` keeps `Bevel` distinct from `Miter`, and `LineWidth`, `MiterLimit`,
   `DashPattern` and `DashOffset` come from the unit, then from the draw parameter it names --
