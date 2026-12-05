@@ -300,18 +300,19 @@ TEST(layout_image_object_uses_boundary_and_resource) {
   const ImageItem* second = std::get_if<ImageItem>(&list.items[1]);
   REQUIRE(first != nullptr);
   REQUIRE(second != nullptr);
-  CHECK_EQ(first->dest_x, ofd::mm_to_dip(10.0f));
-  CHECK_EQ(first->dest_y, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(first->dest_x, 0.0f);
+  CHECK_EQ(first->dest_y, 0.0f);
   CHECK_EQ(first->dest_w, ofd::mm_to_dip(30.0f));
   CHECK_EQ(first->dest_h, ofd::mm_to_dip(40.0f));
   CHECK_EQ(first->image_index, 0);
-  // No CTM, so the renderer places the image under the identity.
+  // No CTM: the box is what the picture fills, and the matrix only moves it to the Boundary's
+  // corner -- the same composition a sized or turned picture gets.
   CHECK_EQ(first->transform[0], 1.0f);
   CHECK_EQ(first->transform[1], 0.0f);
   CHECK_EQ(first->transform[2], 0.0f);
   CHECK_EQ(first->transform[3], 1.0f);
-  CHECK_EQ(first->transform[4], 0.0f);
-  CHECK_EQ(first->transform[5], 0.0f);
+  CHECK_EQ(first->transform[4], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(first->transform[5], ofd::mm_to_dip(20.0f));
   CHECK_EQ(second->image_index, 0);
   REQUIRE(list.images.size() == std::size_t{1});
   CHECK_EQ(list.images[0].resource_id, std::string("12"));
@@ -488,30 +489,29 @@ TEST(layout_ctm_rotation_180_flips_origin) {
   CHECK(near(placed_x, run->origin_x));
   CHECK(near(placed_y, run->origin_y));
 
-  // An image is drawn into its unit square and transformed by the CTM, so the destination
-  // is that square and the turn travels in its matrix; the Boundary then moves the turned
-  // square onto the page. The picture is therefore turned upside down rather than
-  // stretched into the box that contains its turned corners.
+  // The same turn reaches the image: it changes no area, so it is the box that turns, and the
+  // picture lands upside down where the box's own corners go -- the mirror of 190..220 mm by
+  // 277..317 mm, not a 1 mm square hung off the page's corner.
   const ImageItem* picture = std::get_if<ImageItem>(&list.items[2]);
   REQUIRE(picture != nullptr);
   CHECK_EQ(picture->dest_x, 0.0f);
   CHECK_EQ(picture->dest_y, 0.0f);
-  CHECK_EQ(picture->dest_w, ofd::mm_to_dip(1.0f));
-  CHECK_EQ(picture->dest_h, ofd::mm_to_dip(1.0f));
+  CHECK_EQ(picture->dest_w, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(picture->dest_h, ofd::mm_to_dip(40.0f));
   CHECK_EQ(picture->transform[0], -1.0f);
   CHECK_EQ(picture->transform[1], 0.0f);
   CHECK_EQ(picture->transform[2], 0.0f);
   CHECK_EQ(picture->transform[3], -1.0f);
-  // Applied after the turn, the Boundary moves the flipped square: the turn maps the unit
-  // square's corner to (210, 297), and the Boundary origin adds (10, 20).
+  // Applied after the turn, the Boundary moves the turned box: the turn maps the box's corner to
+  // (210, 297), and the Boundary origin adds (10, 20).
   CHECK_EQ(picture->transform[4], ofd::mm_to_dip(220.0f));
   CHECK_EQ(picture->transform[5], ofd::mm_to_dip(317.0f));
   const float image_x = picture->transform[0] * picture->dest_w +
                         picture->transform[2] * picture->dest_h + picture->transform[4];
   const float image_y = picture->transform[1] * picture->dest_w +
                         picture->transform[3] * picture->dest_h + picture->transform[5];
-  CHECK(near(image_x, ofd::mm_to_dip(219.0f)));
-  CHECK(near(image_y, ofd::mm_to_dip(316.0f)));
+  CHECK(near(image_x, ofd::mm_to_dip(190.0f)));
+  CHECK(near(image_y, ofd::mm_to_dip(277.0f)));
 }
 
 TEST(layout_ctm_negative_scale_recorded) {
@@ -533,8 +533,7 @@ TEST(layout_ctm_negative_scale_recorded) {
 
   // ...and an image carries it too: the unit square is mirrored about x = 200 and the
   // Boundary moves the mirrored square by (10, 20), so its [0, 1] mm span lands on
-  // [209, 210] mm. A mirrored image is drawn mirrored rather than folded into the box
-  // around it.
+  // [180, 210] mm: the box turned back to front, which is how the sample writes its 镜像.
   ImageObject image;
   image.resource_id = "12";
   image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
@@ -549,8 +548,8 @@ TEST(layout_ctm_negative_scale_recorded) {
   REQUIRE(placed_item != nullptr);
   CHECK_EQ(placed_item->dest_x, 0.0f);
   CHECK_EQ(placed_item->dest_y, 0.0f);
-  CHECK_EQ(placed_item->dest_w, ofd::mm_to_dip(1.0f));
-  CHECK_EQ(placed_item->dest_h, ofd::mm_to_dip(1.0f));
+  CHECK_EQ(placed_item->dest_w, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(placed_item->dest_h, ofd::mm_to_dip(40.0f));
   CHECK_EQ(placed_item->transform[0], -1.0f);
   CHECK_EQ(placed_item->transform[1], 0.0f);
   CHECK_EQ(placed_item->transform[2], 0.0f);
@@ -562,7 +561,7 @@ TEST(layout_ctm_negative_scale_recorded) {
   const float right = placed_item->transform[0] * (placed_item->dest_x + placed_item->dest_w) +
                       placed_item->transform[4];
   CHECK(near(left, ofd::mm_to_dip(210.0f)));
-  CHECK(near(right, ofd::mm_to_dip(209.0f)));
+  CHECK(near(right, ofd::mm_to_dip(180.0f)));
 }
 
 TEST(layout_text_ctm_residual_rotation_recorded) {
@@ -809,6 +808,66 @@ TEST(layout_image_ctm_draws_unit_square) {
   CHECK(near(bottom, ofd::mm_to_dip(23.5f)));
 }
 
+TEST(layout_image_ctm_that_turns_the_box_mirrors_it_in_place) {
+  // A CTM that changes no area cannot be the image's size -- there is nothing to size with -- so
+  // it is a turn of the object's own box: `-1 0 0 1 58 0` mirrors a 58 mm wide picture inside the
+  // box it was given, which is how a sample writes "镜像" over a 58 mm wide Boundary. Reading it
+  // as the size of the unit square instead leaves a 1 mm speck in the corner.
+  ImageObject image;
+  image.resource_id = "106";
+  image.boundary = BBox{216.0f, 100.0f, 58.0f, 26.0f};
+  image.has_boundary = true;
+  Matrix mirror;
+  mirror.a = -1.0f;
+  mirror.e = 58.0f;
+  image.ctm = mirror;
+
+  const DisplayList list = layout_objects({image});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[1]);
+  REQUIRE(item != nullptr);
+  CHECK_EQ(item->dest_w, ofd::mm_to_dip(58.0f));
+  CHECK_EQ(item->dest_h, ofd::mm_to_dip(26.0f));
+  CHECK_EQ(item->transform[0], -1.0f);
+  CHECK_EQ(item->transform[1], 0.0f);
+  CHECK_EQ(item->transform[2], 0.0f);
+  CHECK_EQ(item->transform[3], 1.0f);
+  CHECK_EQ(item->transform[4], ofd::mm_to_dip(274.0f));
+  CHECK_EQ(item->transform[5], ofd::mm_to_dip(100.0f));
+  // The picture spans 216..274 mm, the box the file declared, drawn back to front.
+  const float left = item->transform[0] * item->dest_w + item->transform[4];
+  CHECK(near(left, ofd::mm_to_dip(216.0f)));
+}
+
+TEST(layout_image_ctm_that_turns_the_box_rotates_it_in_place) {
+  // A quarter turn is the same case: no area changes, so the box is what turns.
+  ImageObject image;
+  image.resource_id = "106";
+  image.boundary = BBox{40.0f, 20.0f, 60.0f, 20.0f};
+  image.has_boundary = true;
+  Matrix turn;
+  turn.a = 0.0f;
+  turn.b = 1.0f;
+  turn.c = -1.0f;
+  turn.d = 0.0f;
+  turn.e = 20.0f;
+  turn.f = 60.0f;
+  image.ctm = turn;
+
+  const DisplayList list = layout_objects({image});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[1]);
+  REQUIRE(item != nullptr);
+  CHECK_EQ(item->dest_w, ofd::mm_to_dip(60.0f));
+  CHECK_EQ(item->dest_h, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(item->transform[0], 0.0f);
+  CHECK_EQ(item->transform[1], 1.0f);
+  CHECK_EQ(item->transform[2], -1.0f);
+  CHECK_EQ(item->transform[3], 0.0f);
+  CHECK_EQ(item->transform[4], ofd::mm_to_dip(60.0f));
+  CHECK_EQ(item->transform[5], ofd::mm_to_dip(80.0f));
+}
+
 TEST(layout_image_translation_only_ctm_fills_boundary) {
   // A CTM whose linear part is the identity keeps the synthetic-fixture rule: the image
   // fills its Boundary and the CTM only moves it.
@@ -824,14 +883,15 @@ TEST(layout_image_translation_only_ctm_fills_boundary) {
   REQUIRE(list.items.size() == std::size_t{1});
   const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
   REQUIRE(item != nullptr);
-  CHECK_EQ(item->dest_x, ofd::mm_to_dip(10.0f));
-  CHECK_EQ(item->dest_y, ofd::mm_to_dip(20.0f));
+  CHECK_EQ(item->dest_x, 0.0f);
+  CHECK_EQ(item->dest_y, 0.0f);
   CHECK_EQ(item->dest_w, ofd::mm_to_dip(30.0f));
   CHECK_EQ(item->dest_h, ofd::mm_to_dip(40.0f));
   CHECK_EQ(item->transform[0], 1.0f);
   CHECK_EQ(item->transform[3], 1.0f);
-  CHECK_EQ(item->transform[4], ofd::mm_to_dip(5.0f));
-  CHECK_EQ(item->transform[5], ofd::mm_to_dip(6.0f));
+  // The CTM's own translation and the Boundary origin add up, so the box lands at (15, 26) mm.
+  CHECK_EQ(item->transform[4], ofd::mm_to_dip(15.0f));
+  CHECK_EQ(item->transform[5], ofd::mm_to_dip(26.0f));
 }
 
 TEST(layout_paints_the_three_slots_in_the_standard_order) {

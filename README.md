@@ -294,6 +294,14 @@ These are deliberate for this version, not gaps to be discovered later:
   and that parameter's `Relative` chain -- and only then from the OFD default (表34, 8.2).
   A graphic unit's `Alpha` (0-255) multiplies into its own paints: text, path fills and strokes,
   gradients and pictures alike, so a watermark is as translucent as it says.
+- An image is placed by the pair its `CTM` and `Boundary` make, and the two real readings of
+  that pair are told apart by the matrix's determinant -- the area it multiplies. A CTM that
+  scales (`20 0 0 20 0 0`, what an e-invoice writes for its 20 mm QR code) sizes the unit square
+  the picture is drawn into: the scale *is* the picture's size. A CTM that changes no area
+  (`-1 0 0 1 58 0`, what a sample writes to mirror a 58 mm picture) cannot be a size -- there is
+  nothing to size with -- so it turns the object's own box, translation and all. Documents from
+  generators write the first; documents written to test a reader write the second, and reading
+  one as the other leaves either a 1 mm speck in the corner or a picture 20 times too big.
 - An image's `Border`, `ImageMask` and `Substitution`, and a colour space's `Palette` and the
   `Index` that selects a colour from it, are not read. A document that needs one of these paints
   the rest of the object correctly and that detail as its default.

@@ -587,10 +587,19 @@ class ImageStore {
 
 // One image in its destination rectangle. An OFD image is drawn into the unit square and
 // transformed by the object CTM; the Boundary then places it on the page. So a CTM with a
-// scale draws that much of the page -- a 20x CTM is a 20 mm picture -- while a CTM whose
-// linear part is the identity is the case synthetic documents assume: the image simply
-// fills its Boundary, which supplies the size. An image object with no ResourceID names
-// nothing the renderer could decode, so it adds neither an item nor a request.
+// scale draws that much of the page -- a 20x CTM is a 20 mm picture, and that is how the
+// e-invoice's 20 mm QR code is written: the scale *is* the size, and the Boundary agrees with
+// it.
+//
+// A CTM that changes no area is not that. It cannot be the size, because there is nothing to
+// size with, so it is a turn of the object's own box -- how a sample writes a mirrored or
+// rotated picture into a box it has already sized: `-1 0 0 1 58 0` over a 58 mm wide Boundary
+// mirrors the box, translation and all. Reading such a one as the size of the unit square
+// leaves a 1 mm speck in the corner, which is what the two documents disagree about: files
+// written by generators write the size, files written to test a reader write the turn.
+//
+// An image object with no ResourceID names nothing the renderer could decode, so it adds
+// neither an item nor a request.
 void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) {
   if (image.resource_id.empty()) {
     return;
@@ -602,27 +611,22 @@ void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) 
   if (image.ctm) {
     ctm = *image.ctm;
   }
-  const bool linear_identity =
-      ctm.a == 1.0f && ctm.b == 0.0f && ctm.c == 0.0f && ctm.d == 1.0f;
-  if (linear_identity) {
-    item.dest_x = mm_to_dip(image.boundary.x);
-    item.dest_y = mm_to_dip(image.boundary.y);
-    item.dest_w = mm_to_dip(image.boundary.w);
-    item.dest_h = mm_to_dip(image.boundary.h);
-    write_transform(image.ctm, item.transform);
-  } else {
-    // The unit square is converted as a length, so the CTM's scale multiplies millimetres.
-    item.dest_w = mm_to_dip(1.0f);
-    item.dest_h = mm_to_dip(1.0f);
-    item.transform[0] = ctm.a;
-    item.transform[1] = ctm.b;
-    item.transform[2] = ctm.c;
-    item.transform[3] = ctm.d;
-    // The Boundary translates the transformed square, so its origin is added to the CTM's
-    // own translation and the pair converted once.
-    item.transform[4] = mm_to_dip(ctm.e + image.boundary.x);
-    item.transform[5] = mm_to_dip(ctm.f + image.boundary.y);
-  }
+  // The linear part's determinant is the area it multiplies: one means the image's own box is
+  // what is being turned, anything else means the CTM is the picture's size.
+  const float area = ctm.a * ctm.d - ctm.b * ctm.c;
+  const bool turns_the_box = std::fabs(std::fabs(area) - 1.0f) <= 1e-4f;
+  // What the picture is drawn into, in its own space: its box, or the unit square the CTM
+  // scales. Either way the matrix then places it on the page, the Boundary's origin added to the
+  // CTM's own translation -- one composition for both readings, so a turn of the box is drawn by
+  // the same code that sizes a picture.
+  item.dest_w = mm_to_dip(turns_the_box ? image.boundary.w : 1.0f);
+  item.dest_h = mm_to_dip(turns_the_box ? image.boundary.h : 1.0f);
+  item.transform[0] = ctm.a;
+  item.transform[1] = ctm.b;
+  item.transform[2] = ctm.c;
+  item.transform[3] = ctm.d;
+  item.transform[4] = mm_to_dip(ctm.e + image.boundary.x);
+  item.transform[5] = mm_to_dip(ctm.f + image.boundary.y);
   list.items.push_back(item);
 }
 
