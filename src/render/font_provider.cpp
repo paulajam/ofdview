@@ -469,10 +469,7 @@ std::size_t code_point_index(const std::vector<std::uint32_t>& offsets,
 
 }  // namespace
 
-FontProvider::FontProvider(D2dDevice& dev) {
-  if (dev.factory() == nullptr) {
-    throw RenderError("FontProvider: the device has no Direct2D factory");
-  }
+FontProvider::FontProvider() {
   // A shared factory is the process-wide one, so every view's provider sees the same system
   // font collection and the same registered loaders.
   check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),

@@ -120,7 +120,7 @@ void D2dBackend::create_render_objects() {
     // a font collection that cannot be read. See set_rebuild_failure_for_testing.
     throw RenderError("the font provider could not be created");
   }
-  fonts_ = std::make_unique<FontProvider>(*device_);
+  fonts_ = std::make_unique<FontProvider>();
   images_ = std::make_unique<ImageCache>(*device_);
   renderer_ = std::make_unique<D2dRenderer>(*device_, fonts_.get(), images_.get());
 }

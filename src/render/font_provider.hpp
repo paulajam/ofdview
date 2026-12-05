@@ -14,7 +14,6 @@
 #include <wrl/client.h>
 
 #include "ofd/display_list.hpp"
-#include "render/d2d_device.hpp"
 
 namespace ofd::render {
 
@@ -74,9 +73,10 @@ struct ShapedRun {
 
 class FontProvider {
  public:
-  // Throws RenderError when DirectWrite cannot be created. `dev` is the device the runs are
-  // drawn on: a provider without a Direct2D factory behind it could not be drawn with.
-  explicit FontProvider(D2dDevice& dev);
+  // Throws RenderError when DirectWrite cannot be created. The provider is the DirectWrite
+  // factory and the fonts registered on it, and nothing else: a glyph run it hands back draws on
+  // any render target, so a rebuilt window surface keeps the fonts it already registered.
+  FontProvider();
 
   // Unregisters the in-memory font file loader every embedded font hangs off. Collections
   // created by this provider must not outlive it.

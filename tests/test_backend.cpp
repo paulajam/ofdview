@@ -100,7 +100,7 @@ struct GdiPlusRefusal {
 // The harness's font provider, on the device the harness draws with: the backend brings its own,
 // so a text run compared across the two is two providers and two devices drawing the same glyphs.
 ofd::render::FontProvider& harness_fonts() {
-  static ofd::render::FontProvider provider(ofd::test::render_device());
+  static ofd::render::FontProvider provider;
   return provider;
 }
 

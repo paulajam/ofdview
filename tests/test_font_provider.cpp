@@ -11,7 +11,6 @@
 
 #include "ofd/display_list.hpp"
 #include "ofd_fixture.hpp"
-#include "render/d2d_device.hpp"
 #include "render/font_provider.hpp"
 #include "render/font_style.hpp"
 #include "test_framework.hpp"
@@ -22,13 +21,6 @@ using ofd::GlyphRunItem;
 using ofd::render::FontChoice;
 using ofd::render::FontProvider;
 using ofd::render::TextExtents;
-
-// One device for the whole run, like the pixel harness: creating a Direct3D device costs more
-// than these tests do.
-ofd::render::D2dDevice& shared_device() {
-  static ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  return device;
-}
 
 // The stretch a run opens with. A run the document's own face can draw whole has exactly one;
 // these tests are about that case, and about what happens when it cannot.
@@ -85,7 +77,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_loads_embedded_ttf_from_memory) {
     return;
   }
 
-  FontProvider provider(shared_device());
+  FontProvider provider;
   CHECK_EQ(provider.degraded_count(), 0);
   provider.add_embedded_font("Embedded Sans", font, 0);
   // A complete font with a character map is not a degradation.
@@ -102,7 +94,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_loads_embedded_ttf_from_memory) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_falls_back_to_system_family) {
-  FontProvider provider(shared_device());
+  FontProvider provider;
   const FontChoice choice = provider.choose("Segoe UI", false, false);
   if (!choice.family.empty() && choice.family != "Segoe UI") {
     note_skip("Segoe UI is not installed, so the system chain answered instead");
@@ -117,7 +109,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_falls_back_to_system_family) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_unknown_family_marks_fallback) {
-  FontProvider provider(shared_device());
+  FontProvider provider;
 
   // A family no document can be asking for: the provider has to name something drawable
   // rather than throw or hand back an empty name.
@@ -135,7 +127,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_unknown_family_marks_fallback) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_answers_only_glyphs) {
-  FontProvider provider(shared_device());
+  FontProvider provider;
   provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
 
   // A subset that lost its `cmap` can draw by glyph index and by nothing else. A by-name lookup
@@ -159,7 +151,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_answers_only
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_remembers_a_font_it_refused) {
-  FontProvider provider(shared_device());
+  FontProvider provider;
   std::vector<std::byte> broken;
   for (const char c : std::string("this is not a font at all")) {
     broken.push_back(static_cast<std::byte>(c));
@@ -186,7 +178,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_glyphs_use_the_fallback_ch
     return;
   }
 
-  FontProvider provider(shared_device());
+  FontProvider provider;
   provider.add_embedded_font("Embedded Sans", font, 0);
   const FontChoice embedded = provider.choose("Embedded Sans", false, false);
   REQUIRE(embedded.used_embedded);
@@ -217,7 +209,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_splits_a_run_the_requested_face_ca
   // embedded subset lost its cmap produces, and what the invoice-free scan of intro-数科 found on
   // page 5. The run comes back in stretches instead, each mapped by a face that has its
   // characters, and the stretches add up to the run.
-  FontProvider provider(shared_device());
+  FontProvider provider;
   GlyphRunItem run = letter_run("Arial");
   run.size_dip = 24.0f;
   run.utf8 = "A\xE4\xB8\xAD";
@@ -245,6 +237,13 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_splits_a_run_the_requested_face_ca
 // A document names the face it was written with; the machine usually has none of them. The name
 // declares the style, and the style is what the stand-in is chosen by -- otherwise every one of
 // them becomes the same sans face.
+// The provider holds a DirectWrite factory and nothing else: no render target, no device. That
+// is what lets a document's fonts outlive a window surface that had to be rebuilt.
+TEST(font_provider_needs_no_graphics_device) {
+  ofd::render::FontProvider provider;
+  CHECK(!provider.choose("Segoe UI", false, false).family.empty());
+}
+
 TEST(font_style_stand_in_reads_the_style_a_name_declares) {
   CHECK_EQ(ofd::render::style_stand_in("\xE6\x96\xB9\xE6\xAD\xA3\xE5\xB0\x8F\xE6\xA0\x87\xE5\xAE\x8B"
                                        "\xE4\xBD\x93"),
@@ -261,7 +260,7 @@ TEST(font_style_stand_in_reads_the_style_a_name_declares) {
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_prefers_the_style_a_missing_name_declares) {
   // "方正小标宋体" is not installed on a stock Windows; the run has to come out in a Song face
   // rather than whichever sans the system chain happens to open with.
-  FontProvider provider(shared_device());
+  FontProvider provider;
   if (provider.collection_for("SimSun") == nullptr) {
     note_skip("SimSun is not installed");
     return;
@@ -273,7 +272,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_prefers_the_style_a_missing_name_d
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_font_file_keeps_going) {
-  FontProvider provider(shared_device());
+  FontProvider provider;
 
   // The package named a font but shipped nothing, and what it shipped is not a font at all.
   // Neither is allowed to throw: an embedded font that cannot be read is a degraded page, not
@@ -296,7 +295,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_missing_font_file_keeps_going) {
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_offsets_y_move_glyphs) {
   // The item's per-character downward offsets become DWRITE_GLYPH_OFFSET ascender offsets,
   // which run the other way: a glyph moved 10 DIP down carries -10.
-  FontProvider provider(shared_device());
+  FontProvider provider;
   GlyphRunItem run;
   run.font_family = "Segoe UI";
   run.size_dip = 20.0f;
@@ -317,7 +316,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_offsets_y_move_glyphs) {
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
   // OFD clears a password row with a negative advance, so a zero advance may mean "ask the
   // font" but a negative one is a real movement back to the left margin.
-  FontProvider provider(shared_device());
+  FontProvider provider;
   GlyphRunItem run;
   run.font_family = "Segoe UI";
   run.size_dip = 20.0f;
@@ -345,7 +344,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_uses_the_file_a_run_names_not_its_
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
-  FontProvider provider(shared_device());
+  FontProvider provider;
   provider.add_embedded_font("Twin Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
   provider.add_embedded_font("Twin Sans", complete, 1);
 
@@ -375,7 +374,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_draws_the_glyphs_a_run_names) {
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
-  FontProvider provider(shared_device());
+  FontProvider provider;
   provider.add_embedded_font("Index Sans", font, 0);
 
   // What the face answers for the same text by character, so the indices below are real ones and

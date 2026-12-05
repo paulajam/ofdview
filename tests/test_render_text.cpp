@@ -41,7 +41,7 @@ ofd::render::D2dDevice& shared_device() {
 }
 
 ofd::render::FontProvider& fonts() {
-  static ofd::render::FontProvider provider(shared_device());
+  static ofd::render::FontProvider provider;
   return provider;
 }
 
@@ -294,7 +294,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_embedded_font_draws) {
 
   // Its own provider: registering a font changes what its family names resolve to, and the
   // rest of this file shares one provider.
-  ofd::render::FontProvider provider(shared_device());
+  ofd::render::FontProvider provider;
   const Bitmap bitmap = render_display_list(list, 1.0f, &provider);
 
   // The run drew: ink right of the origin and above the baseline, as for a system font.
