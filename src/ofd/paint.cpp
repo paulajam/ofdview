@@ -416,6 +416,11 @@ std::optional<Paint> paint_from_color(const schema::CT_Color& color,
     ramp.extend = color.radial->extend.value_or(1);
     return Paint{ramp.stops.front().color, ramp};
   }
+  // A colour the document wrote and this layer could not read paints as black, the fallback a
+  // reader shows rather than dropping the object that carries it.
+  if (color.value_unreadable) {
+    return Paint{};
+  }
   // A pattern or a Gouraud shading is modelled but not drawn; the solid colour is what the element
   // carries as its fallback, exactly as it was before the ramps existed.
   if (color.value || color.index) {

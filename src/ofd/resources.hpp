@@ -20,6 +20,7 @@
 #include <unordered_map>
 
 #include "ofd/paint.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/schema/read.hpp"
 #include "ofd/types.hpp"
 #include "pugixml.hpp"
@@ -92,6 +93,15 @@ struct MultimediaRes {
   std::string media_file;
 };
 
+// One `CompositeGraphicUnit` (表 50): the reusable group a `CompositeObject` names with its
+// `ResourceID`. The objects stay in the schema's own model; resolving them into display items is
+// the content layer's job.
+struct CompositeUnitRes {
+  float width_mm{0};
+  float height_mm{0};
+  std::vector<schema::PageObject> objects;
+};
+
 // The resource tables of one document, keyed by ID. Lookups never insert: an unknown ID
 // reads as nullptr. They build the string key the map is ordered by, so looking one up may
 // throw std::bad_alloc -- which is why none of them is noexcept, where an allocation failure
@@ -101,10 +111,12 @@ struct ResourceSet {
   std::unordered_map<std::string, ColorSpaceRes> color_spaces;
   std::unordered_map<std::string, DrawParamRes> draw_params;
   std::unordered_map<std::string, MultimediaRes> multimedias;
+  std::unordered_map<std::string, CompositeUnitRes> composite_units;
 
   const FontRes* font(std::string_view id) const;
   const ColorSpaceRes* color_space(std::string_view id) const;
   const MultimediaRes* multimedia(std::string_view id) const;
+  const CompositeUnitRes* composite_unit(std::string_view id) const;
 };
 
 // Reads one `ofd:Res` root. An entry without an ID cannot be referenced and is skipped;

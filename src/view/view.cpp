@@ -694,8 +694,7 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   // read at all.
   const std::vector<ofd::PageInfo>& pages = package->pages();
   const auto page0 = static_cast<std::size_t>(index);
-  const ofd::PageContent content =
-      ofd::parse_content(package->page_content_xml(page0), resources);
+  ofd::PageContent content = ofd::parse_content(package->page_content_xml(page0), resources);
 
   // The page's templates, sorted into the slot their ZOrder names. Each slot's template paints
   // under the page's own layers of that slot (GB/T 33190-2016 图16), so a Background template is
@@ -714,7 +713,14 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
       continue;
     }
     ofd::PageContent template_content = ofd::parse_content(template_root, resources);
+    // 表 12: a page that writes no Area of its own takes its template's, and only then the
+    // document's PageArea answers -- which layout_page() already does when the page is still 0.
+    ofd::inherit_page_area(content, template_content);
     ofd::PageContent& slot = templates[static_cast<std::size_t>(reference.order)];
+    if (!(slot.width_mm > 0.0f)) {
+      slot.width_mm = template_content.width_mm;
+      slot.height_mm = template_content.height_mm;
+    }
     for (ofd::Layer& layer : template_content.layers) {
       slot.layers.push_back(std::move(layer));
     }

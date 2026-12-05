@@ -200,6 +200,9 @@ Document parse_document(const Ctx& ctx, pugi::xml_node root) {
               reference.z_order = TemplateOrder::Foreground;
             } else if (*z_order == "Background") {
               reference.z_order = TemplateOrder::Background;
+            } else if (*z_order == "Body") {
+              // 表 13 describes this the same way a layer's Type is described.
+              reference.z_order = TemplateOrder::Body;
             }
           }
           reference.base_loc = require_string(node_ctx, node, "BaseLoc").value_or("");

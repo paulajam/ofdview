@@ -23,6 +23,11 @@
 
 namespace ofd {
 
+namespace schema {
+class Diagnostics;
+struct Page;
+}  // namespace schema
+
 // One `ofd:TextCode`: the text, its origin inside the text object, and the advances OFD
 // lists in `DeltaX` and `DeltaY`. Both lists are kept exactly as parsed -- after the
 // run-length form is expanded -- even though they may be shorter than the text or empty;
@@ -185,6 +190,17 @@ struct PathObject {
   std::vector<ClipArea> clips;
 };
 
+// One image's `ofd:Border` (表 43): the frame drawn around a picture. Modelled so the model says
+// what the document said; the layout does not draw it yet.
+struct ImageBorder {
+  float line_width_mm{0.353f};
+  float horizonal_corner_radius{0};
+  float vertical_corner_radius{0};
+  float dash_offset_mm{0};
+  std::vector<float> dash_pattern;
+  std::optional<Paint> color;
+};
+
 // One `ofd:ImageObject`. `resource_id` names an `ofd:MultiMedia` entry in the resource
 // tables; `boundary` is where the image is placed on the page.
 struct ImageObject {
@@ -204,6 +220,8 @@ struct ImageObject {
   std::optional<Matrix> ctm;
   // The object's `ofd:Clips`, as TextObject::clips describes them.
   std::vector<ClipArea> clips;
+  // `Border` (表 43), unset when the picture has none.
+  std::optional<ImageBorder> border;
 };
 
 // One `ofd:CompositeObject` (第 13 章): a group drawn as one unit, with its own `Boundary`, `CTM`
@@ -278,14 +296,28 @@ struct ContentError : std::runtime_error {
 };
 
 // Parses a page's Content.xml root, which must be the `ofd:Page` element; anything else
-// throws ContentError. The page size comes from `Area/PhysicalBox`, and a box that cannot
-// be read leaves both sizes at 0 so the caller can fall back to the size Document.xml
-// declares for the page. Draw-parameter references stay unresolved.
+// throws ContentError. The page size comes from `Area/PhysicalBox` (ST_Box "x y w h"), and a
+// box that cannot be read leaves both sizes at 0 so the caller can fall back to a template's
+// area and then to the size Document.xml declares for the page. Draw-parameter references
+// stay unresolved.
 PageContent parse_content(pugi::xml_node content_root);
 
-// The same, resolving each path's `DrawParamID` against `resources`: a path without a
-// usable `LineWidth` takes the width of the draw parameter it references. An ID the tables
-// do not hold leaves the OFD default of 1 pt (0.353 mm) in place.
-PageContent parse_content(pugi::xml_node content_root, const ResourceSet& resources);
+// The same, resolving every reference against `resources`: a path or text object without a
+// usable pen field takes the one its draw parameter names (along that parameter's `Relative`
+// chain), a colour names its `ColorSpace` there, and an image names its `MultiMedia` there.
+// `diagnostics`, when not null, receives what the parse layer could not read.
+PageContent parse_content(pugi::xml_node content_root, const ResourceSet& resources,
+                          schema::Diagnostics* diagnostics = nullptr);
+
+// The page tree as the layout input, without the XML in between: the seam a test or a caller
+// that already has the schema model uses. `parse_content` is the two-line wrapper over it.
+PageContent page_from_schema(const schema::Page& page, const ResourceSet& resources,
+                             schema::Diagnostics* diagnostics = nullptr);
+
+// 表 12: a page that writes no `Area` of its own uses its template page's, and only when the
+// template writes none either does the document's PageArea answer. `template_page`'s area is
+// copied only when this page has none, so calling it once per referenced template keeps the
+// first one that has one.
+void inherit_page_area(PageContent& page, const PageContent& template_page);
 
 }  // namespace ofd

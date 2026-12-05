@@ -114,6 +114,7 @@ void read_value_text(const Ctx& ctx, std::string_view path, std::string_view tex
         }
         out.value.reset();
         out.value_hexed = false;
+        out.value_unreadable = true;
         return;
       }
       hexed = true;
@@ -124,6 +125,7 @@ void read_value_text(const Ctx& ctx, std::string_view path, std::string_view tex
       }
       out.value.reset();
       out.value_hexed = false;
+      out.value_unreadable = true;
       return;
     }
     values.push_back(value);
@@ -598,6 +600,56 @@ std::optional<CT_CGTransform> read_transform(const Ctx& ctx, pugi::xml_node node
   return transform;
 }
 
+// The most advances one DeltaX/DeltaY may expand to. The run-length form turns a short attribute
+// into an arbitrarily long list, so the cap is what keeps a hostile document from asking for all
+// the memory it likes with three tokens.
+constexpr std::size_t kMaxDeltaEntries = 100000;
+
+// `DeltaX` and `DeltaY` accept the run-length form as well as bare numbers: `g <count> <value>`
+// emits `value` `count` times. A real e-invoice sets a whole row of a password block with
+// `g 27 0 4.5`, so reading the attribute as a plain list would leave the code with no advances.
+// A malformed group drops the list, exactly as one non-numeric entry does: a list missing its
+// middle would shift every glyph after the hole.
+std::optional<std::vector<float>> read_delta(const Ctx& ctx, pugi::xml_node node,
+                                             std::string_view name) {
+  const std::optional<std::string> text = attr_string(ctx, node, name);
+  if (!text) {
+    return std::nullopt;
+  }
+  std::vector<std::string_view> tokens;
+  split_tokens(*text, tokens);
+  std::vector<float> values;
+  for (std::size_t index = 0; index < tokens.size();) {
+    if (tokens[index] == "g") {
+      int count = 0;
+      float value = 0.0f;
+      if (index + 2 >= tokens.size() || !parse_int(tokens[index + 1], count) || count < 0 ||
+          !parse_real(tokens[index + 2], value) ||
+          static_cast<std::size_t>(count) > kMaxDeltaEntries - values.size()) {
+        if (ctx.diagnostics != nullptr) {
+          ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@" + std::string(name),
+                               "a malformed run-length group is not a list of advances");
+        }
+        return std::nullopt;
+      }
+      values.insert(values.end(), static_cast<std::size_t>(count), value);
+      index += 3;
+      continue;
+    }
+    float value = 0.0f;
+    if (!parse_real(tokens[index], value) || values.size() >= kMaxDeltaEntries) {
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@" + std::string(name),
+                             "a malformed list is not a list of advances");
+      }
+      return std::nullopt;
+    }
+    values.push_back(value);
+    ++index;
+  }
+  return values;
+}
+
 // One `ofd:TextCode` (表 46). The text is kept exactly as written: a run " AI " uses its spaces,
 // and its DeltaX has an advance for every one of them.
 CT_TextCode read_text_code(const Ctx& ctx, pugi::xml_node node) {
@@ -605,8 +657,8 @@ CT_TextCode read_text_code(const Ctx& ctx, pugi::xml_node node) {
   code.text = element_text_exact(ctx, node);
   code.x = attr_real(ctx, node, "X");
   code.y = attr_real(ctx, node, "Y");
-  code.delta_x = attr_array(ctx, node, "DeltaX");
-  code.delta_y = attr_array(ctx, node, "DeltaY");
+  code.delta_x = read_delta(ctx, node, "DeltaX");
+  code.delta_y = read_delta(ctx, node, "DeltaY");
   return code;
 }
 
@@ -807,6 +859,13 @@ CT_Text read_ct_text(const Ctx& ctx, pugi::xml_node node) {
   }
   read_actions(ctx, node, text.actions);
   read_clips(ctx, node, text.clips);
+  // 表 45 writes the two colours as elements, and generators write them as attributes
+  // (`FillColor="156 82 35"`); `Color` is a third spelling for the fill.
+  text.fill_color = read_color_child(ctx, node, "FillColor");
+  if (!text.fill_color) {
+    text.fill_color = read_color_child(ctx, node, "Color");
+  }
+  text.stroke_color = read_color_child(ctx, node, "StrokeColor");
 
   // The schema groups each TextCode's CGTransform entries immediately before that code, so the
   // transforms read so far belong to the code that follows them.
@@ -818,11 +877,11 @@ CT_Text read_ct_text(const Ctx& ctx, pugi::xml_node node) {
     }
     const std::string_view local = xml::local_name(child_node);
     const Ctx child_context = child_ctx(ctx, local);
-    if (local == "FillColor") {
-      text.fill_color = read_color(child_context, child_node);
-    } else if (local == "StrokeColor") {
-      text.stroke_color = read_color(child_context, child_node);
-    } else if (local == "CGTransform") {
+    if (local == "FillColor" || local == "StrokeColor" || local == "Color") {
+      // Read above, attribute spellings included.
+      continue;
+    }
+    if (local == "CGTransform") {
       if (std::optional<CT_CGTransform> transform =
               read_transform(child_context, child_node)) {
         pending.push_back(std::move(*transform));
@@ -871,16 +930,16 @@ PathObject read_path_object(const Ctx& ctx, pugi::xml_node node) {
   }
   object.stroke_color = read_color_child(ctx, node, "StrokeColor");
   object.fill_color = read_color_child(ctx, node, "FillColor");
-  // The schema writes the outline in an AbbreviatedData element; the `Data` attribute is what some
-  // generators write instead.
-  if (const pugi::xml_node data = child(ctx, node, "AbbreviatedData")) {
-    object.abbreviated_data = element_text(child_ctx(ctx, "AbbreviatedData"), data);
-  } else if (const std::optional<std::string> attribute_data = attr_string(ctx, node, "Data")) {
+  // A path carrying both spellings keeps the `Data` attribute, which is what this parser always
+  // did and what documents that write both mean.
+  if (const std::optional<std::string> attribute_data = attr_string(ctx, node, "Data")) {
     if (ctx.diagnostics != nullptr) {
       ctx.diagnostics->add(Diagnostic::Severity::Legacy, ctx.path + "@Data",
                            "the standard writes the outline as an AbbreviatedData element");
     }
     object.abbreviated_data = *attribute_data;
+  } else if (const pugi::xml_node data = child(ctx, node, "AbbreviatedData")) {
+    object.abbreviated_data = element_text(child_ctx(ctx, "AbbreviatedData"), data);
   }
   read_actions(ctx, node, object.actions);
   read_clips(ctx, node, object.clips);
@@ -1133,9 +1192,15 @@ Page parse_page(const Ctx& ctx, pugi::xml_node root) {
           reference.z_order = TemplateOrder::Foreground;
         } else if (*z_order == "Background") {
           reference.z_order = TemplateOrder::Background;
+        } else if (*z_order == "Body") {
+          if (child_context.diagnostics != nullptr) {
+            child_context.diagnostics->add(Diagnostic::Severity::Legacy,
+                                           child_context.path + "@ZOrder",
+                                           "Page.xsd gives ZOrder Background and Foreground; Body "
+                                           "is what a generator writes for the body slot");
+          }
+          reference.z_order = TemplateOrder::Body;
         } else {
-          // `ZOrder` accepts Background and Foreground only (表 12); "Body" is what a generator
-          // writes for the template that paints with the body.
           if (child_context.diagnostics != nullptr) {
             child_context.diagnostics->add(Diagnostic::Severity::Legacy,
                                            child_context.path + "@ZOrder",

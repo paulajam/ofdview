@@ -31,7 +31,10 @@ namespace ofd::schema {
 // CT_Layer's `Type` (表 15) and a template's `ZOrder` (表 12). `Body` is not a value `ZOrder`
 // accepts; a document that writes it is honoured as Background, with a Legacy diagnostic.
 enum class LayerType { Body, Background, Foreground, Custom };
-enum class TemplateOrder { Background, Foreground };
+// `ZOrder` accepts Background and Foreground in `Page.xsd`, while 表 12 and 表 13 describe the same
+// handling as a layer's `Type`; documents write `Body` for the template that paints with the body,
+// so it is kept as its own value with a Legacy diagnostic rather than folded into Background.
+enum class TemplateOrder { Background, Body, Foreground };
 
 // CT_Path's `Rule` (表 35), the gradient/pattern enumerations (表 28-31) and CT_Color's colour
 // models.
@@ -58,6 +61,9 @@ struct ColorValue {
   bool value_hexed{false};
   // The whole colour was written as `#RRGGBB`/`#RGB`; the components are on the 8-bit scale.
   bool value_whole_hex{false};
+  // A `Value` the document wrote and this layer could not read. An unreadable colour paints as
+  // black -- the fallback a reader shows for a colour it cannot use -- rather than as no paint.
+  bool value_unreadable{false};
   // `Index`: a palette entry, used when `Value` is absent (表 26).
   std::optional<int> index;
   // `ColorSpace`: the resource this colour's channels are read in; the document's DefaultCS when

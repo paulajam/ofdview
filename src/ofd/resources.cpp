@@ -1,7 +1,5 @@
 #include "ofd/resources.hpp"
 
-#include <charconv>
-#include <system_error>
 
 #include <cstddef>
 #include <optional>
@@ -10,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "ofd/numbers.hpp"
 #include "ofd/package.hpp"
 #include "ofd/paint.hpp"
 #include "ofd/path.hpp"
@@ -48,24 +47,6 @@ ColorSpaceType color_space_type(std::string_view type) {
   return ColorSpaceType::Gray;
 }
 
-// A list of lengths as the space-separated text the layout pass still parses: the model keeps the
-// numbers, and the display list keeps the spelling its one reader takes.
-std::string join_numbers(const std::vector<float>& values) {
-  std::string out;
-  char buffer[32];
-  for (const float value : values) {
-    const std::to_chars_result result = std::to_chars(buffer, buffer + sizeof buffer, value);
-    if (result.ec != std::errc{}) {
-      continue;
-    }
-    if (!out.empty()) {
-      out.push_back(' ');
-    }
-    out.append(buffer, result.ptr);
-  }
-  return out;
-}
-
 // The schema's `CT_DrawParam` light pen, as the table the rest of the viewer looks up.
 DrawParamRes to_draw_param(const schema::CT_DrawParam& param,
                            const std::unordered_map<std::string, ColorSpaceRes>& color_spaces) {
@@ -73,7 +54,7 @@ DrawParamRes to_draw_param(const schema::CT_DrawParam& param,
   out.id = param.id;
   out.line_width_mm = param.line_width;
   if (param.dash_pattern) {
-    out.dash_pattern = join_numbers(*param.dash_pattern);
+    out.dash_pattern = format_real_list(*param.dash_pattern);
   }
   out.dash_offset_mm = param.dash_offset;
   out.miter_limit = param.miter_limit;
@@ -114,6 +95,12 @@ const MultimediaRes* ResourceSet::multimedia(std::string_view id) const {
   const std::unordered_map<std::string, MultimediaRes>::const_iterator found =
       multimedias.find(std::string(id));
   return found == multimedias.end() ? nullptr : &found->second;
+}
+
+const CompositeUnitRes* ResourceSet::composite_unit(std::string_view id) const {
+  const std::unordered_map<std::string, CompositeUnitRes>::const_iterator found =
+      composite_units.find(std::string(id));
+  return found == composite_units.end() ? nullptr : &found->second;
 }
 
 ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
@@ -176,6 +163,13 @@ ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
     }
     out.multimedias[entry.id] = std::move(entry);
   }
+  for (const schema::CT_VectorG& unit : model->composite_graphic_units) {
+    CompositeUnitRes entry;
+    entry.width_mm = unit.width;
+    entry.height_mm = unit.height;
+    entry.objects = unit.content.objects;
+    out.composite_units[unit.id] = std::move(entry);
+  }
   return out;
 }
 
@@ -194,6 +188,9 @@ void merge(ResourceSet& into, ResourceSet&& from) {
   }
   for (auto& entry : from.multimedias) {
     into.multimedias.insert_or_assign(entry.first, std::move(entry.second));
+  }
+  for (auto& entry : from.composite_units) {
+    into.composite_units.insert_or_assign(entry.first, std::move(entry.second));
   }
 }
 

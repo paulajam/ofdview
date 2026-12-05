@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <string>
 #include <system_error>
 #include <vector>
 
@@ -74,6 +75,25 @@ inline bool parse_real_list(std::string_view text, std::vector<float>& out) {
     index = end;
   }
   return true;
+}
+
+// The other direction: a list of numbers as the one-line, space-separated text an OFD attribute
+// holds. Used where the model keeps numbers and a consumer still reads the text -- the dash
+// pattern the layout pass parses.
+inline std::string format_real_list(const std::vector<float>& values) {
+  std::string out;
+  char buffer[32];
+  for (const float value : values) {
+    const std::to_chars_result result = std::to_chars(buffer, buffer + sizeof buffer, value);
+    if (result.ec != std::errc{}) {
+      continue;
+    }
+    if (!out.empty()) {
+      out.push_back(' ');
+    }
+    out.append(buffer, static_cast<std::size_t>(result.ptr - buffer));
+  }
+  return out;
 }
 
 }  // namespace ofd

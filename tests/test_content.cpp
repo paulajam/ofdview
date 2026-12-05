@@ -1963,3 +1963,184 @@ TEST(content_drops_a_cgtransform_it_cannot_read) {
   REQUIRE(text != nullptr);
   CHECK(text->glyph_maps.empty());
 }
+
+TEST(content_page_area_with_an_origin_keeps_its_own_size) {
+  // 表 2: ST_Box is "x y w h". A box at (10, 20) that is 210 by 297 mm is 210 by 297, not the
+  // 200 by 277 its far corner arithmetic used to give.
+  const std::string text =
+      std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") +
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>10 20 210 297</ofd:PhysicalBox></ofd:Area>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>";
+  pugi::xml_document doc;
+  REQUIRE(ofd::xml::load(doc, as_bytes(text), nullptr));
+  const pugi::xml_node root = ofd::xml::child(doc, ofd::xml::kOfdNs, "Page");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  CHECK_EQ(page.width_mm, 210.0f);
+  CHECK_EQ(page.height_mm, 297.0f);
+}
+
+TEST(content_composite_draws_the_resource_the_standard_names) {
+  // 表 49: the group's content is the CompositeGraphicUnit its ResourceID names, not inline
+  // children.
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:CompositeGraphicUnits><ofd:CompositeGraphicUnit ID=\"9\" Width=\"10\" Height=\"4\">"
+      "<ofd:Content><ofd:TextObject ID=\"1\" Font=\"1\" Size=\"3\" Boundary=\"0 0 10 4\">"
+      "<ofd:TextCode X=\"0\" Y=\"2\">A</ofd:TextCode></ofd:TextObject></ofd:Content>"
+      "</ofd:CompositeGraphicUnit></ofd:CompositeGraphicUnits>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc, "<ofd:Layer><ofd:CompositeObject ID=\"2\" ResourceID=\"9\" Boundary=\"0 0 10 4\"/>"
+           "</ofd:Layer>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  const auto* composite =
+      object_at<std::shared_ptr<ofd::CompositeObject>>(page, 0, 0);
+  REQUIRE(composite != nullptr);
+  REQUIRE((*composite)->objects.size() == 1u);
+  const auto* text = std::get_if<ofd::TextObject>(&(*composite)->objects[0]);
+  REQUIRE(text != nullptr);
+  CHECK_EQ(text->codes[0].text, std::string("A"));
+}
+
+TEST(content_paints_the_palette_colour_a_colour_space_declares) {
+  // 表 25-27: Index selects a palette entry of the ColorSpace the colour names.
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\">"
+      "<ofd:Palette><ofd:CV>0 0 0</ofd:CV><ofd:CV>255 0 0</ofd:CV></ofd:Palette>"
+      "</ofd:ColorSpace></ofd:ColorSpaces>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Index=\"1\" ColorSpace=\"5\"/></ofd:PathObject></ofd:Layer>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK(path->fill->color.kind == ofd::Color::Kind::Rgb);
+  CHECK_EQ(path->fill->color.c[0], 1.0f);
+  CHECK_EQ(path->fill->color.c[1], 0.0f);
+  CHECK_EQ(path->fill->color.c[2], 0.0f);
+}
+
+TEST(content_distributes_gradient_stops_that_have_no_position) {
+  // 8.3.4.2: two stops with no Position are 0 and 1.0; three are 0, 0.5, 1.0; a written position
+  // stays where it was written.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\"><ofd:FillColor>"
+      "<ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"10 0\">"
+      "<ofd:Segment><ofd:Color Value=\"255 0 0\"/></ofd:Segment>"
+      "<ofd:Segment><ofd:Color Value=\"0 0 255\"/></ofd:Segment></ofd:AxialShd>"
+      "</ofd:FillColor></ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"true\"><ofd:FillColor>"
+      "<ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"10 0\">"
+      "<ofd:Segment><ofd:Color Value=\"255 0 0\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"0.2\"><ofd:Color Value=\"0 255 0\"/></ofd:Segment>"
+      "<ofd:Segment><ofd:Color Value=\"0 0 255\"/></ofd:Segment></ofd:AxialShd>"
+      "</ofd:FillColor></ofd:PathObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::PathObject* two = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(two != nullptr);
+  REQUIRE(two->fill.has_value());
+  REQUIRE(two->fill->gradient.has_value());
+  REQUIRE(two->fill->gradient->stops.size() == 2u);
+  CHECK_EQ(two->fill->gradient->stops[0].position, 0.0f);
+  CHECK_EQ(two->fill->gradient->stops[1].position, 1.0f);
+
+  const ofd::PathObject* mid = object_at<ofd::PathObject>(page, 0, 1);
+  REQUIRE(mid != nullptr);
+  REQUIRE(mid->fill.has_value());
+  REQUIRE(mid->fill->gradient.has_value());
+  REQUIRE(mid->fill->gradient->stops.size() == 3u);
+  CHECK_EQ(mid->fill->gradient->stops[1].position, 0.2f);
+  CHECK_EQ(mid->fill->gradient->stops[2].position, 1.0f);
+}
+
+TEST(content_reads_an_image_border_as_the_standard_writes_it) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer><ofd:ImageObject ID=\"1\" ResourceID=\"9\" Boundary=\"0 0 4 4\">"
+      "<ofd:Border LineWidth=\"0.5\" HorizonalCornerRadius=\"1\" VerticalCornerRadius=\"2\">"
+      "<ofd:BorderColor Value=\"255 0 0\"/></ofd:Border></ofd:ImageObject></ofd:Layer>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root);
+
+  const ofd::ImageObject* image = object_at<ofd::ImageObject>(page, 0, 0);
+  REQUIRE(image != nullptr);
+  REQUIRE(image->border.has_value());
+  CHECK_EQ(image->border->line_width_mm, 0.5f);
+  CHECK_EQ(image->border->horizonal_corner_radius, 1.0f);
+  CHECK_EQ(image->border->vertical_corner_radius, 2.0f);
+  REQUIRE(image->border->color.has_value());
+  CHECK_EQ(image->border->color->color.c[0], 1.0f);
+}
+
+TEST(content_diagnostics_name_the_element_that_was_not_read) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc, "<ofd:Layer><ofd:TextObject ID=\"1\" Font=\"2\" Size=\"abc\">"
+           "<ofd:TextCode X=\"0\" Y=\"0\">x</ofd:TextCode></ofd:TextObject></ofd:Layer>");
+  REQUIRE(root);
+  ofd::schema::Diagnostics diagnostics;
+  (void)ofd::parse_content(root, ofd::ResourceSet{}, &diagnostics);
+  CHECK_EQ(diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
+  CHECK(diagnostics.entries().front().path.find("TextObject") != std::string::npos);
+  CHECK(diagnostics.entries().front().path.find("Size") != std::string::npos);
+}
+
+TEST(content_page_area_falls_back_to_its_template_then_the_document) {
+  // 表 12: a page that writes no Area uses its template page's; with neither, the size stays
+  // unset and the layout falls back to the document's PageArea.
+  const std::string page_text =
+      std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") +
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>";
+  const std::string template_text =
+      std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") +
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>0 0 120 80</ofd:PhysicalBox></ofd:Area>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>";
+  pugi::xml_document page_doc;
+  pugi::xml_document template_doc;
+  REQUIRE(ofd::xml::load(page_doc, as_bytes(page_text), nullptr));
+  REQUIRE(ofd::xml::load(template_doc, as_bytes(template_text), nullptr));
+  ofd::PageContent page = ofd::parse_content(ofd::xml::child(page_doc, ofd::xml::kOfdNs, "Page"));
+  const ofd::PageContent template_page =
+      ofd::parse_content(ofd::xml::child(template_doc, ofd::xml::kOfdNs, "Page"));
+  CHECK_EQ(page.width_mm, 0.0f);
+
+  ofd::inherit_page_area(page, template_page);
+  CHECK_EQ(page.width_mm, 120.0f);
+  CHECK_EQ(page.height_mm, 80.0f);
+
+  // An own area is never overridden.
+  ofd::PageContent own = template_page;
+  own.width_mm = 10.0f;
+  own.height_mm = 20.0f;
+  ofd::inherit_page_area(own, template_page);
+  CHECK_EQ(own.width_mm, 10.0f);
+  CHECK_EQ(own.height_mm, 20.0f);
+}
