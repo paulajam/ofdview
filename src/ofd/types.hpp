@@ -7,12 +7,19 @@
 
 namespace ofd {
 
-// Axis-aligned box in millimetres, the unit OFD uses for page geometry.
+// Axis-aligned box in millimetres, the unit OFD uses for page geometry. `w` and `h` are the
+// width and height: ST_Box is "x y w h" (表 2), not two corners.
 struct BBox {
   float x{0};
   float y{0};
   float w{0};
   float h{0};
+};
+
+// One point in millimetres, the schema's ST_Pos: an x and a y, space-separated in the file.
+struct Pos {
+  float x{0};
+  float y{0};
 };
 
 // An OFD transformation matrix in the order the files store it (a b c d e f), mapping
