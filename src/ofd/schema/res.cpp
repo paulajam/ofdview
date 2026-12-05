@@ -77,11 +77,11 @@ CT_DrawParam read_draw_param(const Ctx& ctx, pugi::xml_node node) {
   param.miter_limit = attr_real(ctx, node, "MiterLimit");
   param.dash_pattern = attr_array(ctx, node, "DashPattern");
   if (const std::optional<std::string> cap = attr_string(ctx, node, "Cap")) {
-    if (*cap == "Butt") {
+    if (ascii_iequals(*cap, "Butt")) {
       param.cap = CapStyle::Butt;
-    } else if (*cap == "Round") {
+    } else if (ascii_iequals(*cap, "Round")) {
       param.cap = CapStyle::Round;
-    } else if (*cap == "Square") {
+    } else if (ascii_iequals(*cap, "Square")) {
       param.cap = CapStyle::Square;
     } else if (ctx.diagnostics != nullptr) {
       ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@Cap",
@@ -89,11 +89,11 @@ CT_DrawParam read_draw_param(const Ctx& ctx, pugi::xml_node node) {
     }
   }
   if (const std::optional<std::string> join = attr_string(ctx, node, "Join")) {
-    if (*join == "Miter") {
+    if (ascii_iequals(*join, "Miter")) {
       param.join = JoinStyle::Miter;
-    } else if (*join == "Round") {
+    } else if (ascii_iequals(*join, "Round")) {
       param.join = JoinStyle::Round;
-    } else if (*join == "Bevel") {
+    } else if (ascii_iequals(*join, "Bevel")) {
       param.join = JoinStyle::Bevel;
     } else if (ctx.diagnostics != nullptr) {
       ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@Join",
@@ -116,10 +116,9 @@ CT_ColorSpace read_color_space(const Ctx& ctx, pugi::xml_node node) {
     const std::vector<pugi::xml_node> entries = children(palette_ctx, palette, "CV");
     for (std::size_t index = 0; index < entries.size(); ++index) {
       const Ctx entry_ctx = child_ctx(palette_ctx, "CV", index + 1);
-      if (std::optional<std::vector<float>> values =
-              parse_array_text(entry_ctx, entry_ctx.path, element_text(entry_ctx, entries[index]))) {
-        space.palette.push_back(std::move(*values));
-      }
+      // Every CV keeps its position, readable or not: an `Index` counts entries, not colours.
+      space.palette.push_back(
+          parse_components_text(entry_ctx, entry_ctx.path, element_text(entry_ctx, entries[index])));
     }
   }
   space.id = read_id(ctx, node).value_or("");

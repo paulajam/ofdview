@@ -388,3 +388,23 @@ TEST(schema_page_reads_the_pattern_a_colour_names) {
   CHECK_EQ((*color.pattern)->cell_content->objects.size(), 1u);
   CHECK(!color.is_solid());
 }
+
+TEST(schema_page_reads_every_enum_spelling_in_any_case) {
+  // The removed readers compared with ascii_iequals, so a document that writes `round` or
+  // `background` in another case painted what it asked for. These spellings must keep working.
+  Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) +
+            " Boundary=\"0 0 1 1\" Cap=\"round\" Join=\"bevel\" Rule=\"even-odd\"/>");
+  const ofd::schema::PathObject path = ofd::schema::read_path_object(f.ctx, f.node);
+  CHECK(path.cap.value_or(ofd::CapStyle::Butt) == ofd::CapStyle::Round);
+  CHECK(path.join.value_or(ofd::JoinStyle::Miter) == ofd::JoinStyle::Bevel);
+  CHECK(path.rule == ofd::schema::FillRule::EvenOdd);
+
+  Fixture page(std::string("<ofd:Page ") + std::string(kNs) + ">"
+               "<ofd:Template TemplateID=\"2\" ZOrder=\"foreground\"/>"
+               "<ofd:Content><ofd:Layer Type=\"background\"/></ofd:Content></ofd:Page>");
+  const ofd::schema::Page parsed = ofd::schema::parse_page(page.ctx, page.node);
+  REQUIRE(parsed.templates.size() == 1u);
+  CHECK(parsed.templates[0].z_order == ofd::schema::TemplateOrder::Foreground);
+  REQUIRE(parsed.layers.size() == 1u);
+  CHECK(parsed.layers[0].type == ofd::schema::LayerType::Background);
+}

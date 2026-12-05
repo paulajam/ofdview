@@ -2144,3 +2144,99 @@ TEST(content_page_area_falls_back_to_its_template_then_the_document) {
   CHECK_EQ(own.width_mm, 10.0f);
   CHECK_EQ(own.height_mm, 20.0f);
 }
+
+TEST(content_palette_index_survives_an_unreadable_entry) {
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+      "<ofd:CV>garbage</ofd:CV><ofd:CV>255 0 0</ofd:CV>"
+      "</ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Index=\"1\" ColorSpace=\"5\"/></ofd:PathObject></ofd:Layer>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK_EQ(path->fill->color.c[0], 1.0f);
+  CHECK_EQ(path->fill->color.c[2], 0.0f);
+}
+
+TEST(content_paints_a_hex_palette_entry_as_the_generator_wrote_it) {
+  pugi::xml_document res_doc;
+  const pugi::xml_node res_root = parse_res_root(
+      res_doc,
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+      "<ofd:CV>#ee #20 #25</ofd:CV></ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>");
+  REQUIRE(res_root);
+  const ofd::ResourceSet resources = ofd::parse_resources(res_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Index=\"0\" ColorSpace=\"5\"/></ofd:PathObject></ofd:Layer>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root, resources);
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK(std::abs(path->fill->color.c[0] - 238.0f / 255.0f) < 1e-4f);
+  CHECK(std::abs(path->fill->color.c[1] - 32.0f / 255.0f) < 1e-4f);
+  CHECK(std::abs(path->fill->color.c[2] - 37.0f / 255.0f) < 1e-4f);
+}
+
+TEST(content_nested_page_block_without_boundary_keeps_the_outer_clip) {
+  // A page block inside a page block inherits the clip its container states; only a block that
+  // writes its own Boundary replaces it. Dropping the outer clip would paint a group's
+  // content outside the group.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:PageBlock ID=\"2\" Boundary=\"5 6 100 200\">"
+      "<ofd:PageBlock ID=\"3\"><ofd:Layer ID=\"4\">"
+      "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer></ofd:PageBlock></ofd:PageBlock>");
+  REQUIRE(root);
+  const ofd::PageContent page = ofd::parse_content(root);
+  REQUIRE(page.layers.size() == 1u);
+  REQUIRE(page.layers[0].clip.has_value());
+  CHECK_EQ(page.layers[0].clip->x, 5.0f);
+  CHECK_EQ(page.layers[0].clip->y, 6.0f);
+  CHECK_EQ(page.layers[0].clip->w, 100.0f);
+  CHECK_EQ(page.layers[0].clip->h, 200.0f);
+}
+
+TEST(content_bounds_the_pattern_in_colour_cycle) {
+  // A colour may carry a pattern whose cell content is page objects, which carry colours again.
+  // A hostile document can nest that without end, so the walk has to stop itself; the bound
+  // records an Error rather than recursing until the stack runs out.
+  std::string xml = "<ofd:Layer><ofd:TextObject ID=\"0\" Font=\"1\" Size=\"3\">";
+  for (int level = 0; level < 100; ++level) {
+    xml += "<ofd:FillColor><ofd:Pattern Width=\"1\" Height=\"1\"><ofd:CellContent>"
+           "<ofd:TextObject Font=\"1\" Size=\"3\">";
+  }
+  xml += "<ofd:TextCode X=\"0\" Y=\"0\">x</ofd:TextCode>";
+  for (int level = 0; level < 100; ++level) {
+    xml += "</ofd:TextObject></ofd:CellContent></ofd:Pattern></ofd:FillColor>";
+  }
+  xml += "</ofd:TextObject></ofd:Layer>";
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(doc, xml);
+  REQUIRE(root);
+  ofd::schema::Diagnostics diagnostics;
+  const ofd::PageContent page = ofd::parse_content(root, ofd::ResourceSet{}, &diagnostics);
+  CHECK(page.layers.size() == 1u);
+  CHECK(diagnostics.count(ofd::schema::Diagnostic::Severity::Error) > 0u);
+  CHECK(!diagnostics.entries().empty());
+  CHECK(diagnostics.entries().front().message.find("nest") != std::string::npos);
+}

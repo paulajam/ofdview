@@ -207,11 +207,11 @@ Document parse_document(const Ctx& ctx, pugi::xml_node root) {
           reference.id = require_string(node_ctx, node, "ID").value_or("");
           reference.name = attr_string(node_ctx, node, "Name");
           if (const std::optional<std::string> z_order = attr_string(node_ctx, node, "ZOrder")) {
-            if (*z_order == "Foreground") {
+            if (ascii_iequals(*z_order, "Foreground")) {
               reference.z_order = TemplateOrder::Foreground;
-            } else if (*z_order == "Background") {
+            } else if (ascii_iequals(*z_order, "Background")) {
               reference.z_order = TemplateOrder::Background;
-            } else if (*z_order == "Body") {
+            } else if (ascii_iequals(*z_order, "Body")) {
               // 表 13 describes this the same way a layer's Type is described.
               reference.z_order = TemplateOrder::Body;
             }

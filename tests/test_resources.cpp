@@ -555,8 +555,8 @@ TEST(resources_reads_a_palette_from_the_colour_space) {
   const ofd::ColorSpaceRes* const space = resources.color_space("5");
   REQUIRE(space != nullptr);
   REQUIRE(space->palette.size() == 2u);
-  REQUIRE(space->palette[1].size() == 3u);
-  CHECK_EQ(space->palette[1][0], 255.0f);
+  REQUIRE(space->palette[1].components.size() == 3u);
+  CHECK_EQ(space->palette[1].components[0], 255.0f);
 }
 
 TEST(resources_reads_a_font_charset_and_its_embedded_file) {

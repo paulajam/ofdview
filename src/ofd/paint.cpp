@@ -61,13 +61,15 @@ Color decode_color(const schema::ColorValue& value, const ColorSpaceRes* color_s
   }
   if (color_space != nullptr && value.index && *value.index >= 0 &&
       static_cast<std::size_t>(*value.index) < color_space->palette.size()) {
-    const std::vector<float>& entry =
+    const PaletteEntry& entry =
         color_space->palette[static_cast<std::size_t>(*value.index)];
     float max_value = 255.0f;
-    if (color_space->bits > 0 && color_space->bits < 32) {
+    if (!entry.hexed && color_space->bits > 0 && color_space->bits < 32) {
       max_value = static_cast<float>((1u << color_space->bits) - 1u);
     }
-    assign_components(entry, max_value, color);
+    // An entry the document wrote and the parser could not read is the black 表 26 falls back to,
+    // and it keeps its position so every later index still selects its own colour.
+    assign_components(entry.components, max_value, color);
     return color;
   }
   // No Value and no palette entry: every channel is 0, which is black (表 26: "当二者都不出现时,

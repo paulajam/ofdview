@@ -130,7 +130,13 @@ ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
     if (space.bits_per_component > 0) {
       entry.bits = space.bits_per_component;
     }
-    entry.palette = space.palette;
+    entry.palette.reserve(space.palette.size());
+    for (const schema::Components& component : space.palette) {
+      PaletteEntry palette_entry;
+      palette_entry.components = component.value.value_or(std::vector<float>{});
+      palette_entry.hexed = component.hexed || component.whole_hex;
+      entry.palette.push_back(std::move(palette_entry));
+    }
     out.color_spaces[entry.id] = std::move(entry);
   }
 

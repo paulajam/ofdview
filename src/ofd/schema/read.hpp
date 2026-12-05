@@ -76,6 +76,10 @@ struct SchemaError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// True when two spellings are equal ignoring ASCII case. The readers compare the schema's
+// enumerations and booleans with it, because generators write `round`, `background` and `TRUE`.
+bool ascii_iequals(std::string_view a, std::string_view b) noexcept;
+
 // The context of a child element: `parent.path` plus "/element", or "/element[index]" when
 // `index` is not 0. A 0 index means the element is not one of several, so it carries no index.
 Ctx child_ctx(const Ctx& parent, std::string_view element, std::size_t index = 0);
@@ -107,6 +111,20 @@ std::optional<std::vector<float>> attr_array(const Ctx& ctx, pugi::xml_node node
 // diagnostic path, attribute suffix included.
 std::optional<std::vector<float>> parse_array_text(const Ctx& ctx, std::string_view path,
                                                    std::string_view text);
+
+// One component list as OFD writes a colour value: numbers, `#ee` components, or a whole colour in
+// `#RRGGBB`/`#RGB`. `unreadable` says the document wrote a value this layer could not read; the
+// caller decides what that means for the colour.
+struct Components {
+  std::optional<std::vector<float>> value;
+  bool hexed{false};
+  bool whole_hex{false};
+  bool unreadable{false};
+};
+Components parse_components_text(const Ctx& ctx, std::string_view path, std::string_view text);
+
+// The tokens of a component list, split on spaces and commas.
+void split_component_tokens(std::string_view text, std::vector<std::string_view>& out);
 
 // The same for an ST_Box written as element text ("x y w h"): a page area's physical box is an
 // element, not an attribute.

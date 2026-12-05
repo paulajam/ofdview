@@ -70,6 +70,58 @@ bool split_components(std::string_view text, std::vector<std::string_view>& toke
   return !tokens.empty();
 }
 
+int hex_digit(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return c - 'A' + 10;
+  }
+  return -1;
+}
+
+// `#ee` and `#e`: both an 8-bit channel, the one-digit form repeated, which is how a generator
+// writes a whole palette.
+bool parse_hex_component(std::string_view token, float& out) {
+  if (token.size() < 2 || token.size() > 3 || token.front() != '#') {
+    return false;
+  }
+  int value = 0;
+  for (std::size_t index = 1; index < token.size(); ++index) {
+    const int digit = hex_digit(token[index]);
+    if (digit < 0) {
+      return false;
+    }
+    value = value * 16 + digit;
+  }
+  out = static_cast<float>(token.size() == 2 ? value * 17 : value);
+  return true;
+}
+
+// `#RRGGBB` and `#RGB`: the whole colour in one token, expanded into its three 8-bit components.
+bool parse_whole_hex(std::string_view token, std::vector<float>& out) {
+  if (token.size() != 7 && token.size() != 4) {
+    return false;
+  }
+  const bool doubled = token.size() == 7;
+  std::size_t index = 1;
+  for (int channel = 0; channel < 3; ++channel) {
+    int value = 0;
+    for (int digit = 0; digit < (doubled ? 2 : 1); ++digit) {
+      const int nibble = hex_digit(token[index++]);
+      if (nibble < 0) {
+        return false;
+      }
+      value = value * 16 + nibble;
+    }
+    out.push_back(static_cast<float>(doubled ? value : value * 17));
+  }
+  return true;
+}
+
 std::optional<std::vector<float>> parse_components(const Ctx& ctx, std::string_view path,
                                                    std::string_view text) {
   std::vector<std::string_view> tokens;
@@ -129,13 +181,9 @@ std::optional<std::vector<float>> parse_fixed_list(const Ctx& ctx, std::string_v
   return parse_fixed_list_path(ctx, attribute_path(ctx, name), text, expected, description);
 }
 
-bool is_true(std::string_view text) {
-  return text == "true" || text == "1" || text == "TRUE" || text == "True";
-}
+bool is_true(std::string_view text) { return ascii_iequals(text, "true") || text == "1"; }
 
-bool is_false(std::string_view text) {
-  return text == "false" || text == "0" || text == "FALSE" || text == "False";
-}
+bool is_false(std::string_view text) { return ascii_iequals(text, "false") || text == "0"; }
 
 std::optional<std::string_view> required_raw(const Ctx& ctx, pugi::xml_node node,
                                              std::string_view name) {
@@ -148,6 +196,64 @@ std::optional<std::string_view> required_raw(const Ctx& ctx, pugi::xml_node node
 }
 
 }  // namespace
+
+void split_component_tokens(std::string_view text, std::vector<std::string_view>& out) {
+  out.clear();
+  std::size_t index = 0;
+  while (index < text.size()) {
+    while (index < text.size() && (numbers::is_space(text[index]) || text[index] == ',')) {
+      ++index;
+    }
+    if (index >= text.size()) {
+      break;
+    }
+    std::size_t end = index;
+    while (end < text.size() && !numbers::is_space(text[end]) && text[end] != ',') {
+      ++end;
+    }
+    out.push_back(text.substr(index, end - index));
+    index = end;
+  }
+}
+
+Components parse_components_text(const Ctx& ctx, std::string_view path, std::string_view text) {
+  Components result;
+  std::vector<std::string_view> tokens;
+  split_component_tokens(text, tokens);
+  if (tokens.empty()) {
+    return result;
+  }
+  if (tokens.size() == 1) {
+    std::vector<float> whole;
+    if (parse_whole_hex(tokens[0], whole)) {
+      result.value = std::move(whole);
+      result.whole_hex = true;
+      return result;
+    }
+  }
+  std::vector<float> values;
+  bool hexed = false;
+  for (const std::string_view token : tokens) {
+    float value = 0.0f;
+    bool usable = false;
+    if (token.front() == '#') {
+      usable = parse_hex_component(token, value);
+      hexed = usable;
+    } else {
+      usable = parse_real(token, value);
+    }
+    if (!usable) {
+      record(ctx, Diagnostic::Severity::Warning, std::string(path),
+             quoted(text) + " is not a colour");
+      result.unreadable = true;
+      return result;
+    }
+    values.push_back(value);
+  }
+  result.value = std::move(values);
+  result.hexed = hexed;
+  return result;
+}
 
 void Diagnostics::add(Diagnostic::Severity severity, std::string path, std::string message) {
   if (entries_.size() < kLimit) {
@@ -169,6 +275,26 @@ std::size_t Diagnostics::count(Diagnostic::Severity severity) const noexcept {
   return static_cast<std::size_t>(
       std::count_if(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(kept),
                     [severity](const Diagnostic& entry) { return entry.severity == severity; }));
+}
+
+bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < a.size(); ++index) {
+    char left = a[index];
+    char right = b[index];
+    if (left >= 'A' && left <= 'Z') {
+      left = static_cast<char>(left - 'A' + 'a');
+    }
+    if (right >= 'A' && right <= 'Z') {
+      right = static_cast<char>(right - 'A' + 'a');
+    }
+    if (left != right) {
+      return false;
+    }
+  }
+  return true;
 }
 
 Ctx child_ctx(const Ctx& parent, std::string_view element, std::size_t index) {

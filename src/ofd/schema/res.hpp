@@ -26,7 +26,9 @@ struct CT_ColorSpace {
   std::string type;
   int bits_per_component{8};
   std::optional<std::string> profile;
-  std::vector<std::vector<float>> palette;
+  // One `Palette/CV` per entry, positions preserved: `Index` selects by position, so an entry
+  // that could not be read is kept as an unusable placeholder rather than dropped.
+  std::vector<Components> palette;
   std::string id;
 };
 

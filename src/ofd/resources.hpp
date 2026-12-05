@@ -53,13 +53,20 @@ struct FontRes {
   bool fixed_width{false};
 };
 
+// One palette entry: the channels a `CV` carries, and whether they were written as hex (which
+// fixes them to the 8-bit scale).
+struct PaletteEntry {
+  std::vector<float> components;
+  bool hexed{false};
+};
+
 // One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel; `palette` holds
-// the pre-defined colours a `CT_Color` may select with its `Index` (表 25).
+// the pre-defined colours a `CT_Color` may select with its `Index` (表 25), position for position.
 struct ColorSpaceRes {
   std::string id;
   ColorSpaceType type{ColorSpaceType::Gray};
   int bits{8};
-  std::vector<std::vector<float>> palette;
+  std::vector<PaletteEntry> palette;
 };
 
 // One `ofd:DrawParam` entry. Every pen field is optional: an entry that leaves one out takes it

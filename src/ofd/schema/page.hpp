@@ -400,14 +400,15 @@ struct Page {
   std::vector<CT_Action> actions;
 };
 
-// One CT_Color element.
-CT_Color read_color(const Ctx& ctx, pugi::xml_node element);
+// One CT_Color element. `depth` bounds the pattern-in-colour cycle: a colour may carry a pattern,
+// whose cell content is page objects, which carry colours again.
+CT_Color read_color(const Ctx& ctx, pugi::xml_node element, int depth = 0);
 
 // An object's `FillColor`/`StrokeColor`/`Color`: the child element when the document writes one,
 // else the same-named attribute, which real generators write (`FillColor="156 82 35"`) and which
 // is a Legacy spelling. Writes a Legacy diagnostic in the attribute case.
 std::optional<CT_Color> read_color_child(const Ctx& ctx, pugi::xml_node parent,
-                                         std::string_view local);
+                                         std::string_view local, int depth = 0);
 
 // The attributes of a graphic unit, without its `Clips`/`Actions` children.
 CT_GraphicUnit read_graphic_unit(const Ctx& ctx, pugi::xml_node node);
@@ -417,10 +418,11 @@ CT_GraphicUnit read_graphic_unit(const Ctx& ctx, pugi::xml_node node);
 CT_Action read_action(const Ctx& ctx, pugi::xml_node node);
 CT_Dest read_dest(const Ctx& ctx, pugi::xml_node node);
 
-// The page objects, each from its own element.
-TextObject read_text_object(const Ctx& ctx, pugi::xml_node node);
-PathObject read_path_object(const Ctx& ctx, pugi::xml_node node);
-ImageObject read_image_object(const Ctx& ctx, pugi::xml_node node);
+// The page objects, each from its own element. `depth` is the container depth it sits at, which is
+// what bounds the pattern-in-colour cycle and container nesting alike.
+TextObject read_text_object(const Ctx& ctx, pugi::xml_node node, int depth = 0);
+PathObject read_path_object(const Ctx& ctx, pugi::xml_node node, int depth = 0);
+ImageObject read_image_object(const Ctx& ctx, pugi::xml_node node, int depth = 0);
 CompositeObject read_composite_object(const Ctx& ctx, pugi::xml_node node, int depth = 0);
 PageBlock read_page_block(const Ctx& ctx, pugi::xml_node node, int depth = 0);
 // The objects under a page block or a layer, in document order. An element this model does not

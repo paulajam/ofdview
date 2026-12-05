@@ -71,7 +71,8 @@ TEST(schema_res_parses_font_draw_param_color_space_and_multimedia) {
   CHECK_EQ(res.color_spaces[0].type, std::string("RGB"));
   CHECK_EQ(res.color_spaces[0].bits_per_component, 8);
   REQUIRE(res.color_spaces[0].palette.size() == 2u);
-  CHECK_EQ(res.color_spaces[0].palette[1][0], 255.0f);
+  REQUIRE(res.color_spaces[0].palette[1].value.has_value());
+  CHECK_EQ((*res.color_spaces[0].palette[1].value)[0], 255.0f);
 
   REQUIRE(res.multimedias.size() == 1u);
   CHECK_EQ(res.multimedias[0].type, std::string("Image"));
@@ -117,4 +118,45 @@ TEST(schema_res_rejects_wrong_root) {
   Fixture f(std::string("<ofd:Page ") + std::string(kNs) + "/>");
   CHECK(ofd::test::throws<ofd::schema::SchemaError>(
       [&] { (void)ofd::schema::parse_res(f.ctx, f.node); }));
+}
+
+TEST(schema_res_reads_cap_and_join_in_any_case) {
+  Fixture f(std::string("<ofd:Res ") + std::string(kNs) + " BaseLoc=\"Res\">"
+            "<ofd:DrawParams><ofd:DrawParam ID=\"1\" Cap=\"round\" Join=\"bevel\"/>"
+            "</ofd:DrawParams></ofd:Res>");
+  const ofd::schema::Res res = ofd::schema::parse_res(f.ctx, f.node);
+  REQUIRE(res.draw_params.size() == 1u);
+  CHECK(res.draw_params[0].cap.value_or(ofd::CapStyle::Butt) == ofd::CapStyle::Round);
+  CHECK(res.draw_params[0].join.value_or(ofd::JoinStyle::Miter) == ofd::JoinStyle::Bevel);
+}
+
+TEST(schema_res_keeps_a_placeholder_for_an_unreadable_palette_entry) {
+  // The palette's indices are positions: dropping an entry the document wrote would make every
+  // Index after it select the wrong colour.
+  Fixture f(std::string("<ofd:Res ") + std::string(kNs) + " BaseLoc=\"Res\">"
+            "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+            "<ofd:CV>not a colour</ofd:CV><ofd:CV>255 0 0</ofd:CV>"
+            "</ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces></ofd:Res>");
+  const ofd::schema::Res res = ofd::schema::parse_res(f.ctx, f.node);
+  REQUIRE(res.color_spaces.size() == 1u);
+  REQUIRE(res.color_spaces[0].palette.size() == 2u);
+  CHECK(res.color_spaces[0].palette[0].unreadable);
+  CHECK(!res.color_spaces[0].palette[0].value.has_value());
+  REQUIRE(res.color_spaces[0].palette[1].value.has_value());
+  CHECK_EQ((*res.color_spaces[0].palette[1].value)[0], 255.0f);
+}
+
+TEST(schema_res_reads_a_hex_palette_entry) {
+  Fixture f(std::string("<ofd:Res ") + std::string(kNs) + " BaseLoc=\"Res\">"
+            "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+            "<ofd:CV>#ee #20 #25</ofd:CV><ofd:CV>#FFF</ofd:CV>"
+            "</ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces></ofd:Res>");
+  const ofd::schema::Res res = ofd::schema::parse_res(f.ctx, f.node);
+  REQUIRE(res.color_spaces.size() == 1u);
+  REQUIRE(res.color_spaces[0].palette.size() == 2u);
+  REQUIRE(res.color_spaces[0].palette[0].value.has_value());
+  CHECK_EQ((*res.color_spaces[0].palette[0].value)[0], 238.0f);
+  CHECK(res.color_spaces[0].palette[0].hexed);
+  REQUIRE(res.color_spaces[0].palette[1].value.has_value());
+  CHECK_EQ(res.color_spaces[0].palette[1].value->size(), 3u);
 }

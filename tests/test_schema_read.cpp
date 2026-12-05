@@ -109,14 +109,14 @@ TEST(schema_read_array_splits_on_spaces_and_commas_with_a_legacy_diagnostic) {
 }
 
 TEST(schema_read_bool_accepts_schema_spellings) {
-  for (const std::string_view text : {"true", "1", "TRUE", "True"}) {
+  for (const std::string_view text : {"true", "1", "TRUE", "True", "tRuE"}) {
     Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) + " Fill=\"" +
               std::string(text) + "\"/>");
     const std::optional<bool> value = ofd::schema::attr_bool(f.ctx, f.node, "Fill");
     REQUIRE(value.has_value());
     CHECK_EQ(*value, true);
   }
-  for (const std::string_view text : {"false", "0", "FALSE"}) {
+  for (const std::string_view text : {"false", "0", "FALSE", "fAlSe"}) {
     Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) + " Fill=\"" +
               std::string(text) + "\"/>");
     const std::optional<bool> value = ofd::schema::attr_bool(f.ctx, f.node, "Fill");
