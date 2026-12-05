@@ -313,6 +313,37 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_offsets_y_move_glyphs) {
   CHECK_EQ(segment->glyph_offsets[2].ascenderOffset, -25.0f);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_offsets_y_move_named_glyphs_down) {
+  // `DeltaY` and `CGTransform` together: a run drawn by glyph index has to put its glyphs on
+  // their rows exactly as one the character map placed does -- a positive DeltaY is a move
+  // down the page, so the ascender offset it becomes is the negated value.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  FontProvider provider;
+  provider.add_embedded_font("Row Sans", font, 0);
+
+  GlyphRunItem probe = letter_run("Row Sans");
+  probe.embedded_font = 0;
+  probe.utf8 = "ABC";
+  const ofd::render::ShapedRun mapped = provider.shape(probe);
+  REQUIRE(!mapped.segments.empty());
+  REQUIRE(mapped.segments.front().glyph_indices.size() == std::size_t{3});
+
+  GlyphRunItem named = probe;
+  named.glyph_ids = mapped.segments.front().glyph_indices;
+  named.offsets_y_dip = {0.0f, 10.0f, 25.0f};
+  const ofd::render::ShapedRun shaped = provider.shape(named);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->glyph_offsets.size() == std::size_t{3});
+  CHECK_EQ(segment->glyph_offsets[0].ascenderOffset, 0.0f);
+  CHECK_EQ(segment->glyph_offsets[1].ascenderOffset, -10.0f);
+  CHECK_EQ(segment->glyph_offsets[2].ascenderOffset, -25.0f);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
   // OFD clears a password row with a negative advance, so a zero advance may mean "ask the
   // font" but a negative one is a real movement back to the left margin.

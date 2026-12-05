@@ -887,7 +887,9 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
       const float written_y =
           index < run.offsets_y_dip.size() ? run.offsets_y_dip[index] : 0.0f;
       offsets[index].advanceOffset = 0.0f;
-      offsets[index].ascenderOffset = std::isfinite(written_y) ? written_y : 0.0f;
+      // The same direction as the character path above: a positive DeltaY moves the glyph down
+      // the page, and an ascender offset runs the other way.
+      offsets[index].ascenderOffset = std::isfinite(written_y) ? -written_y : 0.0f;
     }
     if (!need_metrics.empty()) {
       std::vector<DWRITE_GLYPH_METRICS> design(need_metrics.size());
