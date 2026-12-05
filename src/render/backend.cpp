@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "render/d2d_backend.hpp"
-#include "render/d2d_device.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 
 namespace ofd::render {
@@ -24,7 +23,7 @@ std::unique_ptr<Backend> create_direct2d(std::string* error) {
     return nullptr;
   }
   try {
-    return std::make_unique<D2dBackend>(std::make_unique<D2dDevice>(D2dDevice::create()));
+    return std::make_unique<D2dBackend>();
   } catch (const std::exception& failure) {
     if (error != nullptr) {
       *error = std::string("the direct2d backend could not be created: ") + failure.what();

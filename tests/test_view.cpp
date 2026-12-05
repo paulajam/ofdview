@@ -401,7 +401,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_destroy_after_host_destroys_window) {
   const ofd::render::D2dBackend* const backend = d2d_backend_of(view);
   REQUIRE(backend != nullptr);
   CHECK(!backend->has_surface_for_testing());
-  CHECK(backend->device_for_testing() == nullptr);
+  CHECK(backend->target_for_testing() == nullptr);
 
   // And destroying it now must free the core exactly once.
   ofd_view_destroy(view);
@@ -600,13 +600,13 @@ TEST_REQUIRES_BACKEND(Direct2D, view_device_lost_recreates_target) {
   ofd::render::D2dBackend* const backend = d2d_backend_of(view.get());
   REQUIRE(backend != nullptr);
   REQUIRE(backend->has_surface_for_testing());
-  REQUIRE(backend->device_for_testing() != nullptr);
+  REQUIRE(backend->target_for_testing() != nullptr);
   REQUIRE(view.core()->page_cache.size() == std::size_t{1});
   CHECK_EQ(view.core()->page_cache.front().index, 0);
 
-  // Holding the old context alive keeps the allocator from handing the same address to the
-  // rebuilt device, so "a different context" is a real assertion and not a coincidence.
-  Microsoft::WRL::ComPtr<ID2D1DeviceContext> previous = backend->device_for_testing()->context();
+  // Holding the old surface alive keeps the allocator from handing the same address to the
+  // rebuilt one, so "a different surface" is a real assertion and not a coincidence.
+  Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> previous = backend->target_for_testing();
 
   // A device reset ends the frame with D2DERR_RECREATE_TARGET; the control has to recover the
   // backend -- the device, the font provider, the image cache and the surface -- then paint again.
@@ -614,8 +614,8 @@ TEST_REQUIRES_BACKEND(Direct2D, view_device_lost_recreates_target) {
   view.core()->on_paint();
 
   CHECK(view.core()->last_error.empty());
-  REQUIRE(backend->device_for_testing() != nullptr);
-  CHECK(backend->device_for_testing()->context() != previous.Get());
+  REQUIRE(backend->target_for_testing() != nullptr);
+  CHECK(backend->target_for_testing() != previous.Get());
   CHECK(backend->has_surface_for_testing());
 
   // The rebuilt device paints the same page, and it still matches the offscreen harness.

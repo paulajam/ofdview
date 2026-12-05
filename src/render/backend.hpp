@@ -100,16 +100,19 @@ class Backend {
   virtual bool resize(int width_px, int height_px, unsigned dpi) = 0;
 
   // Paints one frame into the window surface and presents it. Returns 0 when the frame was
-  // painted -- a backend with HRESULTs maps every success to zero, a positive status like
-  // DXGI_STATUS_OCCLUDED included, because a frame that presented is not a failure -- and a
-  // non-zero code of its own otherwise, which is what lost() reads. Never throws.
+  // painted -- a backend with HRESULTs maps every success to zero, positive statuses included,
+  // because a frame that presented is not a failure -- and a non-zero code of its own otherwise,
+  // which is what lost() reads. Never throws.
   virtual std::int32_t paint(const Frame& frame) = 0;
   // Whether `status` means the device behind the surface is gone: the caller recovers and
-  // paints again. Anything else the caller reports rather than retries.
+  // paints again. Direct2D answers that with D2DERR_RECREATE_TARGET; a rasteriser with no such
+  // notion answers false for everything. Anything else the caller reports rather than retries.
   virtual bool lost(std::int32_t status) const noexcept = 0;
-  // Throws the device and everything built on it away and builds them again, surface included.
-  // The next paint() is on a fresh device; a rebuild that fails leaves nothing to paint on, and
-  // that paint reports the failure the way it reports any other.
+  // Throws the surface and everything built on it away and builds them again -- the pictures
+  // cached for it included. What is not the surface's -- the fonts a document registered -- is
+  // kept, so a lost surface does not cost a font parse. The next paint() is on a fresh surface; a
+  // rebuild that fails leaves nothing to paint on, and that paint reports the failure the way it
+  // reports any other.
   virtual void recover() = 0;
 
   // Drops the per-document state -- the registered embedded fonts and the decoded images --

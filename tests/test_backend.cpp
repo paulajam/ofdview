@@ -43,7 +43,6 @@ using ofd::render::Backend;
 using ofd::render::BackendKind;
 using ofd::render::Bitmap;
 using ofd::render::D2dBackend;
-using ofd::render::D2dDevice;
 using ofd::render::Frame;
 using ofd::render::GdiPlusBackend;
 using ofd::render::PagePlacement;
@@ -426,74 +425,89 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_present_resize_and_detach) 
   CHECK(!backend->lost(detached));
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, backend_lost_and_recover_rebuild_the_device) {
-  MessageWindow host;
-  REQUIRE(host.get() != nullptr);
-
-  D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
-  const DisplayList list = ink_page();
-  PagePlacement placement;
-  const Frame frame = one_page_frame(list, &placement);
-  REQUIRE(backend.attach(host.get(), 320, 240, 96));
-  CHECK_EQ(backend.paint(frame), S_OK);
-
-  // The three results a disappearing device comes back with, and the failures that are not one:
-  // the caller recovers on the first kind and reports the second.
+TEST_REQUIRES_BACKEND(Direct2D, backend_lost_is_only_recreate_target) {
+  // A Direct2D 1.0 render target reports a device that left it with one status, and that is the
+  // only one the caller is told to recover from.
+  D2dBackend backend;
   CHECK(backend.lost(D2DERR_RECREATE_TARGET));
-  CHECK(backend.lost(DXGI_ERROR_DEVICE_REMOVED));
-  CHECK(backend.lost(DXGI_ERROR_DEVICE_RESET));
   CHECK(!backend.lost(S_OK));
   CHECK(!backend.lost(E_FAIL));
-
-  // recover() is what the caller does when lost() says so: device, render objects and surface are
-  // built again, and the frame after it paints on the new device.
-  backend.recover();
-  CHECK_EQ(backend.paint(frame), S_OK);
+  // The DXGI statuses the 1.1 port also recovered from are not accepted any more: nothing in this
+  // backend speaks DXGI. 0x887A0005 is the old DXGI_ERROR_DEVICE_REMOVED.
+  CHECK(!backend.lost(static_cast<std::int32_t>(0x887A0005)));
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_no_device_to_paint_on) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_the_fonts) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
-  D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
+  D2dBackend backend;
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  REQUIRE(backend.attach(host.get(), 320, 240, 96));
+  CHECK_EQ(backend.paint(frame), S_OK);
+
+  // Held, so the allocator cannot hand the rebuilt target the same address -- otherwise "a
+  // different surface" would only be a coincidence.
+  Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> before_target = backend.target_for_testing();
+  ofd::render::FontProvider* const before_fonts = backend.fonts_for_testing();
+  REQUIRE(before_target != nullptr);
+  REQUIRE(before_fonts != nullptr);
+
+  // recover() is what the caller does when lost() says so: the surface and the pictures made on
+  // it are built again, and the frame after it paints on the new one. The font provider is not
+  // part of that -- it holds no render target -- so the document's embedded fonts are not
+  // registered a second time.
+  backend.recover();
+  REQUIRE(backend.target_for_testing() != nullptr);
+  CHECK(backend.target_for_testing() != before_target.Get());
+  CHECK(backend.fonts_for_testing() == before_fonts);
+  CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_nothing_to_paint_on) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  D2dBackend backend;
   const DisplayList list = ink_page();
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
   REQUIRE(backend.attach(host.get(), 320, 240, 96));
   REQUIRE(backend.paint(frame) == S_OK);
 
-  // A rebuild that fails part-way -- the device made, the font provider not -- is what the seam
-  // stands in for. It lasts until it is cleared, so the paint after the failed recovery is the
-  // paint under test: it must report that it has nothing to draw with, not present a white frame
-  // and call it a success.
-  backend.set_rebuild_failure_for_testing(true);
+  // A surface that cannot be made is the one thing recover() can fail at. It lasts until it is
+  // cleared, so the paint after the failed recovery is the paint under test: it must report that
+  // it has nothing to draw on, not present a white frame and call it a success.
+  backend.set_target_failure_for_testing(true);
   backend.recover();
+  CHECK(backend.target_for_testing() == nullptr);
   const std::int32_t after_failed_recover = backend.paint(frame);
   CHECK(after_failed_recover != S_OK);
-  // Nothing was presented, so there is no device to have been lost either.
+  // Nothing was presented, so there is no surface to have been lost either.
   CHECK(!backend.lost(after_failed_recover));
 
-  // The failure is not sticky: once the device can be built again, a single paint recovers the
-  // surface by itself.
-  backend.set_rebuild_failure_for_testing(false);
+  // The failure is not sticky: once the surface can be made again, a single paint builds it.
+  backend.set_target_failure_for_testing(false);
   CHECK_EQ(backend.paint(frame), S_OK);
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_a_device_without_render_objects) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_what_a_failed_reset_left_behind) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
-  D2dBackend backend(std::make_unique<D2dDevice>(D2dDevice::create()));
+  D2dBackend backend;
   const DisplayList list = ink_page();
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
   REQUIRE(backend.attach(host.get(), 320, 240, 96));
   REQUIRE(backend.paint(frame) == S_OK);
 
-  // The other half-built shape: a device with nothing built on it. reset_document() builds the
-  // font provider, the image cache and the renderer in place -- it keeps the device -- so a build
-  // that fails part-way leaves exactly that. A frame drawn on it would be blank, and it must say
-  // so rather than present the empty surface.
+  // The other half-built shape: a surface with nothing drawable built beside it. reset_document()
+  // builds the font provider, the image cache and the renderer in place -- it keeps the surface --
+  // so a build that fails part-way leaves exactly that. A frame drawn on it would be blank, and it
+  // must say so rather than present the empty surface.
   backend.set_rebuild_failure_for_testing(true);
   bool threw = false;
   try {
