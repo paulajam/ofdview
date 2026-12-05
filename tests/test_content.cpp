@@ -1022,6 +1022,34 @@ TEST(content_parses_object_clips) {
   CHECK_EQ(area.area_ctm->a, 0.3528f);
 }
 
+// The same clip written the way GB/T 33190 writes it, and the way the documents in the wild carry
+// it: the area holds a `PathObject`, not a bare `Path`. Reading only `Path` left every such clip
+// unrecognised, so the object painted whole -- a timeline marker that should have been cut to a
+// circle came out a square, and a seal's paper covered the page it was stamped on.
+TEST(content_parses_object_clips_written_as_path_objects) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 10 0 L 10 10 L 0 10 C</ofd:AbbreviatedData>"
+      "<ofd:Clips><ofd:Clip><ofd:Area>"
+      "<ofd:PathObject ID=\"2\" Boundary=\"0 0 80 34\" LineWidth=\"0\">"
+      "<ofd:AbbreviatedData>M 40 3 B 51.8 3 61.6 10.5 61.6 17 C</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Area></ofd:Clip></ofd:Clips>"
+      "</ofd:PathObject></ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->clips.size() == std::size_t{1});
+  CHECK_EQ(path->clips.front().data, std::string("M 40 3 B 51.8 3 61.6 10.5 61.6 17 C"));
+  CHECK_EQ(path->clips.front().boundary.w, 80.0f);
+  CHECK_EQ(path->clips.front().boundary.h, 34.0f);
+}
+
 // Colour components may be written as hex instead of decimal: `#ee #20 #25` is 238, 32, 37 on the
 // 8-bit scale, and `#0` is 0. Read as an unknown colour, every one of them fell back to black --
 // which turned a document's red seal-red title, and the rule under it, black.

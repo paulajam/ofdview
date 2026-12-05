@@ -156,6 +156,19 @@ std::optional<Matrix> ctm_of(pugi::xml_node n) {
   return Matrix{values[0], values[1], values[2], values[3], values[4], values[5]};
 }
 
+// The geometry of one `ofd:Clip/ofd:Area`. GB/T 33190 writes it as a `PathObject` -- that is what
+// real documents carry, and what the reference readers draw -- while an older schema revision
+// spelled the same thing as a bare `Path`. Both are the area's shape, and a document may use
+// either, so a reader that knows only one of them silently paints the object whole: a timeline
+// marker that should be cut to a circle comes out a square.
+pugi::xml_node clip_area_path(pugi::xml_node area) {
+  pugi::xml_node path = xml::child(area, xml::kOfdNs, "PathObject");
+  if (!path) {
+    path = xml::child(area, xml::kOfdNs, "Path");
+  }
+  return path;
+}
+
 // An object's `ofd:Clips`: one region per `ofd:Clip`, and a `Clip` whose areas this build cannot
 // turn into geometry -- a text area, or a path with no data -- contributes nothing rather than
 // clipping the object away. Several areas in one `Clip` are a union; the first that carries a
@@ -167,7 +180,7 @@ void read_clips(pugi::xml_node n, std::vector<ClipArea>& out) {
   }
   for (const pugi::xml_node clip : xml::children(clips, xml::kOfdNs, "Clip")) {
     for (const pugi::xml_node area : xml::children(clip, xml::kOfdNs, "Area")) {
-      const pugi::xml_node path = xml::child(area, xml::kOfdNs, "Path");
+      const pugi::xml_node path = clip_area_path(area);
       if (!path) {
         continue;
       }

@@ -664,6 +664,49 @@ TEST(layout_path_boundary_places_the_item) {
   CHECK_EQ(turned_item->transform[4], ofd::mm_to_dip(68.5f));
 }
 
+TEST(layout_object_clip_keeps_the_path_as_written) {
+  // A clip path is drawn where its own numbers put it, inside the object it cuts: an ellipse
+  // written 18.4..61.6 mm across a 80 mm-wide area is a 43 mm ellipse with margins, not one
+  // stretched to fill the area. Stretching every clip into its own Boundary turned a stamp-sized
+  // hole into the whole object, which is how a stress sample's clipped gradient came out as a
+  // plain rectangle.
+  PathObject object = path_object("M 0 0 L 80 0 L 80 34 L 0 34 C");
+  object.boundary = BBox{15.0f, 162.0f, 80.0f, 34.0f};
+  ofd::ClipArea area;
+  area.data = "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C";
+  area.boundary = BBox{0.0f, 0.0f, 80.0f, 34.0f};
+  object.clips.push_back(std::move(area));
+
+  const DisplayList list = layout_objects({object});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* const push = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(push != nullptr);
+  // The ellipse's leftmost point is (18.4, 17) in the area's own coordinates, and the object's
+  // Boundary origin (15, 162) places it on the page.
+  REQUIRE(push->segs.size() >= std::size_t{2});
+  CHECK(near(push->segs[0].x[0], ofd::mm_to_dip(15.0f + 40.0f)));
+  CHECK(near(push->segs[0].x[1], ofd::mm_to_dip(162.0f + 3.0f)));
+}
+
+TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
+  // The clip a real document writes -- `Clip/Area/PathObject` -- has to reach the display list as
+  // a clip pair around the object it was written on, or the object paints whole.
+  PathObject object = path_object("M 0 0 L 80 0 L 80 34 L 0 34 C");
+  object.boundary = BBox{15.0f, 162.0f, 80.0f, 34.0f};
+  ofd::ClipArea area;
+  area.data = "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C";
+  area.boundary = BBox{0.0f, 0.0f, 80.0f, 34.0f};
+  object.clips.push_back(std::move(area));
+
+  const DisplayList list = layout_objects({object});
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* const push = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(push != nullptr);
+  CHECK(push->segs.size() >= std::size_t{2});
+  CHECK(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+}
+
 TEST(layout_image_ctm_draws_unit_square) {
   // The real e-invoice shape: a 20x CTM draws the object's unit square 20 mm wide, and the
   // Boundary origin then places it at (8.5, 3.5) mm. Reading the Boundary as the size

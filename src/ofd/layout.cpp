@@ -531,39 +531,19 @@ ClipItem clip_item(const BBox& box) {
   return clip;
 }
 
-// The clip one `ofd:Clip` region describes, in page DIP. The path is normalised into its
-// `Boundary` -- a source-space clip rectangle covers the box it names rather than landing at its
-// own scale -- the Area's CTM carries that frame into the object's, and the object's Boundary
-// origin puts it on the page. The region is what the object is cut down to: a square clipped to
-// a circle is a circle.
+// The clip one `ofd:Clip` region describes, in page DIP. The path is drawn at its own numbers, the
+// Area's CTM carries that frame into the object's, and the object's Boundary origin puts it on the
+// page. The region is what the object is cut down to: a square clipped to a circle is a circle.
 std::optional<ClipItem> clip_area_item(const ClipArea& area, const BBox& object_boundary) {
   std::vector<PathSeg> segs = ofd::parse_path_data(area.data);
   if (segs.empty()) {
     return std::nullopt;
   }
-  // The geometry's own extent, control points included: a curve whose control points reach past
-  // it would otherwise be normalised by a box smaller than the curve.
-  float min_x = segs.front().x[0];
-  float min_y = segs.front().x[1];
-  float max_x = min_x;
-  float max_y = min_y;
-  for (const PathSeg& seg : segs) {
-    const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
-                               : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
-                                                                  : std::size_t{2};
-    for (std::size_t index = 0; index + 1 < values; index += 2) {
-      min_x = std::min(min_x, seg.x[index]);
-      max_x = std::max(max_x, seg.x[index]);
-      min_y = std::min(min_y, seg.x[index + 1]);
-      max_y = std::max(max_y, seg.x[index + 1]);
-    }
-  }
-  const float source_w = max_x - min_x;
-  const float source_h = max_y - min_y;
-  // A clip with no extent of its own has nothing to normalise: it keeps its coordinates, which
-  // is what a damaged document gets rather than a region that hides everything.
-  const float scale_x = source_w > 0.0f && std::isfinite(source_w) ? area.boundary.w / source_w : 1.0f;
-  const float scale_y = source_h > 0.0f && std::isfinite(source_h) ? area.boundary.h / source_h : 1.0f;
+  // The path is drawn where its own numbers put it: a clip is authored inside the object it cuts,
+  // in the area's own millimetres, and its Boundary is the extent those numbers describe -- not a
+  // box to stretch them into. Scaling the geometry into the Boundary turned a 43 mm ellipse
+  // written across an 80 mm area into the whole area, which is what a clipped picture looked like
+  // next to a reader that draws it as written.
   const Matrix area_ctm = area.area_ctm.value_or(Matrix{});
 
   ClipItem clip;
@@ -575,10 +555,10 @@ std::optional<ClipItem> clip_area_item(const ClipArea& area, const BBox& object_
                                : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
                                                                   : std::size_t{2};
     for (std::size_t index = 0; index + 1 < values; index += 2) {
-      const float framed_x = area.boundary.x + (seg.x[index] - min_x) * scale_x;
-      const float framed_y = area.boundary.y + (seg.x[index + 1] - min_y) * scale_y;
-      const float placed_x = transform_x(area_ctm, framed_x, framed_y);
-      const float placed_y = transform_y(area_ctm, framed_x, framed_y);
+      const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
+      const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
+      // The area's coordinates are relative to the graphic unit it clips, so its Boundary origin
+      // is what puts the clip on the page.
       seg.x[index] = mm_to_dip(object_boundary.x + placed_x);
       seg.x[index + 1] = mm_to_dip(object_boundary.y + placed_y);
     }

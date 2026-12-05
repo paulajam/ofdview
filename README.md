@@ -269,10 +269,12 @@ These are deliberate for this version, not gaps to be discovered later:
   `OFD_EVENT_ERROR`. Bold and italic are asked for -- a `Weight` of 600 or more, `Italic`, or
   a font resource's `Bold`/`Italic` -- but the face that answers may be a synthetic one.
 - An object's `Clips` are applied: each `ofd:Clip` cuts the object down to its path, several
-  of them nest, and a clip path is normalised into its own `Boundary` before the `Area`'s
-  `CTM` places it -- which is what makes a square clipped to a circle the circle on a
-  timeline. A `Clip` whose area is a `Text`, and the union of several `Area` elements inside
-  one `Clip`, are not: only the first path area of a `Clip` is used.
+  of them nest, and a clip path is drawn at its own coordinates, in the object's frame -- the
+  `Area`'s `CTM` and then the object's `Boundary` origin place it -- which is what makes a
+  square clipped to a circle the circle on a timeline. Both spellings of the area's geometry
+  are read, the standard's `PathObject` and the older bare `Path`. A `Clip` whose area is a
+  `Text`, and the union of several `Area` elements inside one `Clip`, are not: only the first
+  path area of a `Clip` is used.
 - The stroke and fill of a graphic unit follow the standard: `Cap` keeps `Square` distinct from
   `Butt`, `Join` keeps `Bevel` distinct from `Miter`, and `LineWidth`, `MiterLimit`,
   `DashPattern` and `DashOffset` come from the unit, then from the draw parameter it names --
