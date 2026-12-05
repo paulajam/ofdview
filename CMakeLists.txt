@@ -36,7 +36,7 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/ofd/display_list.cpp
                              src/ofd/signature.cpp src/render/backend.cpp
-                             src/render/d2d_device.cpp src/render/d2d_factory.cpp
+                             src/render/d2d_factory.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/font_style.cpp
                              src/render/image_cache.cpp src/render/d2d_backend.cpp
@@ -48,12 +48,14 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
                                         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
-# Direct2D, DirectWrite, WIC and the D3D11/DXGI device they sit on are Windows system
-# libraries; ole32 is COM, which WIC and the imaging formats need. user32 and gdi32 are the
-# window itself, gdi32 the BeginPaint/EndPaint pair around a frame. gdiplus is the GDI+ backend's
-# rasteriser and the GDI+ font collection its text will come from. shlwapi is SHCreateMemStream, the
-# stream a picture is decoded from when its bytes are already in memory.
-target_link_libraries(ofdview PUBLIC ofd_pugixml d2d1 dwrite windowscodecs ole32 d3d11 dxgi
+# Direct2D, DirectWrite and WIC are Windows system libraries; ole32 is COM, which WIC and the
+# imaging formats need. user32 and gdi32 are the window itself, gdi32 the BeginPaint/EndPaint pair
+# around a frame. gdiplus is the GDI+ backend's rasteriser and the GDI+ font collection its text
+# will come from. shlwapi is SHCreateMemStream, the stream a picture is decoded from when its bytes
+# are already in memory. No d3d11 or dxgi: the Direct2D backend is written against 1.0 render
+# targets, so nothing this project compiles calls Direct3D, and the import table says so
+# (tests/test_no_d3d_imports.cpp).
+target_link_libraries(ofdview PUBLIC ofd_pugixml d2d1 dwrite windowscodecs ole32
                               user32 gdi32 gdiplus PRIVATE ofd_zlib shlwapi)
 if(MSVC)
   # /utf-8: sources are pure ASCII, but the compiler's default code page would still
@@ -84,7 +86,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
-                           tests/test_gdiplus_text.cpp)
+                           tests/test_gdiplus_text.cpp tests/test_no_d3d_imports.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml d2d1
                                         windowscodecs ole32)
 # One of the test cases runs the demo executable, so building the tests has to build it too.

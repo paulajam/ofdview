@@ -24,7 +24,6 @@
 #include "pixel.hpp"
 #include "render/backend.hpp"
 #include "render/d2d_backend.hpp"
-#include "render/d2d_device.hpp"
 #include "render/font_provider.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "test_framework.hpp"

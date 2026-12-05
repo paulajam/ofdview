@@ -13,7 +13,6 @@
 #include "ofd/display_list.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
-#include "render/d2d_device.hpp"
 #include "render/font_provider.hpp"
 #include "test_framework.hpp"
 
@@ -32,14 +31,9 @@ constexpr std::uint32_t kBlack = 0xFF000000;
 // neither, and their exact coverage is not what these tests are about.
 constexpr int kInkThreshold = 128;
 
-// One device and one provider for the whole run: they own a DirectWrite factory, a
-// registered font file loader and the system font collection, all of which cost more than a
-// test does. A test that registers a font of its own makes its own provider.
-ofd::render::D2dDevice& shared_device() {
-  static ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  return device;
-}
-
+// One provider for the whole run: it owns a DirectWrite factory, a registered font file loader
+// and the system font collection, all of which cost more than a test does. A test that registers
+// a font of its own makes its own provider.
 ofd::render::FontProvider& fonts() {
   static ofd::render::FontProvider provider;
   return provider;

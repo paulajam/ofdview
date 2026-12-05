@@ -15,7 +15,6 @@
 #include "ofd/layout.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
-#include "render/d2d_device.hpp"
 #include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"
 #include "test_framework.hpp"
@@ -118,15 +117,6 @@ Bounds bounds_of(const Bitmap& b, int r, int g, int bl) {
 
 }  // namespace
 
-TEST_REQUIRES_BACKEND(Direct2D, render_device_creates) {
-  ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  CHECK(device.factory() != nullptr);
-  CHECK(device.context() != nullptr);
-  // Ending a session that was never opened is part of the contract: the teardown path has
-  // no way to tell.
-  device.end_draw();
-}
-
 // A factory is a device-independent resource: two of them are two objects, and neither needs a
 // Direct3D device behind it.
 TEST_REQUIRES_BACKEND(Direct2D, render_factory_creates) {
@@ -136,45 +126,6 @@ TEST_REQUIRES_BACKEND(Direct2D, render_factory_creates) {
   ofd::render::D2dFactory second = ofd::render::D2dFactory::create();
   CHECK(second.factory() != nullptr);
   CHECK(second.factory() != first.factory());
-}
-
-TEST_REQUIRES_BACKEND(Direct2D, render_device_exposes_what_it_was_built_from) {
-  // A window is painted through the context, but its swap chain and back-buffer target have
-  // to be made from the same device objects: IDXGIFactory2::CreateSwapChainForHwnd refuses
-  // a swap chain built from another DXGI device, and a target on another ID2D1Device is a
-  // different resource domain, which would refuse every bitmap the ImageCache hands over.
-  ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  REQUIRE(device.device() != nullptr);
-  REQUIRE(device.dxgi_device() != nullptr);
-
-  // device() is the one the context draws with, not merely a device of the same kind --
-  // compared as IUnknown, the one interface pointer every interface of an object shares.
-  // ID2D1DeviceContext::GetDevice reports nothing but the pointer, so null is the only
-  // failure it can show.
-  Microsoft::WRL::ComPtr<ID2D1Device> from_context;
-  device.context()->GetDevice(from_context.GetAddressOf());
-  REQUIRE(from_context != nullptr);
-  Microsoft::WRL::ComPtr<IUnknown> exposed;
-  Microsoft::WRL::ComPtr<IUnknown> requested;
-  REQUIRE(SUCCEEDED(device.device()->QueryInterface(IID_PPV_ARGS(exposed.GetAddressOf()))));
-  REQUIRE(SUCCEEDED(from_context->QueryInterface(IID_PPV_ARGS(requested.GetAddressOf()))));
-  CHECK(exposed.Get() == requested.Get());
-
-  // dxgi_device() is a DXGI device Direct2D will build a device from, which is what a swap
-  // chain and the target on top of it need it for. A pointer to something else, or one that
-  // had already been released, is refused here.
-  Microsoft::WRL::ComPtr<ID2D1Device> rebuilt;
-  CHECK(SUCCEEDED(device.factory()->CreateDevice(device.dxgi_device(),
-                                                rebuilt.GetAddressOf())));
-
-  // d3d_device() is the Direct3D device those two faces were queried off, which is what a
-  // swap chain is created for. Its own DXGI face is the one already exposed, not a second
-  // device of the same kind.
-  REQUIRE(device.d3d_device() != nullptr);
-  Microsoft::WRL::ComPtr<IDXGIDevice> from_d3d;
-  REQUIRE(SUCCEEDED(device.d3d_device()->QueryInterface(
-      IID_PPV_ARGS(from_d3d.GetAddressOf()))));
-  CHECK(from_d3d.Get() == device.dxgi_device());
 }
 
 // The renderer draws through a factory and a target: nothing between it and the page is a
@@ -192,8 +143,8 @@ TEST_REQUIRES_BACKEND(Direct2D, render_draws_with_a_factory_alone) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_null_target_throws_render_error) {
-  ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  ofd::render::D2dRenderer renderer(*device.factory());
+  ofd::render::D2dFactory factory = ofd::render::D2dFactory::create();
+  ofd::render::D2dRenderer renderer(*factory.factory());
   bool thrown = false;
   try {
     renderer.draw(canvas(), nullptr, 1.0f);
