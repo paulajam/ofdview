@@ -127,7 +127,10 @@ void D2dBackend::create_render_objects() {
   }
   fonts_ = std::make_unique<FontProvider>();
   images_ = std::make_unique<ImageCache>(*factory_);
-  renderer_ = std::make_unique<D2dRenderer>(*device_, fonts_.get(), images_.get());
+  // Transitional: the context is still made by the device's own factory, and a geometry is
+  // only usable by render targets of the factory that made it. Task 5c drops the device and
+  // this becomes *factory_->factory().
+  renderer_ = std::make_unique<D2dRenderer>(*device_->factory(), fonts_.get(), images_.get());
 }
 
 void D2dBackend::release_device_objects() noexcept {

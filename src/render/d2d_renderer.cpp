@@ -509,8 +509,8 @@ void draw_image(ID2D1RenderTarget* target, ImageCache& images, const DisplayList
 
 }  // namespace
 
-D2dRenderer::D2dRenderer(D2dDevice& dev, FontProvider* fonts, ImageCache* images)
-    : device_(dev), fonts_(fonts), images_(images) {}
+D2dRenderer::D2dRenderer(ID2D1Factory& factory, FontProvider* fonts, ImageCache* images)
+    : factory_(factory), fonts_(fonts), images_(images) {}
 
 void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float scale) {
   if (target == nullptr) {
@@ -520,10 +520,7 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
     throw RenderError("draw: scale must be positive and finite");
   }
 
-  ID2D1Factory* const factory = device_.factory();
-  if (factory == nullptr) {
-    throw RenderError("draw: the device has no Direct2D factory");
-  }
+  ID2D1Factory* const factory = &factory_;
 
   // The page's own fonts go in before any of its text: a run that names an embedded font has
   // to find it ahead of whatever the system happens to have. GlyphRunItem::embedded_font is the

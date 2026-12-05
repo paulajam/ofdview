@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 #include "ofd/display_list.hpp"
-#include "render/d2d_device.hpp"
+#include <d2d1.h>
 
 struct ID2D1RenderTarget;
 
@@ -27,11 +27,12 @@ class D2dRenderer {
   // `fonts` maps a GlyphRunItem's characters to glyphs, and is handed the list's embedded
   // fonts before the runs are drawn. Without one, text items are skipped -- embedded fonts
   // included -- and the rest of the page still draws. `images` decodes and remembers the
-  // bitmaps ImageItems place; without one, image items are skipped for the same reason.
-  // Its bitmaps belong to `dev`, so they only draw onto a target built from that same
-  // device -- its context, in practice -- and a target of another resource domain, such as
-  // a WIC bitmap render target, refuses them.
-  explicit D2dRenderer(D2dDevice& dev, FontProvider* fonts = nullptr,
+  // bitmaps ImageItems place; without one, image items are skipped for the same reason. The
+  // cache hands out bitmaps for the target it was last told about (ImageCache::set_target), so
+  // the caller sets that as part of drawing.
+  // `factory` makes the geometries and stroke styles: they are device-independent, and one
+  // factory's are usable on every render target it created.
+  explicit D2dRenderer(ID2D1Factory& factory, FontProvider* fonts = nullptr,
                        ImageCache* images = nullptr);
 
   // Draws the whole list onto `target`, which must already be inside a draw session: the
@@ -54,7 +55,7 @@ class D2dRenderer {
   void draw(const ofd::DisplayList& list, ID2D1RenderTarget* target, float scale = 1.0f);
 
  private:
-  D2dDevice& device_;
+  ID2D1Factory& factory_;
   FontProvider* fonts_;
   ImageCache* images_;
 };

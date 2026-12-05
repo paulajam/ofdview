@@ -177,9 +177,23 @@ TEST_REQUIRES_BACKEND(Direct2D, render_device_exposes_what_it_was_built_from) {
   CHECK(from_d3d.Get() == device.dxgi_device());
 }
 
+// The renderer draws through a factory and a target: nothing between it and the page is a
+// device, so it can draw on a window surface and on an exported bitmap alike.
+TEST_REQUIRES_BACKEND(Direct2D, render_draws_with_a_factory_alone) {
+  ofd::render::D2dFactory factory = ofd::render::D2dFactory::create();
+  ofd::render::D2dRenderer renderer(*factory.factory());
+  DisplayList list = canvas();
+  list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
+  ofd::test::WicTarget target = ofd::test::make_wic_target(factory, 100, 100);
+  REQUIRE(target.get() != nullptr);
+  target.get()->BeginDraw();
+  renderer.draw(list, target.get(), 1.0f);
+  REQUIRE(SUCCEEDED(target.get()->EndDraw()));
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, render_null_target_throws_render_error) {
   ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  ofd::render::D2dRenderer renderer(device);
+  ofd::render::D2dRenderer renderer(*device.factory());
   bool thrown = false;
   try {
     renderer.draw(canvas(), nullptr, 1.0f);

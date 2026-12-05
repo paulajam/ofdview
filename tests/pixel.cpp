@@ -148,7 +148,7 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
   // The pictures the harness draws are cached for this target, not for whichever target drew
   // last: a Direct2D bitmap belongs to the target that made it.
   cache.set_target(context);
-  ofd::render::D2dRenderer renderer(device, fonts, &cache);
+  ofd::render::D2dRenderer renderer(*device.factory(), fonts, &cache);
   renderer.draw(list, context, scale);
   check(context->EndDraw(), "ID2D1DeviceContext::EndDraw");
   context->SetTransform(D2D1::Matrix3x2F::Identity());
