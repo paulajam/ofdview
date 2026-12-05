@@ -54,6 +54,10 @@ struct CompositeObject;
 struct ColorValue {
   // `Value`: one component list, in the colour space's own channel range.
   std::optional<std::vector<float>> value;
+  // The component was written as `#ee`, which fixes the 8-bit scale whatever the colour space says.
+  bool value_hexed{false};
+  // The whole colour was written as `#RRGGBB`/`#RGB`; the components are on the 8-bit scale.
+  bool value_whole_hex{false};
   // `Index`: a palette entry, used when `Value` is absent (表 26).
   std::optional<int> index;
   // `ColorSpace`: the resource this colour's channels are read in; the document's DefaultCS when
@@ -74,7 +78,10 @@ struct CT_AxialShd {
   std::vector<GradientStop> stops;
   MapType map_type{MapType::Direct};
   std::optional<float> map_unit;
-  int extend{0};
+  // `Extend` 0..3 (表 29). Absent is not the same as a written 0: the schema's default is 0, while
+  // the reader a document is compared against pads (1). Keeping it optional lets the resolver
+  // choose, and the difference stays visible.
+  std::optional<int> extend;
   Pos start_point;
   Pos end_point;
 };
@@ -89,7 +96,7 @@ struct CT_RadialShd {
   float start_radius{0};
   Pos end_point;
   float end_radius{0};
-  int extend{0};
+  std::optional<int> extend;
 };
 
 struct CT_GouraudPoint {

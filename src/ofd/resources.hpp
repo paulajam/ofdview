@@ -14,11 +14,13 @@
 // content layer's problem to report, not an error of opening the package.
 
 #include <optional>
+#include <vector>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
 #include "ofd/paint.hpp"
+#include "ofd/schema/read.hpp"
 #include "ofd/types.hpp"
 #include "pugixml.hpp"
 
@@ -50,11 +52,13 @@ struct FontRes {
   bool fixed_width{false};
 };
 
-// One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel.
+// One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel; `palette` holds
+// the pre-defined colours a `CT_Color` may select with its `Index` (表 25).
 struct ColorSpaceRes {
   std::string id;
   ColorSpaceType type{ColorSpaceType::Gray};
   int bits{8};
+  std::vector<std::vector<float>> palette;
 };
 
 // One `ofd:DrawParam` entry. Every pen field is optional: an entry that leaves one out takes it
@@ -113,11 +117,12 @@ struct ResourceSet {
 // declares it: a node alone cannot know either. parse_resources() therefore treats the
 // Res root's BaseLoc as relative to the package root; load_resources() reads a package,
 // where that directory is known.
-ResourceSet parse_resources(pugi::xml_node res_root);
+ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir = {},
+                            schema::Diagnostics* diagnostics = nullptr);
 
 // The merged tables of `pkg`: every PublicRes first, then every DocumentRes, whose entries
 // replace the public ones with the same ID. A resource pkg declares but does not ship, or ships
 // malformed, is skipped.
-ResourceSet load_resources(const Package& pkg);
+ResourceSet load_resources(const Package& pkg, schema::Diagnostics* diagnostics = nullptr);
 
 }  // namespace ofd

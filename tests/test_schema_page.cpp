@@ -69,7 +69,8 @@ TEST(schema_page_color_reads_an_axial_gradient_with_stops) {
   CHECK_EQ((*axial.stops[0].color.value)[0], 255.0f);
   CHECK_EQ(axial.start_point.x, 0.0f);
   CHECK_EQ(axial.end_point.x, 10.0f);
-  CHECK_EQ(axial.extend, 1);
+  REQUIRE(axial.extend.has_value());
+  CHECK_EQ(*axial.extend, 1);
 }
 
 TEST(schema_page_color_reads_a_radial_gradient_radius) {

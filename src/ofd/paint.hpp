@@ -14,6 +14,13 @@
 
 namespace ofd {
 
+// The schema model's colour, and the resource entry its channels are read in. Forward declarations
+// keep this header free of the model's own includes: every layer that paints includes this one.
+namespace schema {
+struct CT_Color;
+}  // namespace schema
+struct ColorSpaceRes;
+
 // A colour as a content attribute writes it: components in the 0..1 range the file uses
 // (not converted to 8-bit and not clamped) plus a separate opacity.
 struct Color {
@@ -68,6 +75,15 @@ struct Paint {
 // neither falls back to opaque black, so an unreadable colour shows up as black ink instead of
 // dropping the object that carries it.
 Color parse_color(std::string_view text);
+
+// One CT_Color (表 26, 表 27) as the paint the renderer draws: `Value` on the channel scale its
+// colour space declares -- or, for a colour the document never names a space for, the scale its
+// own components imply -- else the palette entry `Index` selects, else black. `Alpha` becomes the
+// colour's opacity. A gradient child becomes the ramp, with its first stop as the paint's solid
+// fallback; a complex colour this viewer cannot draw (a pattern, a Gouraud shading) falls back to
+// that solid colour, and a colour with nothing at all is no paint.
+std::optional<Paint> paint_from_color(const schema::CT_Color& color,
+                                      const ColorSpaceRes* color_space);
 
 // The paint an attribute or child element named `local` carries -- `FillColor`, `StrokeColor`,
 // `Color` -- including CT_Color's own `Alpha` and its `AxialShd`/`RadialShd` gradients. Unset when

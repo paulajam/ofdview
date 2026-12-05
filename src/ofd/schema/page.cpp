@@ -11,6 +11,127 @@
 namespace ofd::schema {
 namespace {
 
+int hex_value(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return c - 'A' + 10;
+  }
+  return -1;
+}
+
+// One `#`-prefixed component: `#ee` and `#e` are both an 8-bit channel, the two-digit meaning
+// repeated (`#e` is 0xee), because that is how a generator writes a whole palette.
+bool parse_hex_component(std::string_view token, float& out) {
+  if (token.size() < 2 || token.size() > 3 || token.front() != '#') {
+    return false;
+  }
+  int value = 0;
+  for (std::size_t index = 1; index < token.size(); ++index) {
+    const int digit = hex_value(token[index]);
+    if (digit < 0) {
+      return false;
+    }
+    value = value * 16 + digit;
+  }
+  out = static_cast<float>(token.size() == 2 ? value * 17 : value);
+  return true;
+}
+
+// `#RRGGBB` and `#RGB`, the whole colour in one token: expanded here into the three 8-bit
+// components it means.
+bool parse_whole_hex(std::string_view token, std::vector<float>& out) {
+  if (token.size() != 7 && token.size() != 4) {
+    return false;
+  }
+  const bool doubled = token.size() == 7;
+  std::size_t index = 1;
+  for (int channel = 0; channel < 3; ++channel) {
+    int value = 0;
+    for (int digit = 0; digit < (doubled ? 2 : 1); ++digit) {
+      const int nibble = hex_value(token[index++]);
+      if (nibble < 0) {
+        return false;
+      }
+      value = value * 16 + nibble;
+    }
+    out.push_back(static_cast<float>(doubled ? value : value * 17));
+  }
+  return true;
+}
+
+// The tokens of a `Value` attribute, spaces or commas.
+void split_tokens(std::string_view text, std::vector<std::string_view>& tokens) {
+  tokens.clear();
+  std::size_t index = 0;
+  while (index < text.size()) {
+    while (index < text.size() && (numbers::is_space(text[index]) || text[index] == ',')) {
+      ++index;
+    }
+    if (index >= text.size()) {
+      break;
+    }
+    std::size_t end = index;
+    while (end < text.size() && !numbers::is_space(text[end]) && text[end] != ',') {
+      ++end;
+    }
+    tokens.push_back(text.substr(index, end - index));
+    index = end;
+  }
+}
+
+// A `Value` as `CT_Color` writes it: a whole colour in hex, or a component list whose components
+// may each be hex. The scale is not decided here -- the colour space and the spellings carry it --
+// so the components are kept as written, with the two flags that say how they were spelled.
+void read_value_text(const Ctx& ctx, std::string_view path, std::string_view text,
+                     ColorValue& out) {
+  std::vector<std::string_view> tokens;
+  split_tokens(text, tokens);
+  if (tokens.empty()) {
+    return;
+  }
+  if (tokens.size() == 1) {
+    std::vector<float> whole;
+    if (parse_whole_hex(tokens[0], whole)) {
+      out.value = std::move(whole);
+      out.value_whole_hex = true;
+      return;
+    }
+  }
+  std::vector<float> values;
+  bool hexed = false;
+  for (const std::string_view token : tokens) {
+    float value = 0.0f;
+    if (token.front() == '#') {
+      if (!parse_hex_component(token, value)) {
+        if (ctx.diagnostics != nullptr) {
+          ctx.diagnostics->add(Diagnostic::Severity::Warning, std::string(path),
+                               "\"" + std::string(text) + "\" is not a colour");
+        }
+        out.value.reset();
+        out.value_hexed = false;
+        return;
+      }
+      hexed = true;
+    } else if (!parse_real(token, value)) {
+      if (ctx.diagnostics != nullptr) {
+        ctx.diagnostics->add(Diagnostic::Severity::Warning, std::string(path),
+                             "\"" + std::string(text) + "\" is not a colour");
+      }
+      out.value.reset();
+      out.value_hexed = false;
+      return;
+    }
+    values.push_back(value);
+  }
+  out.value = std::move(values);
+  out.value_hexed = hexed;
+}
+
 // `Alpha` is 0-255 in every type that carries it. A value outside that is a Warning and the
 // schema default, never a negative opacity the renderer would have to guess at.
 int read_alpha(const Ctx& ctx, pugi::xml_node node, int fallback) {
@@ -28,20 +149,21 @@ int read_alpha(const Ctx& ctx, pugi::xml_node node, int fallback) {
   return *alpha;
 }
 
-// `Extend` is 0..3 in a gradient (表 29). An unknown value keeps 0, "do not extend".
-int read_extend(const Ctx& ctx, pugi::xml_node node, int fallback) {
+// `Extend` is 0..3 in a gradient (表 29). An unknown value is "not written", so the resolver's
+// own default answers.
+std::optional<int> read_extend(const Ctx& ctx, pugi::xml_node node) {
   const std::optional<int> extend = attr_int(ctx, node, "Extend");
   if (!extend) {
-    return fallback;
+    return std::nullopt;
   }
   if (*extend < 0 || *extend > 3) {
     if (ctx.diagnostics != nullptr) {
       ctx.diagnostics->add(Diagnostic::Severity::Warning, ctx.path + "@Extend",
                            "extend " + std::to_string(*extend) + " is outside 0..3");
     }
-    return fallback;
+    return std::nullopt;
   }
-  return *extend;
+  return extend;
 }
 
 // One of CT_GraphicUnit's enumerated attributes. The schema's own spellings only; anything else is
@@ -171,8 +293,8 @@ void read_color_pattern(const Ctx& ctx, pugi::xml_node color_node, CT_Color& col
 
 CT_Color read_color(const Ctx& ctx, pugi::xml_node element) {
   CT_Color color;
-  if (const std::optional<std::vector<float>> value = attr_array(ctx, element, "Value")) {
-    color.value = *value;
+  if (const std::optional<std::string> value = attr_string(ctx, element, "Value")) {
+    read_value_text(ctx, ctx.path + "@Value", *value, color);
   }
   color.index = attr_int(ctx, element, "Index");
   color.color_space = attr_string(ctx, element, "ColorSpace");
@@ -195,7 +317,7 @@ CT_Color read_color(const Ctx& ctx, pugi::xml_node element) {
       shd.map_type = read_enum<MapType>(axial_ctx, axial, "MapType", "Direct, Repeat, Reflect", map_type_of)
                          .value_or(MapType::Direct);
       shd.map_unit = attr_real(axial_ctx, axial, "MapUnit");
-      shd.extend = read_extend(axial_ctx, axial, 0);
+      shd.extend = read_extend(axial_ctx, axial);
       shd.stops = read_gradient_stops(axial_ctx, axial);
       if (needs_two_stops(ctx, shd.stops, "AxialShd")) {
         color.axial = std::move(shd);
@@ -223,7 +345,7 @@ CT_Color read_color(const Ctx& ctx, pugi::xml_node element) {
       shd.map_type = read_enum<MapType>(radial_ctx, radial, "MapType", "Direct, Repeat, Reflect", map_type_of)
                          .value_or(MapType::Direct);
       shd.map_unit = attr_real(radial_ctx, radial, "MapUnit");
-      shd.extend = read_extend(radial_ctx, radial, 0);
+      shd.extend = read_extend(radial_ctx, radial);
       shd.stops = read_gradient_stops(radial_ctx, radial);
       if (needs_two_stops(ctx, shd.stops, "RadialShd")) {
         color.radial = std::move(shd);
@@ -279,7 +401,7 @@ std::optional<CT_Color> read_color_child(const Ctx& ctx, pugi::xml_node parent,
                            "the standard writes this colour as an element, not an attribute");
     }
     CT_Color color;
-    color.value = parse_array_text(ctx, ctx.path + "@" + std::string(local), *text);
+    read_value_text(ctx, ctx.path + "@" + std::string(local), *text, color);
     return color;
   }
   const pugi::xml_node element = child(ctx, parent, local);

@@ -45,8 +45,10 @@ struct CT_DrawParam {
   std::string id;
 };
 
-// CT_Font (表 44). `font_file` is the FontFile entry's text as written; resolving it against the
-// resource document's BaseLoc is the resource layer's job.
+// CT_Font (表 44). `font_file` is the FontFile entry's text as written -- or, when a generator
+// writes the file name as a `BaseLoc` attribute instead, that attribute (a Legacy spelling, read
+// with a diagnostic). Resolving it against the resource document's BaseLoc is the resource
+// layer's job.
 struct CT_Font {
   std::string font_name;
   std::optional<std::string> family_name;
@@ -59,7 +61,8 @@ struct CT_Font {
   std::string id;
 };
 
-// CT_MultiMedia (表 23): the file a picture, a sound or a video lives in.
+// CT_MultiMedia (表 23): the file a picture, a sound or a video lives in. `media_file` comes from
+// the MediaFile element, or from the same-named attribute a generator writes instead.
 struct CT_MultiMedia {
   std::string type;
   std::optional<std::string> format;

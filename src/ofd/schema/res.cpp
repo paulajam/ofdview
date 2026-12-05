@@ -39,6 +39,13 @@ CT_Font read_font(const Ctx& ctx, pugi::xml_node node) {
     if (!text.empty()) {
       font.font_file = text;
     }
+  } else if (std::optional<std::string> base_loc = attr_string(ctx, node, "BaseLoc")) {
+    // A generator's spelling: the file as an attribute of the Font element.
+    if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Legacy, ctx.path + "@BaseLoc",
+                           "the standard writes a font's file as a FontFile element");
+    }
+    font.font_file = std::move(base_loc);
   }
   font.id = read_id(ctx, node).value_or("");
   return font;
@@ -50,6 +57,13 @@ CT_MultiMedia read_multimedia(const Ctx& ctx, pugi::xml_node node) {
   media.format = attr_string(ctx, node, "Format");
   if (const pugi::xml_node file = child(ctx, node, "MediaFile")) {
     media.media_file = element_text(child_ctx(ctx, "MediaFile"), file);
+  } else if (std::optional<std::string> attribute = attr_string(ctx, node, "MediaFile")) {
+    // A generator's spelling: the file as an attribute of the MultiMedia element.
+    if (ctx.diagnostics != nullptr) {
+      ctx.diagnostics->add(Diagnostic::Severity::Legacy, ctx.path + "@MediaFile",
+                           "the standard writes a media file as a MediaFile element");
+    }
+    media.media_file = std::move(*attribute);
   }
   media.id = read_id(ctx, node).value_or("");
   return media;
