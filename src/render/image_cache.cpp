@@ -87,6 +87,7 @@ void ImageCache::clear() {
   entries_.clear();
   lru_.clear();
   used_bytes_ = 0;
+  current_target_ = nullptr;
 }
 
 void ImageCache::drop_bitmaps() noexcept {

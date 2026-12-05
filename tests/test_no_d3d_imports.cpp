@@ -1,7 +1,9 @@
 // Guards the reason this backend was moved back to Direct2D 1.0 render targets: the executables
 // must not import a Direct3D DLL. The check reads the PE import directory of the running
-// executable and of the demo beside it, so it fails the day something links or calls Direct3D
-// again -- whatever the runtime path it sits on.
+// executable and of the demo beside it, so it fails the day something links Direct3D again --
+// whatever the runtime path it sits on. What it cannot see is a LoadLibrary at run time, which
+// would leave the import directory untouched; the requirement is about linkage, and that is what
+// this reads.
 
 #include <windows.h>
 

@@ -609,7 +609,8 @@ TEST_REQUIRES_BACKEND(Direct2D, view_device_lost_recreates_target) {
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> previous = backend->target_for_testing();
 
   // A device reset ends the frame with D2DERR_RECREATE_TARGET; the control has to recover the
-  // backend -- the device, the font provider, the image cache and the surface -- then paint again.
+  // backend -- the surface and the pictures cached for it -- then paint again. The font provider
+  // deliberately survives that: it holds no render target.
   view.core()->inject_paint_failure = D2DERR_RECREATE_TARGET;
   view.core()->on_paint();
 

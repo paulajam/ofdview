@@ -67,25 +67,29 @@ TEST_REQUIRES_BACKEND(Direct2D, image_cache_switches_target) {
   const std::vector<std::byte> png = encode_png_red_4x4();
 
   // A bitmap is only valid until the cache next changes target, so each one is drawn with
-  // before the cache is moved on.
+  // before the cache is moved on -- and the first one is kept alive, so that "a different bitmap
+  // came back" is an assertion about the cache rather than about where the allocator put it.
   ofd::test::WicTarget first_target = ofd::test::make_wic_target(shared_factory(), 64, 64);
   cache.set_target(first_target.get());
   ID2D1Bitmap* const first = cache.get("img-1", png);
   REQUIRE(first != nullptr);
   CHECK(SUCCEEDED(draw_bitmap_on(first_target.get(), first)));
+  Microsoft::WRL::ComPtr<ID2D1Bitmap> first_held = first;
 
   ofd::test::WicTarget second_target = ofd::test::make_wic_target(shared_factory(), 64, 64);
   cache.set_target(second_target.get());
   // The encoded bytes are not looked at: only the Direct2D bitmap is made again.
   ID2D1Bitmap* const second = cache.get("img-1", std::span<const std::byte>{});
   REQUIRE(second != nullptr);
+  CHECK(second != first_held.Get());
   CHECK(SUCCEEDED(draw_bitmap_on(second_target.get(), second)));
 
-  // Back to the first target: what comes back draws there too, so a recycled address can never
-  // hand over a bitmap that belonged to the target before it.
+  // Back to the first target: a bitmap is made again for it, not one kept from before, and it
+  // draws there. That is what a reused address cannot fake while the old object is still alive.
   cache.set_target(first_target.get());
   ID2D1Bitmap* const third = cache.get("img-1", std::span<const std::byte>{});
   REQUIRE(third != nullptr);
+  CHECK(third != first_held.Get());
   CHECK(SUCCEEDED(draw_bitmap_on(first_target.get(), third)));
 
   // A cache with no target has no surface to hand a bitmap to.

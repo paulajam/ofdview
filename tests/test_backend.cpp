@@ -424,6 +424,27 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_present_resize_and_detach) 
   CHECK(!backend->lost(detached));
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_attach_with_empty_client_is_not_a_failure) {
+  // A control is created before it is sized: a 0 x 0 client area means "no surface yet", not a
+  // failed attach, and a frame drawn into it has nowhere to go rather than a failure to report.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  D2dBackend backend;
+  CHECK(backend.attach(host.get(), 0, 0, 96));
+  CHECK(!backend.has_surface_for_testing());
+
+  PagePlacement placement;
+  const DisplayList list = ink_page();
+  const Frame frame = one_page_frame(list, &placement);
+  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK(!backend.has_surface_for_testing());  // still nothing to paint into until it is sized
+
+  REQUIRE(backend.resize(320, 240, 96));
+  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK(backend.has_surface_for_testing());
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_lost_is_only_recreate_target) {
   // A Direct2D 1.0 render target reports a device that left it with one status, and that is the
   // only one the caller is told to recover from.
@@ -463,6 +484,32 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_t
   CHECK(backend.target_for_testing() != before_target.Get());
   CHECK(backend.fonts_for_testing() == before_fonts);
   CHECK_EQ(backend.paint(frame), S_OK);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_recover_drops_the_pictures_the_old_surface_made) {
+  // The pictures a page draws are cached for the surface that drew them, and recover() throws that
+  // surface away -- so the frame after it has to make them again. A stale bitmap would be refused
+  // by the new target, which fails the whole frame.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  D2dBackend backend;
+  const DisplayList list = mixed_page();  // a path, a picture and a line of text
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  REQUIRE(backend.attach(host.get(), 200, 200, 96));
+  CHECK_EQ(backend.paint(frame), S_OK);
+
+  backend.recover();
+  CHECK_EQ(backend.paint(frame), S_OK);
+
+  // And the picture is still on the page, not merely a frame that reported success.
+  Bitmap exported;
+  std::string error;
+  REQUIRE(backend.render_page(list, 1.0f, 96, &exported, &error));
+  const std::uint8_t* const inside = pixel_at(exported, 120, 40);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_nothing_to_paint_on) {

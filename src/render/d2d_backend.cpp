@@ -292,7 +292,7 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
   }
   if (!factory_ || renderer_ == nullptr) {
     if (error != nullptr) {
-      *error = "render_page: there is no graphics device";
+      *error = "render_page: the Direct2D factory is not there";
     }
     return false;
   }

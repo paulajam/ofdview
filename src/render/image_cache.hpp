@@ -6,9 +6,11 @@
 // Direct2D 1.0 bitmap is only usable by the target that created it.
 //
 // So the cache serves one target at a time: set_target() is what a caller says before it draws,
-// and a different target drops every Direct2D bitmap while keeping the decoded pixels. A target
-// never has to be registered or released, and a target pointer that is recycled can never be
-// matched with a bitmap from the target it replaced.
+// and a different target drops every Direct2D bitmap while keeping the decoded pixels. A caller
+// that lets a target go without calling clear_target() first leaves the cache pointing at it --
+// set_target() compares pointers, and a recycled one would look like the same target -- so every
+// owner of a target releases it before it dies, which is what the backend's release_target() and
+// the exporter's scope guard do.
 
 #include <cstddef>
 #include <list>
@@ -39,7 +41,8 @@ class ImageCache {
   // Drops every Direct2D bitmap, keeping the decoded pixels: what an exporter does when its own
   // target goes away.
   void clear_target() noexcept;
-  // Drops the decoded pixels as well: what a new document gets.
+  // Drops everything, the current target included: what a cache being kept for the next document
+  // gets. It never leaves a stale target behind.
   void clear();
 
   // The bitmap for `resource_id` on the current target, decoding `encoded` when the cache does

@@ -83,7 +83,65 @@ bool is_blend(const Bitmap& bitmap, int x, int y) {
          !matches(bitmap, x, y, kHalfGreyOverWhite, kHalfGreyOverWhite, kHalfGreyOverWhite);
 }
 
+// A blue page behind everything: what a stamp's paper has to let through, and what a picture's own
+// white would cover. Blue rather than red so the picture's red ink stays distinguishable from the
+// page on both sides of the keying.
+void add_blue_page(DisplayList& list) {
+  ofd::PathItem page;
+  page.segs = {
+      ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {0.0f, 0.0f}},
+      ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {list.width_dip, 0.0f}},
+      ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {list.width_dip, list.height_dip}},
+      ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {0.0f, list.height_dip}},
+      ofd::PathSeg{ofd::PathSeg::Kind::Close, {}},
+  };
+  page.fill = 0xFF0000FFu;  // 0xAARRGGBB
+  list.items.push_back(page);
+}
+
+// Appends a 4 x 4 white picture with a red block in it, optionally asking for its paper to be keyed
+// out. The fixture is a 24-bit BMP on purpose: keying is for pictures that carry no alpha channel
+// of their own -- a scan, a JPEG -- and a PNG stores alpha, so its paper is painted as stored.
+void add_white_picture(DisplayList& list, bool paper_is_transparent) {
+  ImageRequest request{"paper", ofd::test::encode_bmp_white_with_a_red_block_4x4()};
+  request.white_is_transparent = paper_is_transparent;
+  list.images.push_back(std::move(request));
+  ImageItem item;
+  item.image_index = static_cast<int>(list.images.size()) - 1;
+  item.dest_x = 10.0f;
+  item.dest_y = 10.0f;
+  item.dest_w = 40.0f;
+  item.dest_h = 40.0f;
+  list.items.push_back(item);
+}
+
 }  // namespace
+
+TEST_REQUIRES_BACKEND(Direct2D, render_image_keyed_paper_lets_the_page_show_through) {
+  // A seal impression is a picture of a stamp on its paper, and the paper is not part of the
+  // stamp: the renderer keys it out so the page keeps showing through. The same picture without
+  // the flag is the control -- a page's own artwork paints its white as stored, which is what
+  // makes the keying visible at all.
+  ofd::render::ImageCache cache(render_factory());
+
+  DisplayList keyed = canvas();
+  add_blue_page(keyed);
+  add_white_picture(keyed, /*paper_is_transparent=*/true);
+  const Bitmap keyed_pixels = render_display_list(keyed, 1.0f, nullptr, &cache);
+  // The picture is 4 x 4 inside 40 x 40 DIP at (10, 10), so one picture pixel is 10 DIP: (15, 15)
+  // reads its top-left pixel, which is paper, and (25, 25) reads the red block, which is ink.
+  // Over the paper the blue page shows through -- the paper was dropped -- and the ink still paints.
+  CHECK(matches(keyed_pixels, 15, 15, 0, 0, 255));
+  CHECK(matches(keyed_pixels, 25, 25, 255, 0, 0));
+
+  DisplayList painted = canvas();
+  add_blue_page(painted);
+  add_white_picture(painted, /*paper_is_transparent=*/false);
+  const Bitmap painted_pixels = render_display_list(painted, 1.0f, nullptr, &cache);
+  // Not keyed: the picture's own white covers the page it was placed on, and the ink is still ink.
+  CHECK(is_white(painted_pixels, 15, 15));
+  CHECK(matches(painted_pixels, 25, 25, 255, 0, 0));
+}
 
 TEST_REQUIRES_BACKEND(Direct2D, render_image_placed_at_boundary) {
   // An 8 x 8 picture stretched over the 40 x 20 DIP boundary at (10, 10): each of its
