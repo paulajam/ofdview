@@ -73,8 +73,8 @@ struct ProbeRefusal {
   ~ProbeRefusal() { set_backend_probe_for_testing(nullptr); }
 };
 
-// Refuses Direct2D and nothing else, for as long as it exists: what a machine whose Direct3D
-// cannot start looks like to create().
+// Refuses Direct2D and nothing else, for as long as it exists: what a machine whose Direct2D
+// factory cannot start looks like to create().
 struct Direct2dRefusal {
   Direct2dRefusal() {
     set_backend_probe_for_testing(+[](BackendKind kind) { return kind != BackendKind::Direct2D; });
@@ -95,8 +95,8 @@ struct GdiPlusRefusal {
   ~GdiPlusRefusal() { set_backend_probe_for_testing(nullptr); }
 };
 
-// The harness's font provider, on the device the harness draws with: the backend brings its own,
-// so a text run compared across the two is two providers and two devices drawing the same glyphs.
+// The harness's font provider: the backend brings its own, so a text run compared across the two is
+// two providers drawing the same glyphs with the same DirectWrite factory type.
 ofd::render::FontProvider& harness_fonts() {
   static ofd::render::FontProvider provider;
   return provider;
@@ -264,10 +264,10 @@ Frame one_page_frame(const DisplayList& list, PagePlacement* placement) {
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
-// The Direct2D backend. The cases that make a real Direct2D device -- a D3D11 device this process
-// owns -- carry the Direct2D marker and are skipped by a run that is the GDI+ entry's, rather than
-// failing on the machine without Direct3D that the second backend exists for. The probe and naming
-// cases below need no device and run in both entries.
+// The Direct2D backend. The cases that make a real Direct2D render target -- a window surface this
+// process owns -- carry the Direct2D marker and are skipped by a run that is the GDI+ entry's,
+// rather than failing on a machine whose Direct2D cannot make one, which is what the second backend
+// exists for. The probe and naming cases below need no surface and run in both entries.
 // ---------------------------------------------------------------------------------------------
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_creates_direct2d) {
@@ -393,7 +393,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_reports_size_stride_and_dpi)
   CHECK(count_ink(rendered) > 0);
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_present_resize_and_detach) {
+TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_resize_and_detach) {
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
 
@@ -737,7 +737,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_draw_the_same_page) {
 // ---------------------------------------------------------------------------------------------
 // The GDI+ backend. Its window surface is a double buffer this process owns, so a test can read
 // back what a frame painted -- through surface_bitmap_for_testing, the same row-copy path an
-// export takes -- where a swap chain can only be presented.
+// export takes -- where a window surface can only be presented.
 // ---------------------------------------------------------------------------------------------
 
 TEST(gdiplus_backend_creates) {

@@ -283,8 +283,8 @@ typedef struct ofd_bitmap {
 // and the CPU-readable copy it is read back from are that size each.
 //
 // Called on the control's thread, like every other function here, because the render goes
-// through the control's own backend -- the window surface's device on Direct2D, the GDI+ state
-// the control made on GDI+ -- with the fonts and decoded images that backend owns.
+// through the control's own backend -- a WIC render target on Direct2D, the GDI+ state the
+// control made on GDI+ -- with the fonts and decoded images that backend owns.
 //
 // Fails with OFD_E_INVALID_ARG -- *out zeroed -- when `view` or `out` is null, no document is
 // open, `index0` is not a page of it, or `zoom` is outside [0.1, 8.0], the range

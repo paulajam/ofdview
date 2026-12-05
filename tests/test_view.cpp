@@ -227,7 +227,7 @@ int count_page_pixels_near(const PageBitmap& bitmap, std::uint8_t r, std::uint8_
 
 // A backend that paints nothing and remembers the frame it was handed, so a test can see what the
 // control actually collected: the pages, how many items each one carries, and where each goes.
-// Putting this in the control's backend slot is the only way to ask -- a swap chain cannot be read
+// Putting this in the control's backend slot is the only way to ask -- a window surface cannot be read
 // back -- and the pixels of the same pages are checked through the real backend and
 // render_page_bitmap in the test that installs it. kind() answers Direct2D because nothing in the
 // control asks; this is not a rasteriser of any kind.
@@ -580,7 +580,7 @@ TEST(view_forwarded_dpi_change_moves_no_window) {
   CHECK_EQ(view.core()->dpi_scale(), 1.5f);
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, view_device_lost_recreates_target) {
+TEST_REQUIRES_BACKEND(Direct2D, view_recreate_target_rebuilds_the_surface) {
   MessageWindow host;
   View view(host.get());
   REQUIRE(view.get() != nullptr);
@@ -1056,7 +1056,7 @@ TEST(view_frame_hands_every_page_to_the_backend) {
 
   // Each page on its own, through the real backend: every one of them carries a red and a blue
   // rectangle, so a page the frame shows is a page with ink on it. A frame cannot be read back --
-  // nothing in the tree reads a swap chain -- so the frame's own evidence is what the backend was
+  // nothing in the tree reads the window surface -- so the frame's own evidence is what the backend was
   // handed, below.
   for (int page = 0; page < 4; ++page) {
     PageBitmap painted;

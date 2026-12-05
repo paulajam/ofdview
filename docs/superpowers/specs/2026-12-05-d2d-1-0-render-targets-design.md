@@ -289,6 +289,17 @@ docs/.../2026-12-03-ofd-viewer-design.md   D2D 路线描述加修订说明
 实测（Release，各 20 次，`--export-png fapiao.ofd`）：Direct2D 中位 159 ms，GDI+ 中位 107 ms；
 两个 exe 的导入表都没有 `d3d11.dll` / `dxgi.dll` / `d3d12.dll`。
 
-已知遗留：`gdiplus_glyph_indices_answer_with_the_run_s_own_file` 在整轮全量运行里约有 10-15% 的概率
-失败 3 条断言（`exact_file` / `!fell_back` / `again_exact`）。该 flake 在本次改动之前的基线上同样复现
-（20 次里 2 次），与 Direct2D 后端无关，未在本次修。
+GDI+ 后端的一个既有不稳（本次一并修掉，与 Direct2D 无关）：`PrivateFontCollection::AddMemoryFont`
+会返回 `Ok` 却让集合里没有任何 family —— 进程里已经放过同一张字面后大约是五次里一次，没放过的字面也
+偶发。建在它上面的两处表现是：`gdiplus_glyph_indices_answer_with_the_run_s_own_file` 约 10-15% 挂 3 条
+断言，以及同一 backend 连画两遍同一页偶尔掉墨（第一遍落回系统字体、第二遍注册成功换了字面）。
+
+根因是"注册失败没有被记住"：旧代码在 `AddMemoryFont` 没拿到 family 时直接返回，下一帧再试，而 GDI+ 的
+下一次可能就成功了，于是同一文档的文字在两帧之间换脸。修法三条，都在 GDI+ 后端：
+1. `add_embedded` 内最多试 4 次（每次一个新 collection，因为空的不会再变），把偶发的静默失败压下去；
+2. 无论成败都记录这次"决定"，拒绝之后再提供同一文件是 no-op（`gdiplus_fonts_a_refused_file_is_decided_once`
+   盯这条，旧行为下该用例红）；
+3. 断言"文件被 store 收下"的测试改为重试注册（`store_holding`，最多 32 次），并把注册用的文件重命名成
+   GDI+ 没见过的字面，测试不再依赖 GDI+ 的硬币。
+
+验证：整轮全量 30+10 次 0 失败（修前 20 次里 1-5 次）。

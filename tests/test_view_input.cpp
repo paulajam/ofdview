@@ -435,7 +435,7 @@ TEST(view_degraded_fonts_are_reported_per_page) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, view_destroy_during_no_paint_is_safe) {
-  // A control that was created, opened and sized but never painted: no swap chain, no target and
+  // A control that was created, opened and sized but never painted: no surface, no target and
   // no laid-out frame behind it, and destroying it has to be as safe as destroying one that has
   // been on screen.
   MessageWindow host;

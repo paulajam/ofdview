@@ -1,6 +1,5 @@
 #include "pixel.hpp"
 
-#include <d2d1_1.h>
 #include <wrl/client.h>
 
 #include <cmath>

@@ -71,8 +71,8 @@ class Error : public std::runtime_error {
 
 namespace detail {
 
-// WIC needs COM on the calling thread. The control's own device initialises it too, but the
-// wrapper must not depend on that order: a host that exports before it ever showed the control
+// WIC needs COM on the calling thread. The control's own Direct2D factory initialises it too, but
+// the wrapper must not depend on that order: a host that exports before it ever showed the control
 // still has to work. Once per process is enough for a control that is used on one thread, and an
 // apartment the host already established -- of either model -- is not an error.
 inline void initialise_com() {
