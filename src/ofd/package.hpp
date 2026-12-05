@@ -23,6 +23,8 @@
 #include <string_view>
 #include <vector>
 
+#include "ofd/schema/document.hpp"
+#include "ofd/schema/ofd.hpp"
 #include "ofd/types.hpp"
 #include "ofd/zip.hpp"
 #include "pugixml.hpp"
@@ -176,6 +178,10 @@ class Package {
   // against the document directory.
   std::map<std::string, std::string> template_entries_;
   pugi::xml_document document_;
+  // The typed document tree the package was built from: the layers above read what a page needs,
+  // and this keeps what the document itself says without going back to the XML.
+  schema::OFD ofd_model_;
+  schema::Document document_model_;
   // The PublicRes and DocumentRes entries named by Document.xml, already resolved
   // against the document directory; empty when the document declares none.
   std::vector<std::string> public_res_entries_;

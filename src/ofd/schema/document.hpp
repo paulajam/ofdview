@@ -75,12 +75,23 @@ struct CT_Bookmark {
   std::optional<CT_Dest> dest;
 };
 
+// One `ofd:PublicRes`/`ofd:DocumentRes` reference: the element's text names the entry, and the
+// `BaseLoc` attribute -- which the schema does not give that element, but generators write --
+// names the directory it is relative to. Both are kept as written.
+struct ResRef {
+  std::string loc;
+  std::optional<std::string> base_loc;
+};
+
 // CommonData (表 6): the document-wide page area, its resources and its templates.
 struct CommonData {
   std::uint32_t max_unit_id{0};
   CT_PageArea page_area;
-  std::vector<std::string> public_res;
-  std::vector<std::string> document_res;
+  // Whether the document wrote a PageArea at all: a present box that covers no area is a broken
+  // document, an absent one is a document that leaves every page its own size.
+  bool has_page_area{false};
+  std::vector<ResRef> public_res;
+  std::vector<ResRef> document_res;
   std::vector<TemplatePageRef> template_pages;
   std::optional<std::string> default_cs;
 };

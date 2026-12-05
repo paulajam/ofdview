@@ -180,16 +180,27 @@ Document parse_document(const Ctx& ctx, pugi::xml_node root) {
                                       "the unit ID is not a number");
           }
         } else if (name == "PageArea") {
+          document.common_data.has_page_area = true;
           document.common_data.page_area = read_page_area(node_ctx, node);
         } else if (name == "PublicRes" || name == "DocumentRes") {
-          const std::string entry = element_text(node_ctx, node);
-          if (entry.empty()) {
+          ResRef reference;
+          reference.loc = element_text(node_ctx, node);
+          if (reference.loc.empty()) {
             continue;
           }
+          if (std::optional<std::string> base_loc = attr_string(node_ctx, node, "BaseLoc")) {
+            if (node_ctx.diagnostics != nullptr) {
+              node_ctx.diagnostics->add(Diagnostic::Severity::Legacy,
+                                        node_ctx.path + "@BaseLoc",
+                                        "the schema gives this element no BaseLoc; its text is "
+                                        "the entry name");
+            }
+            reference.base_loc = std::move(*base_loc);
+          }
           if (name == "PublicRes") {
-            document.common_data.public_res.push_back(entry);
+            document.common_data.public_res.push_back(std::move(reference));
           } else {
-            document.common_data.document_res.push_back(entry);
+            document.common_data.document_res.push_back(std::move(reference));
           }
         } else if (name == "TemplatePage") {
           TemplatePageRef reference;

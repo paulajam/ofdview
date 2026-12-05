@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "ofd/path.hpp"
+#include "ofd/schema/document.hpp"
+#include "ofd/schema/ofd.hpp"
 #include "ofd/xml.hpp"
 
 namespace ofd {
@@ -28,31 +30,27 @@ using detail::parent_dir;
 // comma-decimal locale would read "210.5" as 210 and leave the rest of the box unread. It also
 // accepts the "nan" and "inf" spellings, which are not lengths, so they are refused here.
 
-// Entry names of every `CommonData` resource reference (`ofd:PublicRes` or
-// `ofd:DocumentRes`), in document order: an entry's name is relative to its BaseLoc, which is
-// itself relative to the document directory. A reference with no name is skipped, which merely
-// leaves that resource absent.
-std::vector<std::string> res_entries(pugi::xml_node common_data, std::string_view element,
-                                    std::string_view doc_dir) {
+// Entry names of every `CommonData` resource reference, in document order: an entry's name is
+// relative to its BaseLoc, which is itself relative to the document directory. A reference with no
+// name is skipped, which merely leaves that resource absent.
+std::vector<std::string> res_entries(const std::vector<schema::ResRef>& references,
+                                     std::string_view doc_dir) {
   std::vector<std::string> entries;
-  for (const pugi::xml_node res : xml::children(common_data, xml::kOfdNs, element)) {
-    const std::string name = xml::text(res);
-    if (name.empty()) {
+  for (const schema::ResRef& reference : references) {
+    if (reference.loc.empty()) {
       continue;
     }
-    // The entry name is relative to the resource's own BaseLoc, which is itself relative to
-    // the document directory. A document is free to leave the BaseLoc out -- a real
-    // e-invoice writes `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` -- and then the
-    // name is relative to the document directory directly.
-    const std::string base_loc(xml::attr(res, "BaseLoc").value_or(""));
-    const std::string dir = base_loc.empty() ? std::string(doc_dir) : package_path(doc_dir, base_loc);
-    entries.push_back(package_path(dir, name));
+    // A document is free to leave the BaseLoc out -- a real e-invoice writes
+    // `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` -- and then the name is relative to the
+    // document directory directly.
+    const std::string dir =
+        reference.base_loc ? package_path(doc_dir, *reference.base_loc) : std::string(doc_dir);
+    entries.push_back(package_path(dir, reference.loc));
   }
   return entries;
 }
 
-// The `ofd:Page` root of a page content document, which is the only shape the later
-// layers accept.
+// The `ofd:Page` root of a page content document, which is the only shape the later layers accept.
 pugi::xml_node page_root(pugi::xml_document& doc, std::string_view entry_name) {
   const pugi::xml_node root = xml::child(doc, xml::kOfdNs, "Page");
   if (!root) {
@@ -243,43 +241,45 @@ void Package::load() {
   if (!ofd_root) {
     throw PackageError("OFD package: OFD.xml has no ofd:OFD root");
   }
-  // A package may hold several documents; this layer opens the first ofd:DocBody and
-  // leaves the rest unread.
-  const pugi::xml_node body = xml::child(ofd_root, xml::kOfdNs, "DocBody");
-  if (!body) {
+  try {
+    ofd_model_ = schema::parse_ofd(ofd_root);
+  } catch (const schema::SchemaError& error) {
+    throw PackageError(std::string("OFD package: ") + error.what());
+  }
+  // A package may hold several documents; this layer opens the first ofd:DocBody and leaves the
+  // rest unread.
+  if (ofd_model_.bodies.empty()) {
     throw PackageError("OFD package: OFD.xml has no ofd:DocBody");
   }
-  const std::string doc_root = xml::text(xml::child(body, xml::kOfdNs, "DocRoot"));
-  if (doc_root.empty()) {
+  const schema::DocBody& body = ofd_model_.bodies.front();
+  if (body.doc_root.empty()) {
     throw PackageError("OFD package: OFD.xml ofd:DocBody has no ofd:DocRoot");
   }
 
-  const std::string document_entry = package_path(std::string_view{}, doc_root);
+  const std::string document_entry = package_path(std::string_view{}, body.doc_root);
   load_xml(document_, document_entry);
   const pugi::xml_node document_root = xml::child(document_, xml::kOfdNs, "Document");
   if (!document_root) {
     throw PackageError("OFD package: " + document_entry + " has no ofd:Document root");
   }
+  try {
+    document_model_ = schema::parse_document(document_root);
+  } catch (const schema::SchemaError& error) {
+    throw PackageError(std::string("OFD package: ") + error.what());
+  }
 
-  // PageArea holds the document-wide page size. The PhysicalBox is "x0 y0 x1 y1" and
-  // the size is its extent; a document without one leaves every page at 0 x 0, which the
-  // page's own content box may still fill in.
+  // PageArea holds the document-wide page size. ST_Box is "x y w h" (表 2), so the last two values
+  // are the size itself; a document without a PageArea of its own leaves every page at 0 x 0, which
+  // the page's own content box may still fill in.
   float width_mm = 0.0f;
   float height_mm = 0.0f;
-  const pugi::xml_node common_data = xml::child(document_root, xml::kOfdNs, "CommonData");
-  const pugi::xml_node physical_box = xml::child(
-      xml::child(common_data, xml::kOfdNs, "PageArea"), xml::kOfdNs, "PhysicalBox");
-  if (physical_box) {
-    std::vector<float> box;
-    if (!parse_real_list(xml::text(physical_box), box) || box.size() != std::size_t{4}) {
-      throw PackageError("OFD package: " + document_entry +
-                         " ofd:PhysicalBox is not \"x0 y0 x1 y1\"");
-    }
-    width_mm = box[2] - box[0];
-    height_mm = box[3] - box[1];
-    // The box is the page, so one that is present and covers no area describes a document with
-    // nothing to show: rejecting it here is what keeps a zero or negative page size out of the
-    // fit and the scroll arithmetic.
+  const schema::CommonData& common_data = document_model_.common_data;
+  if (common_data.has_page_area) {
+    width_mm = common_data.page_area.physical_box.w;
+    height_mm = common_data.page_area.physical_box.h;
+    // The box is the page, so one that covers no area describes a document with nothing to show:
+    // rejecting it here is what keeps a zero or negative page size out of the fit and the scroll
+    // arithmetic.
     if (!(width_mm > 0.0f) || !(height_mm > 0.0f)) {
       throw PackageError("OFD package: " + document_entry +
                          " ofd:PhysicalBox is empty or inverted");
@@ -288,47 +288,41 @@ void Package::load() {
 
   const std::string doc_dir = parent_dir(document_entry);
   // Template pages are named by ID from a page's ofd:Template, and their BaseLoc is resolved
-  // against the document directory exactly like a page's. A declaration without an ID or a
-  // BaseLoc names nothing a page can reference, so it is skipped rather than made fatal.
-  for (const pugi::xml_node template_page :
-       xml::children(common_data, xml::kOfdNs, "TemplatePage")) {
-    const std::string id(xml::attr(template_page, "ID").value_or(""));
-    const std::string base_loc(xml::attr(template_page, "BaseLoc").value_or(""));
-    if (id.empty() || base_loc.empty()) {
+  // against the document directory exactly like a page's.
+  for (const schema::TemplatePageRef& template_page : common_data.template_pages) {
+    if (template_page.id.empty() || template_page.base_loc.empty()) {
       continue;
     }
-    template_entries_.insert_or_assign(id, package_path(doc_dir, base_loc));
+    template_entries_.insert_or_assign(template_page.id,
+                                       package_path(doc_dir, template_page.base_loc));
   }
 
-  const pugi::xml_node pages = xml::child(document_root, xml::kOfdNs, "Pages");
-  for (const pugi::xml_node page : xml::children(pages, xml::kOfdNs, "Page")) {
-    // BaseLoc is the only thing that locates a page's content, so a page without one
-    // cannot be opened at all: reject the package instead of listing a dead page.
-    const std::string base_loc(xml::attr(page, "BaseLoc").value_or(""));
-    if (base_loc.empty()) {
+  for (const schema::PageRef& page : document_model_.pages) {
+    // BaseLoc is the only thing that locates a page's content, so a page without one cannot be
+    // opened at all: reject the package instead of listing a dead page.
+    if (page.base_loc.empty()) {
       throw PackageError("OFD package: " + document_entry + " has a page without BaseLoc");
     }
     PageInfo info;
-    info.id = std::string(xml::attr(page, "ID").value_or(""));
-    info.base_loc = package_path(doc_dir, base_loc);
+    info.id = page.id;
+    info.base_loc = package_path(doc_dir, page.base_loc);
     info.width_mm = width_mm;
     info.height_mm = height_mm;
     pages_.push_back(std::move(info));
   }
 
-  // PublicRes and DocumentRes are reachable from the document alone. Only their entry
-  // names are resolved here: parsing resources is the resource layer's job, and doing it
-  // now would make a broken resource fatal to opening the package. Both elements may repeat
-  // -- a merged document declares one table per source -- so every reference is kept.
-  public_res_entries_ = res_entries(common_data, "PublicRes", doc_dir);
-  document_res_entries_ = res_entries(common_data, "DocumentRes", doc_dir);
+  // PublicRes and DocumentRes are reachable from the document alone. Only their entry names are
+  // resolved here: parsing resources is the resource layer's job, and doing it now would make a
+  // broken resource fatal to opening the package. Both elements may repeat -- a merged document
+  // declares one table per source -- so every reference is kept.
+  public_res_entries_ = res_entries(common_data.public_res, doc_dir);
+  document_res_entries_ = res_entries(common_data.document_res, doc_dir);
 
-  // OFD.xml names the signatures file in the DocBody, next to DocRoot. Its entry name is
-  // relative to the package root, the way DocRoot itself is; a signature BaseLoc inside it
-  // is relative to the package root too (real files write "/Doc_0/Signs/Sign_0/...").
-  const std::string signatures = xml::text(xml::child(body, xml::kOfdNs, "Signatures"));
-  if (!signatures.empty()) {
-    signatures_entry_ = package_path(std::string_view{}, signatures);
+  // OFD.xml names the signatures file in the DocBody, next to DocRoot. Its entry name is relative
+  // to the package root, the way DocRoot itself is; a signature BaseLoc inside it is relative to
+  // the package root too (real files write "/Doc_0/Signs/Sign_0/...").
+  if (body.signatures && !body.signatures->empty()) {
+    signatures_entry_ = package_path(std::string_view{}, *body.signatures);
   }
 }
 

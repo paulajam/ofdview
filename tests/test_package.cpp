@@ -144,7 +144,8 @@ TEST(package_reads_page_area_size) {
   CHECK_EQ(package.pages()[0].width_mm, 210.0f);
   CHECK_EQ(package.pages()[0].height_mm, 297.0f);
 
-  // The PhysicalBox is "x0 y0 x1 y1": a non-zero origin must not leak into the size.
+  // ST_Box is "x y w h" (表 2): a non-zero origin must not leak into the size, and the last two
+  // values are the width and the height themselves.
   const ofd::Package offset = ofd::Package::open_bytes(
       make_zip({{"OFD.xml", ofd_xml("Doc_0/Document.xml")},
                 {"Doc_0/Document.xml",
@@ -156,8 +157,8 @@ TEST(package_reads_page_area_size) {
                 {"Doc_0/Pages/Page_0/Content.xml",
                  declaration() + "<ofd:Page xmlns:ofd=\"" + kOfdNs + "\"/>"}}));
   REQUIRE(offset.pages().size() == std::size_t{1});
-  CHECK_EQ(offset.pages()[0].width_mm, 100.0f);
-  CHECK_EQ(offset.pages()[0].height_mm, 50.0f);
+  CHECK_EQ(offset.pages()[0].width_mm, 110.0f);
+  CHECK_EQ(offset.pages()[0].height_mm, 70.0f);
 }
 
 TEST(package_reads_a_fractional_physical_box) {
@@ -432,4 +433,46 @@ TEST(package_resource_reference_without_baseloc_uses_document_dir) {
   CHECK_EQ(std::string(package.document_res_entry()), std::string("Doc_0/DocumentRes.xml"));
   REQUIRE(package.public_res_xml());
   CHECK_EQ(std::string(ofd::xml::local_name(package.public_res_xml())), std::string("Res"));
+}
+
+TEST(package_keeps_every_public_res_and_document_res_in_order) {
+  const std::vector<std::byte> zip = make_zip({
+      {"OFD.xml", ofd_xml("Doc_0/Document.xml")},
+      {"Doc_0/Document.xml",
+       declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297"
+           "</ofd:PhysicalBox></ofd:PageArea>"
+           "<ofd:PublicRes BaseLoc=\"Res\">PublicRes.xml</ofd:PublicRes>"
+           "<ofd:PublicRes BaseLoc=\"Res2\">PublicRes2.xml</ofd:PublicRes>"
+           "<ofd:DocumentRes BaseLoc=\"Res\">DocumentRes.xml</ofd:DocumentRes>"
+           "</ofd:CommonData><ofd:Pages>"
+           "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/></ofd:Pages>"
+           "</ofd:Document>"},
+      {"Doc_0/Pages/Page_0/Content.xml", page_xml()},
+  });
+  const ofd::Package package = ofd::Package::open_bytes(zip);
+  REQUIRE(package.public_res_entries().size() == 2u);
+  CHECK_EQ(package.public_res_entries()[0], std::string("Doc_0/Res/PublicRes.xml"));
+  CHECK_EQ(package.public_res_entries()[1], std::string("Doc_0/Res2/PublicRes2.xml"));
+  REQUIRE(package.document_res_entries().size() == 1u);
+  CHECK_EQ(package.document_res_entries()[0], std::string("Doc_0/Res/DocumentRes.xml"));
+}
+
+TEST(package_reads_signatures_entry_from_ofd_xml) {
+  const std::vector<std::byte> zip = make_zip({
+      {"OFD.xml",
+       declaration() + "<ofd:OFD xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>"
+           "<ofd:Signatures>/Doc_0/Signs/Signatures.xml</ofd:Signatures>"
+           "</ofd:DocBody></ofd:OFD>"},
+      {"Doc_0/Document.xml",
+       declaration() + "<ofd:Document xmlns:ofd=\"" + kOfdNs +
+           "\"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297"
+           "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+           "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/></ofd:Pages>"
+           "</ofd:Document>"},
+      {"Doc_0/Pages/Page_0/Content.xml", page_xml()},
+  });
+  const ofd::Package package = ofd::Package::open_bytes(zip);
+  CHECK_EQ(std::string(package.signatures_entry()), std::string("Doc_0/Signs/Signatures.xml"));
 }

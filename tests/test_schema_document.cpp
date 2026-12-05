@@ -35,6 +35,7 @@ TEST(schema_document_parses_page_area_as_x_y_w_h) {
             "</ofd:Pages></ofd:Document>");
   const ofd::schema::Document document = ofd::schema::parse_document(f.ctx, f.node);
   CHECK_EQ(document.common_data.max_unit_id, 100u);
+  CHECK(document.common_data.has_page_area);
   CHECK_EQ(document.common_data.page_area.physical_box.x, 10.0f);
   CHECK_EQ(document.common_data.page_area.physical_box.y, 10.0f);
   // 表 2: the last two values are the width and the height, not the far corner.
@@ -60,7 +61,7 @@ TEST(schema_document_parses_pages_templates_and_resources_in_order) {
             "<ofd:Page ID=\"2\" BaseLoc=\"Pages/Page_1/Content.xml\"/></ofd:Pages></ofd:Document>");
   const ofd::schema::Document document = ofd::schema::parse_document(f.ctx, f.node);
   CHECK_EQ(document.common_data.public_res.size(), 2u);
-  CHECK_EQ(document.common_data.public_res[1], std::string("Res/PublicRes2.xml"));
+  CHECK_EQ(document.common_data.public_res[1].loc, std::string("Res/PublicRes2.xml"));
   CHECK_EQ(document.common_data.document_res.size(), 1u);
   REQUIRE(document.common_data.template_pages.size() == 1u);
   CHECK_EQ(document.common_data.template_pages[0].id, std::string("2"));
