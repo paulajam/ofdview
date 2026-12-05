@@ -1177,31 +1177,45 @@ TEST(content_tells_a_written_boundary_from_a_missing_one) {
 }
 
 TEST(content_parses_read_and_char_direction) {
+  // 表 47: 阅读方向是顺时针角度, 0/90/180/270 -- 90 竖排向下, 180 从右往左, 270 从下往上. The
+  // common generators also write `1` for the 90 case, which is read as what it plainly means.
   pugi::xml_document doc;
   const pugi::xml_node root = parse_page_root(
       doc,
       "<ofd:Layer>"
-      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\" ReadDirection=\"1\">"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\">"
       "<ofd:TextCode X=\"0\" Y=\"3.1\">竖排文字</ofd:TextCode></ofd:TextObject>"
       "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"1\" CharDirection=\"90\">"
       "<ofd:TextCode X=\"0\" Y=\"3.1\">竖排文字</ofd:TextCode></ofd:TextObject>"
-      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\">"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\" ReadDirection=\"180\">"
+      "<ofd:TextCode X=\"30\" Y=\"3.1\">向右往左</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"4\" Font=\"10\" Size=\"3.6\" ReadDirection=\"270\">"
+      "<ofd:TextCode X=\"0\" Y=\"30\">自下而上</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"5\" Font=\"10\" Size=\"3.6\">"
       "<ofd:TextCode X=\"0\" Y=\"3.1\">横向文字</ofd:TextCode></ofd:TextObject>"
       "</ofd:Layer>");
   REQUIRE(root);
 
   const ofd::PageContent page = ofd::parse_content(root);
-  const ofd::TextObject* upright = object_at<ofd::TextObject>(page, 0, 0);
-  REQUIRE(upright != nullptr);
-  CHECK_EQ(upright->read_direction, 1);
-  CHECK_EQ(upright->char_direction, 0);
+  const ofd::TextObject* degrees = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(degrees != nullptr);
+  CHECK_EQ(degrees->read_direction, 90);
+  CHECK_EQ(degrees->char_direction, 0);
 
-  const ofd::TextObject* turned = object_at<ofd::TextObject>(page, 0, 1);
-  REQUIRE(turned != nullptr);
-  CHECK_EQ(turned->read_direction, 1);
-  CHECK_EQ(turned->char_direction, 90);
+  const ofd::TextObject* alias = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(alias != nullptr);
+  CHECK_EQ(alias->read_direction, 90);
+  CHECK_EQ(alias->char_direction, 90);
 
-  const ofd::TextObject* horizontal = object_at<ofd::TextObject>(page, 0, 2);
+  const ofd::TextObject* right_to_left = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(right_to_left != nullptr);
+  CHECK_EQ(right_to_left->read_direction, 180);
+
+  const ofd::TextObject* bottom_to_top = object_at<ofd::TextObject>(page, 0, 3);
+  REQUIRE(bottom_to_top != nullptr);
+  CHECK_EQ(bottom_to_top->read_direction, 270);
+
+  const ofd::TextObject* horizontal = object_at<ofd::TextObject>(page, 0, 4);
   REQUIRE(horizontal != nullptr);
   CHECK_EQ(horizontal->read_direction, 0);
   CHECK_EQ(horizontal->char_direction, 0);

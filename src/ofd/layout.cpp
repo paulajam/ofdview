@@ -450,9 +450,12 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
   const float scale = ctm_scale(ctm) * ctm_scale(frame);
   const float size_dip = mm_to_dip(text.size_mm * scale);
 
-  // `ReadDirection="1"`: down the page, one character a row. `CharDirection` then turns each
-  // character on its row.
-  const bool vertical = text.read_direction == 1;
+  // `ReadDirection` (表 47): 90 and 270 run the characters down and up the page, one a row;
+  // 180 walks the pen leftwards. `CharDirection` then turns each character on its row.
+  const int read_direction = text.read_direction;
+  const bool vertical = read_direction == 90 || read_direction == 270;
+  // A row of a 270 column sits above the one before it, so its step is upwards.
+  const float row_step = read_direction == 270 ? -size_dip : size_dip;
   const int turn = text.char_direction;
 
   // CGTransform positions count characters from the start of the object's text, so the codes
@@ -484,8 +487,15 @@ void add_text(const TextObject& text, FontStore& fonts, DisplayList& list, const
     if (vertical && run.offsets_y_dip.empty() && code_length > 0) {
       run.offsets_y_dip.assign(code_length, 0.0f);
       for (std::size_t row = 1; row < code_length; ++row) {
-        run.offsets_y_dip[row] = size_dip * static_cast<float>(row);
+        run.offsets_y_dip[row] = row_step * static_cast<float>(row);
       }
+    }
+    // 180 reads right to left, so the pen walks leftwards. A document that writes `DeltaX` says
+    // where each character goes itself; one that leaves the advances to the reader gets a step of
+    // one em to the left, the same size a `DeltaY` column steps with.
+    if (read_direction == 180 && run.advances_dip.empty() && code_length > 0) {
+      run.advances_dip.assign(code_length, -size_dip);
+      run.advances_are_absolute = true;
     }
     // A text code's X/Y are the object's own coordinates, so the CTM maps them into the page's
     // and the Boundary origin then places the object: page = Boundary + CTM(code). Applying the

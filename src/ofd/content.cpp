@@ -450,7 +450,12 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
   int direction = 0;
   if (const std::optional<std::string_view> read_attr = xml::attr(n, "ReadDirection");
       read_attr && parse_int(*read_attr, direction)) {
-    text.read_direction = direction != 0 ? 1 : 0;
+    // 表 47 spells the direction as the clockwise angle to the line the text runs along.
+    // Generators also write 1 for the 90 case, which is read as what it plainly means.
+    text.read_direction = direction == 1 || direction == 90   ? 90
+                          : direction == 180                  ? 180
+                          : direction == 270                  ? 270
+                                                              : 0;
   }
   if (const std::optional<std::string_view> char_attr = xml::attr(n, "CharDirection");
       char_attr && parse_int(*char_attr, direction)) {

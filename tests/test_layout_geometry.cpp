@@ -706,7 +706,7 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
   CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
 }
 
-// A vertical label: `ReadDirection="1"` puts one character per row down the page, a size apart,
+// A vertical label: `ReadDirection="90"` puts one character per row down the page, a size apart,
 // and none of them advances to the right. The row offsets are what the font provider folds into
 // per-glyph offsets, so the run stays a single item.
 TEST(layout_vertical_text_stacks_one_character_per_row) {
@@ -714,7 +714,7 @@ TEST(layout_vertical_text_stacks_one_character_per_row) {
   text.font_id = "10";
   text.boundary = BBox{14.0f, 80.0f, 4.2f, 22.0f};
   text.size_mm = 3.6f;
-  text.read_direction = 1;
+  text.read_direction = 90;
   TextCode code;
   code.text = "竖排文字";
   code.x = 0.0f;
@@ -739,6 +739,54 @@ TEST(layout_vertical_text_stacks_one_character_per_row) {
   CHECK(near(run->origin_y, ofd::mm_to_dip(80.0f + 3.1f)));
 }
 
+// `ReadDirection="270"` is 表 47's other vertical direction: one character a row, a size apart,
+// but each row sits above the one before it, so the column reads from the bottom up.
+TEST(layout_vertical_text_read_upwards_stacks_rows_up) {
+  TextObject text;
+  text.font_id = "10";
+  text.boundary = BBox{14.0f, 80.0f, 4.2f, 22.0f};
+  text.size_mm = 3.6f;
+  text.read_direction = 270;
+  TextCode code;
+  code.text = "竖排文字";
+  code.x = 0.0f;
+  code.y = 30.0f;
+  text.codes.push_back(code);
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->offsets_y_dip.size() == std::size_t{4});
+  const float size = ofd::mm_to_dip(3.6f);
+  for (std::size_t i = 0; i < 4; ++i) {
+    // Upwards: the offsets are the row above the baseline, not below it.
+    CHECK(near(run->offsets_y_dip[i], -size * static_cast<float>(i)));
+  }
+}
+
+// `ReadDirection="180"`: right to left. The glyphs stay upright and the run keeps its baseline;
+// what changes is that the pen walks leftwards, which is what the document's own DeltaX says when
+// it writes one and what the em supplies when it leaves the advances to the reader.
+TEST(layout_read_direction_180_advances_leftwards) {
+  TextObject text;
+  text.font_id = "10";
+  text.size_mm = 3.6f;
+  text.read_direction = 180;
+  text.codes.push_back(TextCode{"\xE5\x8F\xB3\xE5\x90\x91", 30.0f, 3.1f});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  const float size = ofd::mm_to_dip(3.6f);
+  CHECK_EQ(run->advances_dip[0], -size);
+  CHECK_EQ(run->advances_dip[1], -size);
+  CHECK(run->advances_are_absolute);
+  CHECK_EQ(run->offsets_y_dip.size(), std::size_t{0});
+}
+
 // `CharDirection="90"` turns each character on its row, a quarter clockwise: its top faces the
 // right. A run carries one transform for all of its glyphs, so each turned character is a run of
 // its own, placed where its row put it.
@@ -747,7 +795,7 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
   text.font_id = "10";
   text.boundary = BBox{40.0f, 80.0f, 4.2f, 22.0f};
   text.size_mm = 3.6f;
-  text.read_direction = 1;
+  text.read_direction = 90;
   text.char_direction = 90;
   TextCode code;
   code.text = "竖排文字";
