@@ -10,7 +10,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "render/d2d_device.hpp"
 #include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"
 #include "render/font_provider.hpp"
@@ -31,13 +30,6 @@ void check(HRESULT hr, const char* what) {
   if (FAILED(hr)) {
     throw_hresult(what, hr);
   }
-}
-
-// One device for the whole test run: creating a D3D11 device costs more than every test
-// in this file put together, and the harness only ever draws with it.
-ofd::render::D2dDevice& harness_device() {
-  static ofd::render::D2dDevice device = ofd::render::D2dDevice::create();
-  return device;
 }
 
 // The cache a caller does not bring its own one to. It lives as long as the factory, so a
@@ -71,13 +63,6 @@ Bitmap copy_rows(const BYTE* data, UINT stride, int width, int height) {
   return result;
 }
 
-D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options) {
-  return D2D1::BitmapProperties1(options,
-                                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
-                                                   D2D1_ALPHA_MODE_PREMULTIPLIED),
-                                 96.0f, 96.0f);
-}
-
 }  // namespace
 
 WicTarget make_wic_target(ofd::render::D2dFactory& factory, int width, int height) {
@@ -101,8 +86,6 @@ ofd::render::D2dFactory& render_factory() {
   return factory;
 }
 
-ofd::render::D2dDevice& render_device() { return harness_device(); }
-
 const std::uint8_t* Bitmap::at(int x, int y) const {
   if (x < 0 || y < 0 || x >= w || y >= h) {
     return nullptr;
@@ -115,63 +98,38 @@ const std::uint8_t* Bitmap::at(int x, int y) const {
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
                            ofd::render::FontProvider* fonts,
                            ofd::render::ImageCache* images, float offset_y_dip) {
-  ofd::render::D2dDevice& device = harness_device();
-  ID2D1DeviceContext* const context = device.context();
   const int width = canvas_pixels(list.width_dip, scale);
   const int height = canvas_pixels(list.height_dip, scale);
-  const D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height));
 
-  // A bitmap target on the device's own context is how the control paints, and it is the
-  // only kind of target an image cached by ImageCache can be drawn on: a Direct2D bitmap
-  // belongs to the resource domain of the device that made it.
-  ComPtr<ID2D1Bitmap1> target_bitmap;
-  check(context->CreateBitmap(size, nullptr, 0, pixel_properties(D2D1_BITMAP_OPTIONS_TARGET),
-                             target_bitmap.GetAddressOf()),
-        "ID2D1DeviceContext::CreateBitmap(target)");
+  // A WIC bitmap under a Direct2D render target is how a page is exported, and it needs no
+  // graphics device of its own: what the harness sees is what render_page() hands a host.
+  WicTarget target = make_wic_target(render_factory(), width, height);
+  ID2D1RenderTarget* const surface = target.get();
 
-  ComPtr<ID2D1Image> previous_target;
-  context->GetTarget(previous_target.GetAddressOf());
-  context->SetTarget(target_bitmap.Get());
-  // 96 DPI keeps one DIP one pixel whatever the desktop's scaling is set to; anything else
-  // would silently rescale the canvas.
-  D2D1_POINT_2F previous_dpi{96.0f, 96.0f};
-  context->GetDpi(&previous_dpi.x, &previous_dpi.y);
-  context->SetDpi(96.0f, 96.0f);
-
-  // The harness is the caller here, so it owns the draw session the renderer expects, and
-  // it is also the caller whose transform the renderer has to compose with its own scale:
-  // a page placed below another one is drawn by pre-translating the target.
-  context->BeginDraw();
-  context->Clear(D2D1::ColorF(D2D1::ColorF::White));
-  context->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, offset_y_dip));
+  // The harness is the caller here, so it owns the draw session the renderer expects, and it is
+  // also the caller whose transform the renderer has to compose with its own scale: a page
+  // placed below another one is drawn by pre-translating the target.
   ofd::render::ImageCache& cache = images != nullptr ? *images : shared_image_cache();
-  // The pictures the harness draws are cached for this target, not for whichever target drew
-  // last: a Direct2D bitmap belongs to the target that made it.
-  cache.set_target(context);
-  ofd::render::D2dRenderer renderer(*device.factory(), fonts, &cache);
-  renderer.draw(list, context, scale);
-  check(context->EndDraw(), "ID2D1DeviceContext::EndDraw");
-  context->SetTransform(D2D1::Matrix3x2F::Identity());
+  cache.set_target(surface);
+  surface->BeginDraw();
+  surface->Clear(D2D1::ColorF(D2D1::ColorF::White));
+  surface->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, offset_y_dip));
+  ofd::render::D2dRenderer renderer(*render_factory().factory(), fonts, &cache);
+  renderer.draw(list, surface, scale);
+  check(surface->EndDraw(), "ID2D1RenderTarget::EndDraw");
+  surface->SetTransform(D2D1::Matrix3x2F::Identity());
   cache.clear_target();
 
-  context->SetDpi(previous_dpi.x, previous_dpi.y);
-  context->SetTarget(previous_target.Get());
-
-  // Reading the target back needs a copy into a bitmap the CPU may map.
-  ComPtr<ID2D1Bitmap1> staging;
-  check(context->CreateBitmap(size, nullptr, 0,
-                             pixel_properties(D2D1_BITMAP_OPTIONS_CPU_READ |
-                                              D2D1_BITMAP_OPTIONS_CANNOT_DRAW),
-                             staging.GetAddressOf()),
-        "ID2D1DeviceContext::CreateBitmap(staging)");
-  check(staging->CopyFromBitmap(nullptr, target_bitmap.Get(), nullptr),
-        "ID2D1Bitmap::CopyFromBitmap");
-
-  D2D1_MAPPED_RECT mapped{};
-  check(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped), "ID2D1Bitmap::Map");
-  const Bitmap result = copy_rows(mapped.bits, mapped.pitch, width, height);
-  check(staging->Unmap(), "ID2D1Bitmap::Unmap");
-  return result;
+  // The pixels come back through WIC: a Direct2D 1.0 bitmap cannot be mapped by the CPU.
+  ComPtr<IWICBitmapLock> lock;
+  const WICRect whole{0, 0, width, height};
+  check(target.bitmap->Lock(&whole, WICBitmapLockRead, lock.GetAddressOf()), "IWICBitmap::Lock");
+  UINT stride = 0;
+  UINT available = 0;
+  BYTE* data = nullptr;
+  check(lock->GetStride(&stride), "IWICBitmapLock::GetStride");
+  check(lock->GetDataPointer(&available, &data), "IWICBitmapLock::GetDataPointer");
+  return copy_rows(data, stride, width, height);
 }
 
 Bitmap render_page_with(ofd::render::BackendKind kind, const ofd::DisplayList& list, float scale) {

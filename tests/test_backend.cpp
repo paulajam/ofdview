@@ -316,6 +316,51 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_matches_the_renderer) {
   CHECK(ofd::test::count_pixels_near(reference, 255, 255, 255, 0) > 0);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_exports_bgra_over_white) {
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  REQUIRE(backend != nullptr);
+
+  Bitmap rendered;
+  REQUIRE(backend->render_page(ink_page(), 1.0f, 96, &rendered, &error));
+  CHECK_EQ(rendered.stride, rendered.width * 4);
+  CHECK_EQ(rendered.pixels.size(),
+           static_cast<std::size_t>(rendered.width) * rendered.height * 4u);
+  // The paper is opaque white, and premultiplied white is four 0xFF bytes.
+  const std::uint8_t* const corner = pixel_at(rendered, 0, 0);
+  REQUIRE(corner != nullptr);
+  CHECK_EQ(static_cast<int>(corner[3]), 255);
+  CHECK_EQ(static_cast<int>(corner[2]), 255);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_paint_then_export_then_paint_draws_the_image_each_time) {
+  // The window surface and the export are two render targets, and a Direct2D 1.0 bitmap belongs
+  // to the target that made it: painting, exporting and painting again has to make the pictures
+  // for each one, or the frame fails and the export comes out blank.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  std::string error;
+  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  REQUIRE(backend != nullptr);
+  REQUIRE(backend->attach(host.get(), 200, 200, 96));
+
+  const DisplayList list = mixed_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  CHECK_EQ(backend->paint(frame), S_OK);
+
+  Bitmap exported;
+  REQUIRE(backend->render_page(list, 1.0f, 96, &exported, &error));
+  const std::uint8_t* const inside = pixel_at(exported, 120, 40);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);  // red
+  CHECK(inside[1] < 60);
+  CHECK(inside[0] < 60);
+
+  // The window paints again on bitmaps of its own, not on the exporter's.
+  CHECK_EQ(backend->paint(frame), S_OK);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_reports_size_stride_and_dpi) {
   std::string error;
   const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);

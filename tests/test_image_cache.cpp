@@ -66,19 +66,19 @@ TEST_REQUIRES_BACKEND(Direct2D, image_cache_switches_target) {
   ImageCache cache(shared_factory());
   const std::vector<std::byte> png = encode_png_red_4x4();
 
+  // A bitmap is only valid until the cache next changes target, so each one is drawn with
+  // before the cache is moved on.
   ofd::test::WicTarget first_target = ofd::test::make_wic_target(shared_factory(), 64, 64);
   cache.set_target(first_target.get());
   ID2D1Bitmap* const first = cache.get("img-1", png);
   REQUIRE(first != nullptr);
+  CHECK(SUCCEEDED(draw_bitmap_on(first_target.get(), first)));
 
   ofd::test::WicTarget second_target = ofd::test::make_wic_target(shared_factory(), 64, 64);
   cache.set_target(second_target.get());
   // The encoded bytes are not looked at: only the Direct2D bitmap is made again.
   ID2D1Bitmap* const second = cache.get("img-1", std::span<const std::byte>{});
   REQUIRE(second != nullptr);
-
-  // Each one draws on the target it was asked for.
-  CHECK(SUCCEEDED(draw_bitmap_on(first_target.get(), first)));
   CHECK(SUCCEEDED(draw_bitmap_on(second_target.get(), second)));
 
   // Back to the first target: what comes back draws there too, so a recycled address can never

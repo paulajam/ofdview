@@ -74,6 +74,10 @@ class D2dBackend final : public Backend {
   // caller that has to give up answers with release_device_objects().
   void create_device_objects();
   void release_device_objects() noexcept;
+  // Transitional: the Direct2D factory the current render target was made by, which is the one
+  // the geometries have to come from too.
+  ID2D1Factory* device_factory() const noexcept;
+
   // The font provider and the image cache, rebuilt on the current device. Both are document-
   // scoped as well, which is what reset_document() uses them for.
   void create_render_objects();

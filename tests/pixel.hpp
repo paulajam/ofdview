@@ -16,7 +16,6 @@
 #include "render/backend.hpp"
 
 namespace ofd::render {
-class D2dDevice;
 class D2dFactory;
 class FontProvider;
 class ImageCache;
@@ -44,11 +43,6 @@ WicTarget make_wic_target(ofd::render::D2dFactory& factory, int width, int heigh
 // target it serves have to come from one factory.
 ofd::render::D2dFactory& render_factory();
 
-// The device the harness draws with. Direct2D bitmaps belong to the resource domain of the
-// device that made them, so a test that needs one of its own -- an ImageCache, say -- must
-// build it from this device; one built from another device is refused when it is drawn.
-ofd::render::D2dDevice& render_device();
-
 // One rendered canvas. `px` holds `h` rows of `w` pixels, four bytes each in the
 // premultiplied blue, green, red, alpha order a 32bppPBGRA WIC surface stores -- the same
 // byte order as the 0xAARRGGBB words the display list carries.
@@ -61,9 +55,9 @@ struct Bitmap {
   const std::uint8_t* at(int x, int y) const;
 };
 
-// Draws `list` into a 32bppPBGRA surface of `width_dip * scale` by `height_dip * scale`
-// pixels -- a bitmap target on render_device()'s context, the way the control paints --
-// cleared to opaque white first, and copies the result out. `fonts` is the provider the
+// Draws `list` into a 32bppPBGRA WIC surface of `width_dip * scale` by `height_dip * scale`
+// pixels, cleared to opaque white first, and copies the result out: the same software target
+// export uses, so what a test sees is what a host gets. `fonts` is the provider the
 // text runs are shaped with; without one, text items are skipped. `images` is the cache the
 // image items are decoded through; without one, the harness lends its own, so a list
 // carrying image bytes draws either way. `offset_y_dip` pre-translates the target, the way

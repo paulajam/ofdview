@@ -83,6 +83,12 @@ D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options,
 
 }  // namespace
 
+// Transitional: the render target has to be made by the same factory the geometries were, so
+// until Task 5c removes the device this answers the device's own factory.
+ID2D1Factory* D2dBackend::device_factory() const noexcept {
+  return device_ != nullptr ? device_->factory() : nullptr;
+}
+
 D2dBackend::D2dBackend(std::unique_ptr<D2dDevice> device) : device_(std::move(device)) {
   if (device_ != nullptr) {
     configure_context(*device_);
@@ -370,9 +376,9 @@ void D2dBackend::reset_document() {
 
 bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
                              std::string* error) {
-  // Direct2D takes the pixel size straight from `scale`: the context works at 96 DPI, so
-  // `dpi` -- what the caller measured that scale at, which a backend rasterising in DIP would
-  // need to be told -- is already folded into it.
+  // Direct2D takes the pixel size straight from `scale`: the target works at 96 DPI, so `dpi` --
+  // what the caller measured that scale at, which a backend rasterising in DIP would need to be
+  // told -- is already folded into it.
   static_cast<void>(dpi);
   if (error != nullptr) {
     error->clear();
@@ -390,94 +396,81 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
     }
     return false;
   }
-  if (!device_ || renderer_ == nullptr) {
+  if (!factory_ || renderer_ == nullptr) {
     if (error != nullptr) {
       *error = "render_page: there is no graphics device";
     }
     return false;
   }
 
-  ID2D1DeviceContext* const context = device_->context();
-  // Puts the context back the way it was found, so an export between paints leaves nothing
-  // behind -- target, transform and draw session alike.
-  struct Restore {
-    Restore(ID2D1DeviceContext* target_context, ImageCache* image_cache)
-        : context(target_context), images(image_cache) {
-      context->GetTarget(previous_target.GetAddressOf());
-      context->GetTransform(&previous_transform);
-    }
-    Restore(const Restore&) = delete;
-    Restore& operator=(const Restore&) = delete;
-    ~Restore() {
-      if (draw_open) {
-        static_cast<void>(context->EndDraw());
-      }
-      context->SetTransform(previous_transform);
-      context->SetTarget(previous_target.Get());
+  // The pictures are cached per target, and this target is about to go away: whatever it had
+  // made is dropped on the way out, so the window's own bitmaps are made again rather than
+  // handed over as somebody else's.
+  struct ClearTarget {
+    explicit ClearTarget(ImageCache* cache) noexcept : images(cache) {}
+    ClearTarget(const ClearTarget&) = delete;
+    ClearTarget& operator=(const ClearTarget&) = delete;
+    ~ClearTarget() {
       if (images != nullptr) {
         images->clear_target();
       }
     }
-    ID2D1DeviceContext* context;
     ImageCache* images;
-    ComPtr<ID2D1Image> previous_target;
-    D2D1_MATRIX_3X2_F previous_transform{};
-    bool draw_open{false};
-  } restore(device_->context(), images_.get());
+  } clear_images(images_.get());
 
   try {
     const int width = canvas_pixels(list.width_dip, scale);
     const int height = canvas_pixels(list.height_dip, scale);
-    const D2D1_SIZE_U size =
-        D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height));
 
-    ComPtr<ID2D1Bitmap1> target;
-    check(context->CreateBitmap(size, nullptr, 0,
-                                pixel_properties(D2D1_BITMAP_OPTIONS_TARGET,
-                                                 D2D1_ALPHA_MODE_PREMULTIPLIED),
-                                target.GetAddressOf()),
-          "ID2D1DeviceContext::CreateBitmap(target)");
+    // The page is rasterised into a WIC bitmap: software rendering, no graphics device, and the
+    // pixels are readable by the CPU without a second copy through a staging bitmap.
+    ComPtr<IWICBitmap> pixels;
+    check(factory_->wic()->CreateBitmap(static_cast<UINT>(width), static_cast<UINT>(height),
+                                       GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
+                                       pixels.GetAddressOf()),
+          "IWICImagingFactory::CreateBitmap");
 
-    context->SetTarget(target.Get());
+    const D2D1_PIXEL_FORMAT pixel_format =
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    const D2D1_RENDER_TARGET_PROPERTIES properties =
+        D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixel_format,
+                                     static_cast<float>(kBaseDpi), static_cast<float>(kBaseDpi),
+                                     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    ComPtr<ID2D1RenderTarget> target;
+    check(device_factory()->CreateWicBitmapRenderTarget(pixels.Get(), properties,
+                                                       target.GetAddressOf()),
+          "ID2D1Factory::CreateWicBitmapRenderTarget");
+
     if (images_ != nullptr) {
-      images_->set_target(context);
+      images_->set_target(target.Get());
+    }
+    target->BeginDraw();
+    target->Clear(color_from_word(0xFFFFFFFFu));
+    renderer_->draw(list, target.Get(), scale);
+    check(target->EndDraw(), "ID2D1RenderTarget::EndDraw");
+    if (images_ != nullptr) {
+      images_->clear_target();
     }
 
-    context->BeginDraw();
-    restore.draw_open = true;
-    context->Clear(color_from_word(0xFFFFFFFFu));
-    renderer_->draw(list, context, scale);
-    const HRESULT ended = context->EndDraw();
-    restore.draw_open = false;
-    check(ended, "ID2D1DeviceContext::EndDraw");
-
-    // Reading a target back needs a copy into a bitmap the CPU may map.
-    ComPtr<ID2D1Bitmap1> staging;
-    check(context->CreateBitmap(size, nullptr, 0,
-                                pixel_properties(D2D1_BITMAP_OPTIONS_CPU_READ |
-                                                     D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                                                 D2D1_ALPHA_MODE_PREMULTIPLIED),
-                                staging.GetAddressOf()),
-          "ID2D1DeviceContext::CreateBitmap(staging)");
-    check(staging->CopyFromBitmap(nullptr, target.Get(), nullptr),
-          "ID2D1Bitmap::CopyFromBitmap");
-
-    D2D1_MAPPED_RECT mapped{};
-    check(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped), "ID2D1Bitmap::Map");
-    // The bitmap's pitch is the device's business and need not be the tightly packed row the
-    // export hands its caller, so the rows are copied one at a time.
+    const WICRect whole{0, 0, width, height};
+    ComPtr<IWICBitmapLock> lock;
+    check(pixels->Lock(&whole, WICBitmapLockRead, lock.GetAddressOf()), "IWICBitmap::Lock");
+    UINT stride = 0;
+    UINT available = 0;
+    BYTE* data = nullptr;
+    check(lock->GetStride(&stride), "IWICBitmapLock::GetStride");
+    check(lock->GetDataPointer(&available, &data), "IWICBitmapLock::GetDataPointer");
+    // The bitmap's stride need not be the tightly packed row the export hands its caller, so the
+    // rows are copied one at a time.
     const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
-    if (mapped.pitch < row_bytes) {
-      static_cast<void>(staging->Unmap());
-      throw RenderError("the mapped bitmap has a stride smaller than its width");
+    if (data == nullptr || stride < row_bytes) {
+      throw RenderError("the locked bitmap has a stride smaller than its width");
     }
     out->pixels.resize(row_bytes * static_cast<std::size_t>(height));
     for (int row = 0; row < height; ++row) {
       std::memcpy(out->pixels.data() + static_cast<std::size_t>(row) * row_bytes,
-                  mapped.bits + static_cast<std::size_t>(row) * mapped.pitch, row_bytes);
+                  data + static_cast<std::size_t>(row) * stride, row_bytes);
     }
-    // The pixels are already copied out, so a failed unmap costs the device, not the page.
-    static_cast<void>(staging->Unmap());
 
     out->width = width;
     out->height = height;
