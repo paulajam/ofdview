@@ -2,7 +2,9 @@
 // that cannot be used, and whether the answer is actually drawable. They talk to the real
 // DirectWrite font chain, because the chain *is* the behaviour under test.
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -363,6 +365,49 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_negative_advance) {
   CHECK_EQ(segment->glyph_advances[1], 10.0f);
   CHECK_EQ(segment->glyph_advances[2], -15.0f);
   CHECK_EQ(segment->glyph_advances[3], 10.0f);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_keeps_a_written_zero_advance) {
+  // 表 46's DeltaX is the offset the document wrote, so a 0 is a position: the glyph stays where
+  // the one before it was drawn. Only an entry that is not a number at all -- the marker the
+  // layout layer writes when the document ran out of entries -- asks the face how wide the glyph
+  // is.
+  FontProvider provider;
+  GlyphRunItem run;
+  run.font_family = "Segoe UI";
+  run.size_dip = 20.0f;
+  run.utf8 = "ABCD";
+  run.advances_dip = {0.0f, 12.0f, 0.0f, 12.0f};
+
+  const ofd::render::ShapedRun shaped = provider.shape(run);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->glyph_advances.size() == std::size_t{4});
+  CHECK_EQ(segment->glyph_advances[0], 0.0f);
+  CHECK_EQ(segment->glyph_advances[1], 12.0f);
+  CHECK_EQ(segment->glyph_advances[2], 0.0f);
+  CHECK_EQ(segment->glyph_advances[3], 12.0f);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_measures_an_unknown_advance) {
+  // The same run with the zeros replaced by the layout layer's "no advance written" marker: now
+  // the face supplies those two widths, so the stretch is as wide as it would be unmeasured.
+  FontProvider provider;
+  GlyphRunItem written;
+  written.font_family = "Segoe UI";
+  written.size_dip = 20.0f;
+  written.utf8 = "ABCD";
+  written.advances_dip = {std::numeric_limits<float>::quiet_NaN(), 12.0f,
+                          std::numeric_limits<float>::quiet_NaN(), 12.0f};
+
+  const ofd::render::ShapedRun shaped = provider.shape(written);
+  const ofd::render::ShapedSegment* const segment = first_segment(shaped);
+  REQUIRE(segment != nullptr);
+  REQUIRE(segment->glyph_advances.size() == std::size_t{4});
+  CHECK(segment->glyph_advances[0] > 0.0f);
+  CHECK_EQ(segment->glyph_advances[1], 12.0f);
+  CHECK(segment->glyph_advances[2] > 0.0f);
+  CHECK(std::isfinite(segment->glyph_advances[3]));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_uses_the_file_a_run_names_not_its_twin) {

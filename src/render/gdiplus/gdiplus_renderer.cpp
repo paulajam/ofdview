@@ -753,9 +753,10 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
                                  : 0.0f;
       positions[index] = Gdiplus::PointF(item.origin_x + pen / hscale,
                                         item.origin_y + offset_y - sideways_shift);
+      // A written advance -- 0 included -- is the offset the document wrote; only an entry it
+      // never wrote is measured from the face.
       const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
-      const bool use_written = index < item.advances_dip.size() && std::isfinite(written) &&
-                               (item.advances_are_absolute || written != 0.0f);
+      const bool use_written = index < item.advances_dip.size() && std::isfinite(written);
       pen += use_written ? written
                          : measured_advance(graphics, font, typographic,
                                             text.text.c_str() + text.starts[index],
@@ -807,8 +808,7 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
     // their own rows instead of marching to the right with the font's metric. A damaged document can
     // write a value no rasteriser should see, which is read as "ask the font" like a zero.
     const float written = index < item.advances_dip.size() ? item.advances_dip[index] : 0.0f;
-    const bool use_written = index < item.advances_dip.size() && std::isfinite(written) &&
-                             (item.advances_are_absolute || written != 0.0f);
+    const bool use_written = index < item.advances_dip.size() && std::isfinite(written);
     pen_x += use_written ? written
                          : measured_advance(graphics, font, typographic, glyph, glyph_length);
   }

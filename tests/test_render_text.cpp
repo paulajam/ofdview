@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 
 #include "ofd/display_list.hpp"
@@ -170,12 +171,13 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   // The same three capitals twice, with only the second character's advance different. The
   // second advance is what places the third glyph, so the right-hand edge of the run has to
   // move by exactly the advance's difference, at twice the scale in pixels.
+  const float unknown = std::numeric_limits<float>::quiet_NaN();
   GlyphRunItem run = text_run("WWW", 16.0f, 10.0f, 60.0f);
-  run.advances_dip = {0.0f, 20.0f, 0.0f};
+  run.advances_dip = {unknown, 20.0f, unknown};
   DisplayList narrow = canvas();
   narrow.items.push_back(run);
 
-  run.advances_dip = {0.0f, 40.0f, 0.0f};
+  run.advances_dip = {unknown, 40.0f, unknown};
   DisplayList wide = canvas();
   wide.items.push_back(run);
 
@@ -193,24 +195,31 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   CHECK(std::abs((box_b.right - box_a.right) - 40) <= 3);
   CHECK(box_b.width() > box_a.width() + 30);
 
-  // A zero advance means "whatever the font measures", so three explicit zeros and no
-  // advance list at all ask for the same layout. A renderer that took the zeros literally
-  // would pile all three glyphs onto the origin.
+  // 表 46: a DeltaX of 0 is the offset the document wrote -- the glyph sits on top of the one
+  // before it, which is how a stamp overprints. Only an advance that is not a number at all (and
+  // an empty list, which says the same for every character) asks the font to measure.
   run.advances_dip = {0.0f, 0.0f, 0.0f};
   DisplayList zeroed = canvas();
   zeroed.items.push_back(run);
-  run.advances_dip.clear();
+  run.advances_dip = {unknown, unknown, unknown};
   DisplayList unmeasured = canvas();
   unmeasured.items.push_back(run);
+  run.advances_dip.clear();
+  DisplayList unreported = canvas();
+  unreported.items.push_back(run);
 
   const Bounds box_zeroed = ink_bounds(render_display_list(zeroed, 2.0f, &fonts()));
   const Bounds box_unmeasured = ink_bounds(render_display_list(unmeasured, 2.0f, &fonts()));
+  const Bounds box_unreported = ink_bounds(render_display_list(unreported, 2.0f, &fonts()));
   REQUIRE(!box_zeroed.empty());
   REQUIRE(!box_unmeasured.empty());
-  CHECK_EQ(box_zeroed.left, box_unmeasured.left);
-  CHECK_EQ(box_zeroed.top, box_unmeasured.top);
-  CHECK_EQ(box_zeroed.right, box_unmeasured.right);
-  CHECK_EQ(box_zeroed.bottom, box_unmeasured.bottom);
+  REQUIRE(!box_unreported.empty());
+  // Three glyphs in one place are one glyph wide; measured, the run is three.
+  CHECK(box_zeroed.width() < box_unmeasured.width() - 20);
+  CHECK_EQ(box_unmeasured.left, box_unreported.left);
+  CHECK_EQ(box_unmeasured.top, box_unreported.top);
+  CHECK_EQ(box_unmeasured.right, box_unreported.right);
+  CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_text_size_scales_height) {

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -239,8 +240,9 @@ TEST(layout_text_missing_deltax_yields_empty_advances) {
 }
 
 TEST(layout_text_short_deltax_padded) {
-  // Three characters, one advance: the rest stay 0 so the font measures them. The
-  // length is the character count, not the six bytes these three letters occupy.
+  // Three characters, one advance: the rest are marked unknown -- a value no rasteriser can draw
+  // -- so the font measures them. The length is the character count, not the six bytes these
+  // three letters occupy.
   TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
   text_code.delta_x_mm = {2.0f};
   const DisplayList list = layout_text(text_object({text_code}));
@@ -249,8 +251,23 @@ TEST(layout_text_short_deltax_padded) {
   REQUIRE(run != nullptr);
   REQUIRE(run->advances_dip.size() == std::size_t{3});
   CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(2.0f));
-  CHECK_EQ(run->advances_dip[1], 0.0f);
-  CHECK_EQ(run->advances_dip[2], 0.0f);
+  CHECK(!std::isfinite(run->advances_dip[1]));
+  CHECK(!std::isfinite(run->advances_dip[2]));
+}
+
+TEST(layout_text_a_written_zero_advance_stays_zero) {
+  // 表 46's DeltaX is an offset the document wrote, so a 0 is the offset it wrote: two characters
+  // drawn on top of one another (a stamp's overprint, a combining mark over its base). Read as
+  // "let the font measure this", the second character marches a whole glyph away from the first.
+  TextCode text_code = code("Hi", 0.0f, 0.0f);
+  text_code.delta_x_mm = {0.0f, 3.0f};
+  const DisplayList list = layout_text(text_object({text_code}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(run->advances_dip[0], 0.0f);
+  CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(3.0f));
 }
 
 TEST(layout_text_ctm_translates_origin) {
@@ -531,5 +548,6 @@ TEST(layout_keeps_the_spaces_a_text_code_is_written_with) {
   CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(0.3f));
   CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(0.6f));
   CHECK_EQ(run->advances_dip[2], ofd::mm_to_dip(0.2f));
-  CHECK_EQ(run->advances_dip[3], 0.0f);
+  // The fourth character has no written advance: the font measures it.
+  CHECK(!std::isfinite(run->advances_dip[3]));
 }

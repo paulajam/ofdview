@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -210,17 +211,18 @@ int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, fl
 }
 
 // Per-character advances in DIP. DeltaX may be absent altogether -- then the vector stays
-// empty and the renderer measures every character -- or short, in which case the missing
-// characters are padded with 0 for the same reason; a list longer than the text is cut
-// to the characters it can apply to. Either way the length is the character count, never
-// the byte count. DeltaX is measured in the text object's own millimetre space, so the
-// same `scale` that sizes the em scales the advances; leaving it out would draw a scaled
-// run at its original spacing.
+// empty and the renderer measures every character -- or short, in which case the characters it
+// does not reach are marked with a value no rasteriser draws: the renderer measures those, while
+// a `0` the document did write is kept, because that is a glyph placed on top of the one before
+// it. A list longer than the text is cut to the characters it can apply to. Either way the length
+// is the character count, never the byte count. DeltaX is measured in the text object's own
+// millimetre space, so the same `scale` that sizes the em scales the advances; leaving it out
+// would draw a scaled run at its original spacing.
 std::vector<float> advances(const TextCode& code, float scale) {
   if (code.delta_x_mm.empty()) {
     return {};
   }
-  std::vector<float> result(utf8_length(code.text), 0.0f);
+  std::vector<float> result(utf8_length(code.text), std::numeric_limits<float>::quiet_NaN());
   const std::size_t given = std::min(result.size(), code.delta_x_mm.size());
   for (std::size_t i = 0; i < given; ++i) {
     result[i] = mm_to_dip(code.delta_x_mm[i] * scale);
@@ -413,7 +415,9 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
     // leaves the box straddling the baseline, so it is placed like upright text.
     one.sideways = turn == 90 || turn == 270;
     turn_residual(turn, one.transform);
-    if (index < run.advances_dip.size()) {
+    // A character the document left unmeasured has no advance to carry the next one, so the run
+    // keeps stacking; a 0 is the same thing here, and both stay where the code put them.
+    if (index < run.advances_dip.size() && std::isfinite(run.advances_dip[index])) {
       along += run.advances_dip[index];
     }
     list.items.push_back(std::move(one));

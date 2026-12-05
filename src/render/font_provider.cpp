@@ -793,9 +793,13 @@ bool place_span(IDWriteTextAnalyzer* analyzer, IDWriteFontFace* face, const std:
     const std::size_t code_point =
         code_point_index(code_point_offsets, static_cast<std::uint32_t>(
                                                  base_utf16 + clusters.start[glyph]));
-    if (code_point < run.advances_dip.size() &&
-        (run.advances_are_absolute || run.advances_dip[code_point] != 0.0f)) {
-      advances[glyph] = run.advances_dip[code_point];
+    // A written advance -- 0 included -- is the offset the document wrote; only an entry it never
+    // wrote (the layout layer's non-finite marker) is left for the face to measure.
+    const float written =
+        code_point < run.advances_dip.size() ? run.advances_dip[code_point]
+                                             : std::numeric_limits<float>::quiet_NaN();
+    if (std::isfinite(written)) {
+      advances[glyph] = written;
       for (UINT32 follow = glyph + 1; follow < glyphs.count && !clusters.first[follow];
            ++follow) {
         advances[follow] = 0.0f;
@@ -871,12 +875,12 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
     std::vector<UINT16> need_metrics;
     std::vector<std::size_t> need_positions;
     for (std::size_t index = 0; index < count; ++index) {
+      // A written advance -- 0 included -- is the offset the document wrote; a character it left
+      // unmeasured is read from the face's own glyph metrics below.
       const float written =
-          index < run.advances_dip.size() ? run.advances_dip[index] : 0.0f;
-      const bool use_written =
-          index < run.advances_dip.size() && std::isfinite(written) &&
-          (run.advances_are_absolute || written != 0.0f);
-      if (use_written) {
+          index < run.advances_dip.size() ? run.advances_dip[index]
+                                          : std::numeric_limits<float>::quiet_NaN();
+      if (std::isfinite(written)) {
         advances[index] = written;
       } else {
         // A zero advance asks the face how far its glyph goes, exactly as the character path

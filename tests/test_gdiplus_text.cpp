@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -378,24 +379,34 @@ TEST(gdiplus_text_advances_are_respected) {
   CHECK(std::abs((box_b.right - box_a.right) - 40) <= 3);
   CHECK(box_b.width() > box_a.width() + 30);
 
-  // A zero advance means "whatever the font measures", so three explicit zeros and no advance list at
-  // all ask for the same layout. A renderer that took the zeros literally would pile all three glyphs
-  // onto the origin.
+  // 表 46: a DeltaX of 0 is the offset the document wrote -- the glyph sits on top of the one
+  // before it, which is how a stamp overprints. Only an advance that is not a number at all (and
+  // an empty list, which is the same thing for every character) asks the font to measure.
   run.advances_dip = {0.0f, 0.0f, 0.0f};
   DisplayList zeroed = canvas();
   zeroed.items.push_back(run);
-  run.advances_dip.clear();
+  run.advances_dip = {std::numeric_limits<float>::quiet_NaN(),
+                      std::numeric_limits<float>::quiet_NaN(),
+                      std::numeric_limits<float>::quiet_NaN()};
   DisplayList unmeasured = canvas();
   unmeasured.items.push_back(run);
+  run.advances_dip.clear();
+  DisplayList unreported = canvas();
+  unreported.items.push_back(run);
 
   const Bounds box_zeroed = ink_bounds(render_page_with(BackendKind::GdiPlus, zeroed, 2.0f));
   const Bounds box_unmeasured = ink_bounds(render_page_with(BackendKind::GdiPlus, unmeasured, 2.0f));
+  const Bounds box_unreported =
+      ink_bounds(render_page_with(BackendKind::GdiPlus, unreported, 2.0f));
   REQUIRE(!box_zeroed.empty());
   REQUIRE(!box_unmeasured.empty());
-  CHECK_EQ(box_zeroed.left, box_unmeasured.left);
-  CHECK_EQ(box_zeroed.top, box_unmeasured.top);
-  CHECK_EQ(box_zeroed.right, box_unmeasured.right);
-  CHECK_EQ(box_zeroed.bottom, box_unmeasured.bottom);
+  REQUIRE(!box_unreported.empty());
+  // Three glyphs in one place are one glyph wide; measured, the run is three.
+  CHECK(box_zeroed.width() < box_unmeasured.width() - 20);
+  CHECK_EQ(box_unmeasured.left, box_unreported.left);
+  CHECK_EQ(box_unmeasured.top, box_unreported.top);
+  CHECK_EQ(box_unmeasured.right, box_unreported.right);
+  CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
 }
 
 TEST(gdiplus_text_measured_advance_survives_page_scale) {
