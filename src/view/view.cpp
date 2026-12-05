@@ -12,6 +12,7 @@
 
 #include "ofd/content.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/schema/read.hpp"
 #include "ofd/signature.hpp"
 #include "ofd/path.hpp"
 #include "ofd/units.hpp"
@@ -694,7 +695,12 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   // read at all.
   const std::vector<ofd::PageInfo>& pages = package->pages();
   const auto page0 = static_cast<std::size_t>(index);
-  ofd::PageContent content = ofd::parse_content(package->page_content_xml(page0), resources);
+  // What the schema layer could not read as the standard writes it, for this page. A Legacy
+  // spelling (a comma in an array, `DrawParamID`) is not a problem and is not reported; a value
+  // that fell back to a default, or a required attribute the document left out, is.
+  ofd::schema::Diagnostics diagnostics;
+  ofd::PageContent content =
+      ofd::parse_content(package->page_content_xml(page0), resources, &diagnostics);
 
   // The page's templates, sorted into the slot their ZOrder names. Each slot's template paints
   // under the page's own layers of that slot (GB/T 33190-2016 图16), so a Background template is
@@ -712,7 +718,7 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
     if (!template_root) {
       continue;
     }
-    ofd::PageContent template_content = ofd::parse_content(template_root, resources);
+    ofd::PageContent template_content = ofd::parse_content(template_root, resources, &diagnostics);
     // 表 12: a page that writes no Area of its own takes its template's, and only then the
     // document's PageArea answers -- which layout_page() already does when the page is still 0.
     ofd::inherit_page_area(content, template_content);
@@ -745,6 +751,23 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   }
   ofd::DisplayList laid_out = ofd::layout_page(input);
   append_seals(laid_out, index);
+  // One report for the page, not one per attribute: the host asks what is wrong with a page, and a
+  // page can be wrong in forty places. The first diagnostic is named, so the message points at an
+  // element the document can be searched for.
+  const std::size_t unread = diagnostics.count(ofd::schema::Diagnostic::Severity::Warning) +
+                             diagnostics.count(ofd::schema::Diagnostic::Severity::Error);
+  if (unread > 0) {
+    std::string message = "page " + std::to_string(index + 1) + ": " + std::to_string(unread) +
+                          " element(s) were not read as the standard writes them";
+    if (!diagnostics.entries().empty()) {
+      const ofd::schema::Diagnostic& first = diagnostics.entries().front();
+      message += ": ";
+      message += first.path;
+      message += ": ";
+      message += first.message;
+    }
+    report_error(std::move(message));
+  }
   page_cache.push_back(CachedPage{index, std::move(laid_out)});
   return page_cache.back().list;
 }

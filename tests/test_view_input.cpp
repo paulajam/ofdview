@@ -937,3 +937,34 @@ TEST(view_click_takes_the_focus) {
   ::SendMessage(view.hwnd(), WM_KEYDOWN, VK_NEXT, 0);
   CHECK_EQ(ofd_view_current_page(view.get()), 1);
 }
+
+TEST(view_reports_a_page_it_read_with_defaults) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  EventLog log;
+  log.install(view.get());
+
+  // A page whose only wrong attribute is a path's Cap: the schema layer falls back to "not
+  // written" and the control reports the page once, naming the element.
+  const TemporaryPackage package(ofd::test::make_page_ofd(
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\""
+      " FillColor=\"#FF0000\" Cap=\"Triangle\" Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
+      "</ofd:Layer>"));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+  ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
+
+  int errors = 0;
+  std::string message;
+  for (const EventLog::Entry& entry : log.entries) {
+    if (entry.type == OFD_EVENT_ERROR) {
+      ++errors;
+      message = entry.message;
+    }
+  }
+  CHECK_EQ(errors, 1);
+  CHECK(message.find("page 1:") != std::string::npos);
+  CHECK(message.find("Cap") != std::string::npos);
+}
