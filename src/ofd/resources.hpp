@@ -14,11 +14,14 @@
 // content layer's problem to report, not an error of opening the package.
 
 #include <optional>
+#include <vector>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
 #include "ofd/paint.hpp"
+#include "ofd/schema/page.hpp"
+#include "ofd/schema/read.hpp"
 #include "ofd/types.hpp"
 #include "pugixml.hpp"
 
@@ -50,11 +53,20 @@ struct FontRes {
   bool fixed_width{false};
 };
 
-// One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel.
+// One palette entry: the channels a `CV` carries, and whether they were written as hex (which
+// fixes them to the 8-bit scale).
+struct PaletteEntry {
+  std::vector<float> components;
+  bool hexed{false};
+};
+
+// One `ofd:ColorSpace` entry. `bits` is BitsPerComponent, the bits per channel; `palette` holds
+// the pre-defined colours a `CT_Color` may select with its `Index` (表 25), position for position.
 struct ColorSpaceRes {
   std::string id;
   ColorSpaceType type{ColorSpaceType::Gray};
   int bits{8};
+  std::vector<PaletteEntry> palette;
 };
 
 // One `ofd:DrawParam` entry. Every pen field is optional: an entry that leaves one out takes it
@@ -88,6 +100,15 @@ struct MultimediaRes {
   std::string media_file;
 };
 
+// One `CompositeGraphicUnit` (表 50): the reusable group a `CompositeObject` names with its
+// `ResourceID`. The objects stay in the schema's own model; resolving them into display items is
+// the content layer's job.
+struct CompositeUnitRes {
+  float width_mm{0};
+  float height_mm{0};
+  std::vector<schema::PageObject> objects;
+};
+
 // The resource tables of one document, keyed by ID. Lookups never insert: an unknown ID
 // reads as nullptr. They build the string key the map is ordered by, so looking one up may
 // throw std::bad_alloc -- which is why none of them is noexcept, where an allocation failure
@@ -97,10 +118,12 @@ struct ResourceSet {
   std::unordered_map<std::string, ColorSpaceRes> color_spaces;
   std::unordered_map<std::string, DrawParamRes> draw_params;
   std::unordered_map<std::string, MultimediaRes> multimedias;
+  std::unordered_map<std::string, CompositeUnitRes> composite_units;
 
   const FontRes* font(std::string_view id) const;
   const ColorSpaceRes* color_space(std::string_view id) const;
   const MultimediaRes* multimedia(std::string_view id) const;
+  const CompositeUnitRes* composite_unit(std::string_view id) const;
 };
 
 // Reads one `ofd:Res` root. An entry without an ID cannot be referenced and is skipped;
@@ -113,11 +136,12 @@ struct ResourceSet {
 // declares it: a node alone cannot know either. parse_resources() therefore treats the
 // Res root's BaseLoc as relative to the package root; load_resources() reads a package,
 // where that directory is known.
-ResourceSet parse_resources(pugi::xml_node res_root);
+ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir = {},
+                            schema::Diagnostics* diagnostics = nullptr);
 
 // The merged tables of `pkg`: every PublicRes first, then every DocumentRes, whose entries
 // replace the public ones with the same ID. A resource pkg declares but does not ship, or ships
 // malformed, is skipped.
-ResourceSet load_resources(const Package& pkg);
+ResourceSet load_resources(const Package& pkg, schema::Diagnostics* diagnostics = nullptr);
 
 }  // namespace ofd

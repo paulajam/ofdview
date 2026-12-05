@@ -12,6 +12,7 @@
 #include "ofd/package.hpp"
 #include "ofd/numbers.hpp"
 #include "ofd/path.hpp"
+#include "ofd/schema/signature.hpp"
 #include "ofd/xml.hpp"
 #include "ofd/zip.hpp"
 
@@ -229,8 +230,10 @@ void append_signature(const Package& package, std::string_view entry,
   if (!root) {
     return;
   }
-  const pugi::xml_node signed_info = xml::child(root, xml::kOfdNs, "SignedInfo");
-  if (!signed_info) {
+  schema::Signature signature_model;
+  try {
+    signature_model = schema::parse_signature(root);
+  } catch (const schema::SchemaError&) {
     return;
   }
 
@@ -245,14 +248,12 @@ void append_signature(const Package& package, std::string_view entry,
   int image_height = 0;
   std::vector<std::string> sources;
   const std::string signature_dir = parent_dir(entry);
-  const std::string raw_signed_value(xml::text(xml::child(root, xml::kOfdNs, "SignedValue")));
-  if (!raw_signed_value.empty()) {
-    sources.push_back(package_path(signature_dir, raw_signed_value));
+  if (!signature_model.signed_value.empty()) {
+    sources.push_back(package_path(signature_dir, signature_model.signed_value));
   }
-  const std::string raw_seal_base_loc(xml::text(
-      xml::child(xml::child(signed_info, xml::kOfdNs, "Seal"), xml::kOfdNs, "BaseLoc")));
-  if (!raw_seal_base_loc.empty()) {
-    const std::string seal_entry = package_path(signature_dir, raw_seal_base_loc);
+  if (signature_model.signed_info.seal_base_loc) {
+    const std::string seal_entry =
+        package_path(signature_dir, *signature_model.signed_info.seal_base_loc);
     if (seal_entry != (sources.empty() ? std::string() : sources.front())) {
       sources.push_back(seal_entry);
     }
@@ -272,15 +273,10 @@ void append_signature(const Package& package, std::string_view entry,
     }
   }
 
-  for (const pugi::xml_node annot : xml::children(signed_info, xml::kOfdNs, "StampAnnot")) {
+  for (const schema::StampAnnot& annot : signature_model.signed_info.stamp_annots) {
     SealStamp stamp;
-    stamp.page_id = std::string(xml::attr(annot, "PageRef").value_or(""));
-    const std::string boundary(xml::attr(annot, "Boundary").value_or(""));
-    std::vector<float> box;
-    if (!parse_real_list(boundary, box) || box.size() != std::size_t{4}) {
-      continue;
-    }
-    stamp.boundary = BBox{box[0], box[1], box[2], box[3]};
+    stamp.page_id = annot.page_ref;
+    stamp.boundary = annot.boundary;
     if (!(stamp.boundary.w > 0.0f) || !(stamp.boundary.h > 0.0f)) {
       continue;
     }
@@ -314,16 +310,21 @@ std::vector<SealStamp> read_seals(const Package& package) {
   if (!root) {
     return stamps;
   }
+  schema::Signatures signatures_model;
+  try {
+    signatures_model = schema::parse_signatures(root);
+  } catch (const schema::SchemaError&) {
+    return stamps;
+  }
   // `Signature@BaseLoc` is relative to the Signatures.xml that declares it, which may itself
   // sit in a subdirectory ("Doc_0/Signs/Signatures.xml" naming "Sign_0/Signature.xml"); an
   // absolute spelling is resolved from the package root, as everywhere else.
   const std::string signatures_dir = parent_dir(signatures_entry);
-  for (const pugi::xml_node signature : xml::children(root, xml::kOfdNs, "Signature")) {
-    const std::string base_loc(xml::attr(signature, "BaseLoc").value_or(""));
-    if (base_loc.empty()) {
+  for (const schema::SignatureEntry& signature : signatures_model.signatures) {
+    if (signature.base_loc.empty()) {
       continue;
     }
-    append_signature(package, package_path(signatures_dir, base_loc), stamps);
+    append_signature(package, package_path(signatures_dir, signature.base_loc), stamps);
   }
   return stamps;
 }

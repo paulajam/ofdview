@@ -542,3 +542,63 @@ TEST(resources_read_every_declared_res_document) {
   REQUIRE(media != nullptr);
   CHECK_EQ(media->media_file, std::string("nested/Doc_0/Res/image_3.png"));
 }
+
+TEST(resources_reads_a_palette_from_the_colour_space) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_res_root(
+      doc,
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+      "<ofd:CV>0 0 0</ofd:CV><ofd:CV>255 0 0</ofd:CV></ofd:Palette>"
+      "</ofd:ColorSpace></ofd:ColorSpaces>");
+  REQUIRE(root);
+  const ofd::ResourceSet resources = ofd::parse_resources(root);
+  const ofd::ColorSpaceRes* const space = resources.color_space("5");
+  REQUIRE(space != nullptr);
+  REQUIRE(space->palette.size() == 2u);
+  REQUIRE(space->palette[1].components.size() == 3u);
+  CHECK_EQ(space->palette[1].components[0], 255.0f);
+}
+
+TEST(resources_reads_a_font_charset_and_its_embedded_file) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_res_root(
+      doc,
+      "<ofd:Fonts><ofd:Font ID=\"10\" FontName=\"SimSun\" FamilyName=\"SimSun\""
+      " Charset=\"prc\" Serif=\"true\" FixedWidth=\"true\" Bold=\"true\" Italic=\"true\">"
+      "<ofd:FontFile>Font_10.ttf</ofd:FontFile></ofd:Font></ofd:Fonts>");
+  REQUIRE(root);
+  const ofd::ResourceSet resources = ofd::parse_resources(root);
+  const ofd::FontRes* const font = resources.font("10");
+  REQUIRE(font != nullptr);
+  CHECK_EQ(font->charset, std::string("prc"));
+  CHECK(font->serif);
+  CHECK(font->fixed_width);
+  CHECK(font->bold);
+  CHECK(font->italic);
+  CHECK_EQ(font->base_loc, std::string("Font_10.ttf"));
+}
+
+TEST(resources_ignores_a_resource_document_that_is_not_well_formed) {
+  const std::vector<std::byte> zip = make_resource_ofd("Res/PublicRes.xml", {},
+                                                       {{"Doc_0/Res/PublicRes.xml", malformed_res()}});
+  const ofd::ResourceSet resources = load(zip);
+  CHECK(resources.fonts.empty());
+  CHECK(resources.color_spaces.empty());
+  CHECK(resources.draw_params.empty());
+  CHECK(resources.multimedias.empty());
+}
+
+TEST(resources_reads_a_font_file_named_as_an_attribute) {
+  // A generator's spelling: BaseLoc on the Font element instead of a FontFile child.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_res_root(
+      doc,
+      "<ofd:Fonts><ofd:Font ID=\"1\" FontName=\"A\" BaseLoc=\"Res/A.ttf\"/></ofd:Fonts>");
+  REQUIRE(root);
+  ofd::schema::Diagnostics diagnostics;
+  const ofd::ResourceSet resources = ofd::parse_resources(root, {}, &diagnostics);
+  const ofd::FontRes* const font = resources.font("1");
+  REQUIRE(font != nullptr);
+  CHECK_EQ(font->base_loc, std::string("Res/A.ttf"));
+  CHECK_EQ(diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 1u);
+}

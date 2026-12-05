@@ -1,17 +1,18 @@
 #include "ofd/resources.hpp"
 
-#include <charconv>
-#include <optional>
+
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "ofd/numbers.hpp"
 #include "ofd/package.hpp"
+#include "ofd/paint.hpp"
 #include "ofd/path.hpp"
+#include "ofd/schema/res.hpp"
 #include "ofd/xml.hpp"
 
 namespace ofd {
@@ -34,23 +35,8 @@ bool ascii_iequals(std::string_view a, std::string_view b) {
   return true;
 }
 
-// An attribute as an owned string, an absent one as empty.
-std::string attr_string(pugi::xml_node n, std::string_view local) {
-  return std::string(xml::attr(n, local).value_or(""));
-}
-
-// A boolean attribute as OFD writes it: "true" or "false" in any case, and 1 or 0, which is
-// what an XML schema boolean is allowed to be. Anything else is the default, false.
-bool attr_is_true(pugi::xml_node n, std::string_view local) {
-  const std::optional<std::string_view> text = xml::attr(n, local);
-  if (!text) {
-    return false;
-  }
-  return ascii_iequals(*text, "true") || *text == "1";
-}
-
-// The colour model of a Type attribute, matched case-insensitively. Everything this
-// viewer does not know -- including an absent Type -- reads as gray.
+// The colour model of a Type attribute, matched case-insensitively. Everything this viewer does
+// not know -- including an absent Type -- reads as gray.
 ColorSpaceType color_space_type(std::string_view type) {
   if (ascii_iequals(type, "RGB")) {
     return ColorSpaceType::Rgb;
@@ -61,195 +47,35 @@ ColorSpaceType color_space_type(std::string_view type) {
   return ColorSpaceType::Gray;
 }
 
-// CT_Res is a choice with maxOccurs="unbounded": every table may appear any number of times and
-// in any order, and generators use one table per entry -- one `Fonts` element per font, one
-// `MultiMedias` element per picture. Reading only the first of each would lose all the rest, so
-// each table is walked in full.
-void parse_fonts(pugi::xml_node res_root, std::string_view res_dir, ResourceSet& out) {
-  for (const pugi::xml_node fonts : xml::children(res_root, xml::kOfdNs, "Fonts")) {
-    for (const pugi::xml_node node : xml::children(fonts, xml::kOfdNs, "Font")) {
-      FontRes font;
-      font.id = attr_string(node, "ID");
-      if (font.id.empty()) {
-        continue;
-      }
-      font.font_name = attr_string(node, "FontName");
-      font.family_name = attr_string(node, "FamilyName");
-      font.bold = attr_is_true(node, "Bold");
-      font.italic = attr_is_true(node, "Italic");
-      font.serif = attr_is_true(node, "Serif");
-      font.fixed_width = attr_is_true(node, "FixedWidth");
-      if (const std::string charset = attr_string(node, "Charset"); !charset.empty()) {
-        font.charset = charset;
-      }
-      // CT_Font names its file with a FontFile child element, which is what generators write;
-      // BaseLoc is the attribute spelling some of them use instead. The file is relative to
-      // the Res document's BaseLoc directory, like every other BaseLoc here.
-      std::string base_loc = xml::text(xml::child(node, xml::kOfdNs, "FontFile"));
-      if (base_loc.empty()) {
-        base_loc = attr_string(node, "BaseLoc");
-      }
-      if (!base_loc.empty()) {
-        font.base_loc = package_path(res_dir, base_loc);
-      }
-      out.fonts[font.id] = std::move(font);
+// The schema's `CT_DrawParam` light pen, as the table the rest of the viewer looks up.
+DrawParamRes to_draw_param(const schema::CT_DrawParam& param,
+                           const std::unordered_map<std::string, ColorSpaceRes>& color_spaces) {
+  DrawParamRes out;
+  out.id = param.id;
+  out.line_width_mm = param.line_width;
+  if (param.dash_pattern) {
+    out.dash_pattern = format_real_list(*param.dash_pattern);
+  }
+  out.dash_offset_mm = param.dash_offset;
+  out.miter_limit = param.miter_limit;
+  out.cap = param.cap;
+  out.join = param.join;
+  out.relative = param.relative.value_or("");
+  const auto color_space_of = [&color_spaces](const std::optional<schema::CT_Color>& color)
+      -> const ColorSpaceRes* {
+    if (!color || !color->color_space) {
+      return nullptr;
     }
+    const auto found = color_spaces.find(*color->color_space);
+    return found == color_spaces.end() ? nullptr : &found->second;
+  };
+  if (param.fill_color) {
+    out.fill_color = paint_from_color(*param.fill_color, color_space_of(param.fill_color));
   }
-}
-
-void parse_color_spaces(pugi::xml_node res_root, ResourceSet& out) {
-  for (const pugi::xml_node spaces : xml::children(res_root, xml::kOfdNs, "ColorSpaces")) {
-    for (const pugi::xml_node node : xml::children(spaces, xml::kOfdNs, "ColorSpace")) {
-      ColorSpaceRes space;
-      space.id = attr_string(node, "ID");
-      if (space.id.empty()) {
-        continue;
-      }
-      space.type = color_space_type(attr_string(node, "Type"));
-      int bits = 0;
-      if (parse_int(attr_string(node, "BitsPerComponent"), bits) && bits > 0) {
-        space.bits = bits;
-      }
-      out.color_spaces[space.id] = std::move(space);
-    }
+  if (param.stroke_color) {
+    out.stroke_color = paint_from_color(*param.stroke_color, color_space_of(param.stroke_color));
   }
-}
-
-void parse_draw_params(pugi::xml_node res_root, ResourceSet& out) {
-  for (const pugi::xml_node params : xml::children(res_root, xml::kOfdNs, "DrawParams")) {
-    for (const pugi::xml_node node : xml::children(params, xml::kOfdNs, "DrawParam")) {
-      DrawParamRes param;
-      param.id = attr_string(node, "ID");
-      if (param.id.empty()) {
-        continue;
-      }
-      float line_width = 0.0f;
-      if (parse_real(attr_string(node, "LineWidth"), line_width)) {
-        param.line_width_mm = line_width;
-      }
-      // Every pen field stays unset when the attribute is absent, so the parameter can stand on
-      // its `Relative` for it; content.cpp walks that chain.
-      const std::optional<std::string_view> dash = xml::attr(node, "DashPattern");
-      if (dash && !dash->empty()) {
-        param.dash_pattern = std::string(*dash);
-      }
-      float dash_offset = 0.0f;
-      if (const std::optional<std::string_view> text = xml::attr(node, "DashOffset");
-          text && parse_real(*text, dash_offset)) {
-        param.dash_offset_mm = dash_offset;
-      }
-      float miter_limit = 0.0f;
-      if (const std::optional<std::string_view> text = xml::attr(node, "MiterLimit");
-          text && parse_real(*text, miter_limit)) {
-        param.miter_limit = miter_limit;
-      }
-      if (const std::optional<std::string_view> text = xml::attr(node, "Cap"); text) {
-        if (ascii_iequals(*text, "Round")) {
-          param.cap = CapStyle::Round;
-        } else if (ascii_iequals(*text, "Square")) {
-          param.cap = CapStyle::Square;
-        } else if (ascii_iequals(*text, "Butt")) {
-          param.cap = CapStyle::Butt;
-        }
-      }
-      if (const std::optional<std::string_view> text = xml::attr(node, "Join"); text) {
-        if (ascii_iequals(*text, "Round")) {
-          param.join = JoinStyle::Round;
-        } else if (ascii_iequals(*text, "Bevel")) {
-          param.join = JoinStyle::Bevel;
-        } else if (ascii_iequals(*text, "Miter")) {
-          param.join = JoinStyle::Miter;
-        }
-      }
-      // The two colours are child elements of the parameter, read by the one reader that knows
-      // how a CT_Color is spelled: a stamp writes its red here and paints the whole layer with it.
-      param.fill_color = read_paint(node, "FillColor");
-      param.stroke_color = read_paint(node, "StrokeColor");
-      param.relative = attr_string(node, "Relative");
-      out.draw_params[param.id] = std::move(param);
-    }
-  }
-}
-
-void parse_multimedias(pugi::xml_node res_root, std::string_view res_dir, ResourceSet& out) {
-  for (const pugi::xml_node multimedias : xml::children(res_root, xml::kOfdNs, "MultiMedias")) {
-    for (const pugi::xml_node node : xml::children(multimedias, xml::kOfdNs, "MultiMedia")) {
-      MultimediaRes media;
-      media.id = attr_string(node, "ID");
-      if (media.id.empty()) {
-        continue;
-      }
-      // MediaFile is relative to the Res directory, like Font@BaseLoc, and the entry it
-      // resolves to is what the layout pass reads the picture from. OFD writes it as a child
-      // element; some generators write the same name as an attribute.
-      std::string media_file = attr_string(node, "MediaFile");
-      if (media_file.empty()) {
-        media_file = xml::text(xml::child(node, xml::kOfdNs, "MediaFile"));
-      }
-      if (!media_file.empty()) {
-        media.media_file = package_path(res_dir, media_file);
-      }
-      out.multimedias[media.id] = std::move(media);
-    }
-  }
-}
-
-ResourceSet parse_res(pugi::xml_node res_root, std::string_view res_dir) {
-  ResourceSet out;
-  if (!res_root) {
-    return out;
-  }
-  // The Res document's own BaseLoc names the directory its entries' BaseLocs are relative
-  // to, and is itself relative to the file that declares the document. A real e-invoice
-  // writes BaseLoc="Res" beside DocumentRes.xml, so qr.png resolves to
-  // Doc_0/Res/qr.png instead of Doc_0/qr.png.
-  const std::string base_loc = attr_string(res_root, "BaseLoc");
-  const std::string dir = base_loc.empty() ? std::string(res_dir) : package_path(res_dir, base_loc);
-  parse_fonts(res_root, dir, out);
-  parse_color_spaces(res_root, out);
-  parse_draw_params(res_root, out);
-  parse_multimedias(res_root, dir, out);
   return out;
-}
-
-// Moves every entry of `from` into `into`, replacing the ones `into` already holds.
-void merge(ResourceSet& into, ResourceSet&& from) {
-  for (auto& entry : from.fonts) {
-    into.fonts.insert_or_assign(entry.first, std::move(entry.second));
-  }
-  for (auto& entry : from.color_spaces) {
-    into.color_spaces.insert_or_assign(entry.first, std::move(entry.second));
-  }
-  for (auto& entry : from.draw_params) {
-    into.draw_params.insert_or_assign(entry.first, std::move(entry.second));
-  }
-  for (auto& entry : from.multimedias) {
-    into.multimedias.insert_or_assign(entry.first, std::move(entry.second));
-  }
-}
-
-// The tables of one resource document held at `entry_name`. A document that is missing,
-// corrupt or not an `ofd:Res` document contributes nothing: a resource is never worth
-// aborting a load for.
-ResourceSet load_res(const Package& pkg, std::string_view entry_name) {
-  if (entry_name.empty()) {
-    return {};
-  }
-  std::vector<std::byte> bytes;
-  try {
-    bytes = pkg.read_entry(entry_name);
-  } catch (const PackageError&) {
-    return {};
-  }
-  pugi::xml_document doc;
-  if (!xml::load(doc, bytes, nullptr)) {
-    return {};
-  }
-  const pugi::xml_node res_root = xml::child(doc, xml::kOfdNs, "Res");
-  if (!res_root) {
-    return {};
-  }
-  return parse_res(res_root, parent_dir(entry_name));
 }
 
 }  // namespace
@@ -271,18 +97,145 @@ const MultimediaRes* ResourceSet::multimedia(std::string_view id) const {
   return found == multimedias.end() ? nullptr : &found->second;
 }
 
-ResourceSet parse_resources(pugi::xml_node res_root) { return parse_res(res_root, {}); }
+const CompositeUnitRes* ResourceSet::composite_unit(std::string_view id) const {
+  const std::unordered_map<std::string, CompositeUnitRes>::const_iterator found =
+      composite_units.find(std::string(id));
+  return found == composite_units.end() ? nullptr : &found->second;
+}
 
-ResourceSet load_resources(const Package& pkg) {
-  // PublicRes first, so a DocumentRes entry with the same ID replaces it. Both elements may
-  // repeat: each document the package declares is read, in the order it was written, and a
-  // later one replaces the entries an earlier one already holds.
+ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
+                            schema::Diagnostics* diagnostics) {
+  ResourceSet out;
+  if (!res_root) {
+    return out;
+  }
+  std::optional<schema::Res> model;
+  try {
+    model = schema::parse_res(res_root, diagnostics);
+  } catch (const schema::SchemaError&) {
+    // Not an `ofd:Res` document: it contributes nothing, which is never worth failing a load for.
+    return out;
+  }
+  // The Res document's own BaseLoc names the directory its entries' BaseLocs are relative to, and
+  // is itself relative to the file that declares the document. A real e-invoice writes
+  // BaseLoc="Res" beside DocumentRes.xml, so qr.png resolves to Doc_0/Res/qr.png rather than
+  // Doc_0/qr.png.
+  const std::string dir = model->base_loc.empty() ? std::string(res_dir)
+                                                  : package_path(res_dir, model->base_loc);
+
+  for (const schema::CT_ColorSpace& space : model->color_spaces) {
+    ColorSpaceRes entry;
+    entry.id = space.id;
+    entry.type = color_space_type(space.type);
+    if (space.bits_per_component > 0) {
+      entry.bits = space.bits_per_component;
+    }
+    entry.palette.reserve(space.palette.size());
+    for (const schema::Components& component : space.palette) {
+      PaletteEntry palette_entry;
+      palette_entry.components = component.value.value_or(std::vector<float>{});
+      palette_entry.hexed = component.hexed || component.whole_hex;
+      entry.palette.push_back(std::move(palette_entry));
+    }
+    out.color_spaces[entry.id] = std::move(entry);
+  }
+
+  for (const schema::CT_Font& font : model->fonts) {
+    FontRes entry;
+    entry.id = font.id;
+    entry.font_name = font.font_name;
+    entry.family_name = font.family_name.value_or("");
+    entry.bold = font.bold;
+    entry.italic = font.italic;
+    entry.serif = font.serif;
+    entry.fixed_width = font.fixed_width;
+    entry.charset = font.charset;
+    if (font.font_file && !font.font_file->empty()) {
+      entry.base_loc = package_path(dir, *font.font_file);
+    }
+    out.fonts[entry.id] = std::move(entry);
+  }
+
+  for (const schema::CT_DrawParam& param : model->draw_params) {
+    DrawParamRes entry = to_draw_param(param, out.color_spaces);
+    out.draw_params[entry.id] = std::move(entry);
+  }
+
+  for (const schema::CT_MultiMedia& media : model->multimedias) {
+    MultimediaRes entry;
+    entry.id = media.id;
+    if (!media.media_file.empty()) {
+      entry.media_file = package_path(dir, media.media_file);
+    }
+    out.multimedias[entry.id] = std::move(entry);
+  }
+  for (const schema::CT_VectorG& unit : model->composite_graphic_units) {
+    CompositeUnitRes entry;
+    entry.width_mm = unit.width;
+    entry.height_mm = unit.height;
+    entry.objects = unit.content.objects;
+    out.composite_units[unit.id] = std::move(entry);
+  }
+  return out;
+}
+
+namespace {
+
+// Moves every entry of `from` into `into`, replacing the ones `into` already holds.
+void merge(ResourceSet& into, ResourceSet&& from) {
+  for (auto& entry : from.fonts) {
+    into.fonts.insert_or_assign(entry.first, std::move(entry.second));
+  }
+  for (auto& entry : from.color_spaces) {
+    into.color_spaces.insert_or_assign(entry.first, std::move(entry.second));
+  }
+  for (auto& entry : from.draw_params) {
+    into.draw_params.insert_or_assign(entry.first, std::move(entry.second));
+  }
+  for (auto& entry : from.multimedias) {
+    into.multimedias.insert_or_assign(entry.first, std::move(entry.second));
+  }
+  for (auto& entry : from.composite_units) {
+    into.composite_units.insert_or_assign(entry.first, std::move(entry.second));
+  }
+}
+
+// The tables of one resource document held at `entry_name`. A document that is missing, corrupt or
+// not an `ofd:Res` document contributes nothing: a resource is never worth aborting a load for.
+ResourceSet load_res(const Package& pkg, std::string_view entry_name,
+                     schema::Diagnostics* diagnostics) {
+  if (entry_name.empty()) {
+    return {};
+  }
+  std::vector<std::byte> bytes;
+  try {
+    bytes = pkg.read_entry(entry_name);
+  } catch (const PackageError&) {
+    return {};
+  }
+  pugi::xml_document doc;
+  if (!xml::load(doc, bytes, nullptr)) {
+    return {};
+  }
+  const pugi::xml_node res_root = xml::child(doc, xml::kOfdNs, "Res");
+  if (!res_root) {
+    return {};
+  }
+  return parse_resources(res_root, parent_dir(entry_name), diagnostics);
+}
+
+}  // namespace
+
+ResourceSet load_resources(const Package& pkg, schema::Diagnostics* diagnostics) {
+  // PublicRes first, so a DocumentRes entry with the same ID replaces it. Both elements may repeat:
+  // each document the package declares is read, in the order it was written, and a later one
+  // replaces the entries an earlier one already holds.
   ResourceSet merged;
   for (const std::string& entry : pkg.public_res_entries()) {
-    merge(merged, load_res(pkg, entry));
+    merge(merged, load_res(pkg, entry, diagnostics));
   }
   for (const std::string& entry : pkg.document_res_entries()) {
-    merge(merged, load_res(pkg, entry));
+    merge(merged, load_res(pkg, entry, diagnostics));
   }
   return merged;
 }
