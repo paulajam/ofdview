@@ -11,6 +11,7 @@
 
 #include "render/gdiplus/gdiplus_fonts.hpp"
 #include "render/gdiplus/gdiplus_images.hpp"
+#include "render/gradient_raster.hpp"
 
 namespace ofd::render {
 namespace {
@@ -215,6 +216,99 @@ bool apply_stroke_style(Gdiplus::Pen& pen, const PathItem& item) {
   return true;
 }
 
+// A focal ramp -- two circles that do not share a centre -- is not a picture GDI+'s path gradient can
+// make: that brush runs its colours inward from the path and parameterises an offset centre along
+// its spokes, where Direct2D, PDF and SVG parameterise it along the cone through the two circles. So
+// such a ramp is computed here into a bitmap the path is filled with -- the same cone Direct2D
+// draws -- and the two backends show the same picture.
+//
+// `space` maps page DIP to the object space the path is drawn in. The bitmap is laid over the
+// path's own bounds, sampled at the scale the page is being drawn at, so the ramp is as smooth as
+// the geometry beside it.
+bool fill_with_focal_ramp(Gdiplus::Graphics& graphics, const DisplayList& list, int gradient,
+                          const Gdiplus::GraphicsPath& path, const float (&space)[6]) {
+  if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
+    return false;
+  }
+  const GradientItem& ramp = list.gradients[static_cast<std::size_t>(gradient)];
+  if (!needs_software_ramp(ramp)) {
+    return false;
+  }
+  Gdiplus::RectF extent;
+  if (path.GetBounds(&extent) != Gdiplus::Ok || !(extent.Width > 0.0f) || !(extent.Height > 0.0f) ||
+      !std::isfinite(extent.Width) || !std::isfinite(extent.Height)) {
+    return false;
+  }
+  // The page is drawn under a transform this graphics already holds: its scale is how many device
+  // pixels one object unit is, and the ramp is sampled at that.
+  Gdiplus::Matrix transform;
+  if (graphics.GetTransform(&transform) != Gdiplus::Ok) {
+    return false;
+  }
+  Gdiplus::REAL elements[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  transform.GetElements(elements);
+  const float device_per_unit =
+      std::sqrt(std::fabs(elements[0] * elements[3] - elements[1] * elements[2]));
+  if (!std::isfinite(device_per_unit) || !(device_per_unit > 0.0f)) {
+    return false;
+  }
+  // `space` sends a page point into the object space the bitmap covers; its inverse sends a sample
+  // back to the page point the ramp is written in.
+  float to_page[6];
+  if (!invert(space, to_page)) {
+    return false;
+  }
+  int width = 0;
+  int height = 0;
+  std::vector<std::uint32_t> ramp_pixels;
+  const RampBounds bounds{extent.X, extent.Y, extent.Width, extent.Height};
+  if (!rasterise_ramp(ramp, bounds, to_page, device_per_unit, width, height, ramp_pixels)) {
+    return false;
+  }
+  const float scale = static_cast<float>(width) / bounds.width;
+
+  Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);
+  if (bitmap.GetLastStatus() != Gdiplus::Ok) {
+    return false;
+  }
+  Gdiplus::Rect whole(0, 0, width, height);
+  Gdiplus::BitmapData pixels{};
+  if (bitmap.LockBits(&whole, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &pixels) !=
+      Gdiplus::Ok) {
+    return false;
+  }
+  for (int row = 0; row < height; ++row) {
+    auto* const line = reinterpret_cast<std::uint8_t*>(static_cast<std::uint8_t*>(pixels.Scan0) +
+                                                      static_cast<std::ptrdiff_t>(row) * pixels.Stride);
+    for (int column = 0; column < width; ++column) {
+      const std::uint32_t word =
+          ramp_pixels[static_cast<std::size_t>(row) * static_cast<std::size_t>(width) +
+                      static_cast<std::size_t>(column)];
+      // Premultiplied, because the bitmap is drawn with GDI+'s own blending.
+      const double alpha = static_cast<double>((word >> 24) & 0xFFu) / 255.0;
+      std::uint8_t* const pixel = line + static_cast<std::ptrdiff_t>(column) * 4;
+      pixel[0] = static_cast<std::uint8_t>(std::lround(((word >> 0) & 0xFFu) * alpha));
+      pixel[1] = static_cast<std::uint8_t>(std::lround(((word >> 8) & 0xFFu) * alpha));
+      pixel[2] = static_cast<std::uint8_t>(std::lround(((word >> 16) & 0xFFu) * alpha));
+      pixel[3] = static_cast<std::uint8_t>((word >> 24) & 0xFFu);
+    }
+  }
+  bitmap.UnlockBits(&pixels);
+
+  Gdiplus::TextureBrush brush(&bitmap, Gdiplus::WrapModeClamp);
+  if (brush.GetLastStatus() != Gdiplus::Ok) {
+    return false;
+  }
+  // GDI+ maps a brush's own pattern space onto the world with this matrix, so it is the inverse of
+  // the one a bitmap pixel's position implies: object -> bitmap is what the sampling above did, and
+  // the brush needs bitmap -> object.
+  const Gdiplus::Matrix placement(1.0f / scale, 0.0f, 0.0f, 1.0f / scale, bounds.x, bounds.y);
+  if (brush.SetTransform(&placement) != Gdiplus::Ok) {
+    return false;
+  }
+  return graphics.FillPath(&brush, &path) == Gdiplus::Ok;
+}
+
 // The colour a radial ramp pads with outside its circle -- the last stop -- or 0 when the ramp is
 // not a radial one that pads. GDI+ paints a path gradient only inside its own path, so the caller
 // lays this colour under the ramp.
@@ -346,18 +440,22 @@ void draw_path(Gdiplus::Graphics& graphics, const DisplayList& list, const PathI
   }
 
   if (item.fill) {
-    // A radial ramp pads past its own circle, and GDI+ paints nothing outside a path gradient's
-    // path: the shape is filled with the ramp's last stop first, and the ramp laid over it. That is
-    // what "pad" means -- the last colour carries on -- and it is why a box larger than the ramp
-    // shows the ramp inside its circle and the last colour everywhere else.
-    if (const std::uint32_t pad = pad_colour(list, item.fill_gradient)) {
-      Gdiplus::SolidBrush under(color_from_word(pad));
-      static_cast<void>(graphics.FillPath(&under, &path));
-    }
-    const std::unique_ptr<Gdiplus::Brush> brush =
-        make_paint_brush(list, item.fill_gradient, *item.fill, inverse);
-    if (brush->GetLastStatus() == Gdiplus::Ok) {
-      static_cast<void>(graphics.FillPath(brush.get(), &path));
+    // A focal ramp is drawn from a bitmap this renderer fills itself, because GDI+'s path gradient
+    // parameterises it differently from every other reader; the concentric case is the brush's.
+    if (!fill_with_focal_ramp(graphics, list, item.fill_gradient, path, inverse)) {
+      // A radial ramp pads past its own circle, and GDI+ paints nothing outside a path gradient's
+      // path: the shape is filled with the ramp's last stop first, and the ramp laid over it. That
+      // is what "pad" means -- the last colour carries on -- and it is why a box larger than the
+      // ramp shows the ramp inside its circle and the last colour everywhere else.
+      if (const std::uint32_t pad = pad_colour(list, item.fill_gradient)) {
+        Gdiplus::SolidBrush under(color_from_word(pad));
+        static_cast<void>(graphics.FillPath(&under, &path));
+      }
+      const std::unique_ptr<Gdiplus::Brush> brush =
+          make_paint_brush(list, item.fill_gradient, *item.fill, inverse);
+      if (brush->GetLastStatus() == Gdiplus::Ok) {
+        static_cast<void>(graphics.FillPath(brush.get(), &path));
+      }
     }
   }
   if (stroke) {

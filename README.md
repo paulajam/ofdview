@@ -299,13 +299,15 @@ These are deliberate for this version, not gaps to be discovered later:
   shaped run rather than re-shaping it: Direct2D asks the face for the glyph run's outline, GDI+
   lays the path out from the family the face was made from.
 - A radial ramp is read as its two circles: the start circle the first stop fills and the end circle
-  the last, with the ramp running between them -- an eccentric pair is an eccentric ramp, which is
-  what a document writes when it moves the two centres apart. Past the end circle the last stop
-  carries on ("pad"). Direct2D takes the pair directly, as the focal model a PDF or SVG reader
-  uses; GDI+ has only its path gradient, which a spare fill of the last stop makes pad correctly
-  and whose centre point supplies the eccentricity -- its interior runs along the spokes from that
-  point instead, so the two backends agree at the circles and differ between them. An inner radius
-  is a shift of the stops in Direct2D and GDI+'s focus scale.
+  the last, with the cone through them parameterising the space between -- the model a PDF or SVG
+  reader uses, and what an eccentric pair (two circles with different centres) means. A concentric
+  ramp is what both rasterisers' own radial brushes draw, with the inner radius as a shift of the
+  stops in Direct2D and a focus scale in GDI+. An eccentric one, or a degenerate pair whose start
+  circle is not inside the end one, is computed by `render/gradient_raster.cpp` into a bitmap the
+  shape is filled with: neither native brush draws that cone -- Direct2D pads the last stop on the
+  near side where PDF pads the first, and GDI+'s path gradient runs along the spokes from an offset
+  centre -- and the two backends then show the same picture. Past the end circle the last stop
+  carries on, which is "pad".
 - The stroke and fill of a graphic unit follow the standard: `Cap` keeps `Square` distinct from
   `Butt`, `Join` keeps `Bevel` distinct from `Miter`, and `LineWidth`, `MiterLimit`,
   `DashPattern` and `DashOffset` come from the unit, then from the draw parameter it names --

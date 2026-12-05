@@ -818,9 +818,10 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_paint_an_eccentric_radial_
       }
     }
   }
-  // A fifty-level band across an unbroken ramp is antialiasing; a ramp read as concentric circles
-  // instead of eccentric ones is the whole box.
-  CHECK(differing * 20 < direct2d.w * direct2d.h);
+  // Both backends compute this ramp from the same cone, so they differ only in the antialiasing of
+  // its edges: a ramp read as concentric circles, or parameterised along one centre's spokes, is
+  // most of the box.
+  CHECK(differing * 200 < direct2d.w * direct2d.h);
 
   // The end circle's far edge holds the last stop, on both.
   for (const ofd::test::Bitmap* bitmap : {&direct2d, &gdiplus}) {

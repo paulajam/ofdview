@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "render/font_provider.hpp"
+#include "render/gradient_raster.hpp"
 #include "render/image_cache.hpp"
 
 namespace ofd::render {
@@ -296,6 +297,65 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, const PathIte
   return style;
 }
 
+// Fills `geometry` with a ramp Direct2D's own radial brush cannot draw -- an eccentric pair of
+// circles, or a degenerate one where the brush pads the last stop on the near side and PDF's extend
+// rules pad the first. The ramp is computed into a bitmap placed over the geometry's own bounds,
+// which are already in page DIP because the item's matrix was folded into the points.
+bool fill_with_software_ramp(ID2D1RenderTarget* target, const DisplayList& list, int gradient,
+                             ID2D1Geometry* geometry) {
+  if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
+    return false;
+  }
+  const GradientItem& ramp = list.gradients[static_cast<std::size_t>(gradient)];
+  if (!needs_software_ramp(ramp) || geometry == nullptr) {
+    return false;
+  }
+  D2D1_RECT_F extent{};
+  if (FAILED(geometry->GetBounds(nullptr, &extent))) {
+    return false;
+  }
+  const RampBounds bounds{extent.left, extent.top, extent.right - extent.left,
+                          extent.bottom - extent.top};
+  // The geometry is in page DIP, so the samples are already where the ramp is written: the identity
+  // carries them to the page. The raster is sized by how many device pixels a DIP is.
+  D2D1_MATRIX_3X2_F page_transform = D2D1::Matrix3x2F::Identity();
+  target->GetTransform(&page_transform);
+  const float device_per_dip =
+      std::sqrt(std::fabs(page_transform._11 * page_transform._22 -
+                          page_transform._12 * page_transform._21));
+  if (!std::isfinite(device_per_dip) || !(device_per_dip > 0.0f)) {
+    return false;
+  }
+  const float to_page[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  int width = 0;
+  int height = 0;
+  std::vector<std::uint32_t> pixels;
+  if (!rasterise_ramp(ramp, bounds, to_page, device_per_dip, width, height, pixels)) {
+    return false;
+  }
+  const D2D1_BITMAP_PROPERTIES bitmap_properties = D2D1::BitmapProperties(
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+  ComPtr<ID2D1Bitmap> bitmap;
+  if (FAILED(target->CreateBitmap(
+          D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)), pixels.data(),
+          static_cast<UINT32>(width) * 4u, bitmap_properties, bitmap.GetAddressOf()))) {
+    return false;
+  }
+  const D2D1_BITMAP_BRUSH_PROPERTIES bitmap_brush_properties = D2D1::BitmapBrushProperties(
+      D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+  const float scale = static_cast<float>(width) / bounds.width;
+  const D2D1_BRUSH_PROPERTIES brush_properties = D2D1::BrushProperties(
+      1.0f, D2D1::Matrix3x2F::Scale(1.0f / scale, 1.0f / scale) *
+                D2D1::Matrix3x2F::Translation(bounds.x, bounds.y));
+  ComPtr<ID2D1BitmapBrush> brush;
+  if (FAILED(target->CreateBitmapBrush(bitmap.Get(), bitmap_brush_properties, brush_properties,
+                                       brush.GetAddressOf()))) {
+    return false;
+  }
+  target->FillGeometry(geometry, brush.Get());
+  return true;
+}
+
 void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const DisplayList& list,
                const PathItem& item) {
   if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform) ||
@@ -311,7 +371,7 @@ void draw_path(ID2D1RenderTarget* target, ID2D1Factory* factory, const DisplayLi
   const ComPtr<ID2D1PathGeometry> geometry =
       build_geometry(factory, item.segs, transform, item.even_odd);
 
-  if (item.fill) {
+  if (item.fill && !fill_with_software_ramp(target, list, item.fill_gradient, geometry.Get())) {
     const ComPtr<ID2D1Brush> brush =
         make_paint_brush(target, list, item.fill_gradient, *item.fill);
     target->FillGeometry(geometry.Get(), brush.Get());

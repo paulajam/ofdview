@@ -39,7 +39,7 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/render/d2d_factory.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/font_style.cpp
-                             src/render/image_cache.cpp src/render/image_mask.cpp src/render/d2d_backend.cpp
+                             src/render/image_cache.cpp src/render/image_mask.cpp src/render/gradient_raster.cpp src/render/d2d_backend.cpp
                              src/render/gdiplus/gdiplus_backend.cpp
                              src/render/gdiplus/gdiplus_images.cpp
                              src/render/gdiplus/gdiplus_fonts.cpp
@@ -81,7 +81,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_layout_text.cpp tests/test_path_data.cpp
                            tests/test_layout_geometry.cpp tests/pixel.cpp
                            tests/test_render_path.cpp tests/test_font_provider.cpp
-                           tests/test_render_text.cpp tests/test_image_cache.cpp
+                           tests/test_render_text.cpp tests/test_image_cache.cpp tests/test_gradient_raster.cpp
                            tests/test_render_image.cpp tests/test_view.cpp
                            tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
