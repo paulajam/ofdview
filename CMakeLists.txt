@@ -31,7 +31,8 @@ add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
 target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 
 add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
-                             src/ofd/schema/res.cpp
+                             src/ofd/schema/res.cpp src/ofd/schema/document.cpp
+                             src/ofd/schema/ofd.cpp
                              src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/paint.cpp
@@ -83,7 +84,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_package.cpp tests/test_resources.cpp
                            tests/test_content.cpp tests/test_color.cpp
                            tests/test_schema_read.cpp tests/test_schema_page.cpp
-                           tests/test_schema_res.cpp
+                           tests/test_schema_res.cpp tests/test_schema_document.cpp
                            tests/test_layout_text.cpp tests/test_path_data.cpp
                            tests/test_layout_geometry.cpp tests/pixel.cpp
                            tests/test_render_path.cpp tests/test_font_provider.cpp

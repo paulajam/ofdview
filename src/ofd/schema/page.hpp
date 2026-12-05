@@ -399,6 +399,11 @@ std::optional<CT_Color> read_color_child(const Ctx& ctx, pugi::xml_node parent,
 // The attributes of a graphic unit, without its `Clips`/`Actions` children.
 CT_GraphicUnit read_graphic_unit(const Ctx& ctx, pugi::xml_node node);
 
+// One `ofd:Action`, and the `Dest` a `Goto` may carry. Document.xml's outline nodes carry the same
+// two, which is why they are part of this header rather than private to page.cpp.
+CT_Action read_action(const Ctx& ctx, pugi::xml_node node);
+CT_Dest read_dest(const Ctx& ctx, pugi::xml_node node);
+
 // The page objects, each from its own element.
 TextObject read_text_object(const Ctx& ctx, pugi::xml_node node);
 PathObject read_path_object(const Ctx& ctx, pugi::xml_node node);

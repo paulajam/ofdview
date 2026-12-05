@@ -488,6 +488,8 @@ CT_TextCode read_text_code(const Ctx& ctx, pugi::xml_node node) {
   return code;
 }
 
+}  // namespace
+
 // CT_Dest (表 54).
 CT_Dest read_dest(const Ctx& ctx, pugi::xml_node node) {
   CT_Dest dest;
@@ -587,6 +589,8 @@ CT_Action read_action(const Ctx& ctx, pugi::xml_node node) {
   }
   return action;
 }
+
+namespace {
 
 void read_actions(const Ctx& ctx, pugi::xml_node parent, std::vector<CT_Action>& out) {
   const pugi::xml_node actions = child(ctx, parent, "Actions");
