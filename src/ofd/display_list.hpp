@@ -159,6 +159,9 @@ struct PathItem {
 // Either way the renderer only has to draw `dest_*` under `transform`.
 struct ImageItem {
   int image_index{-1};
+  // Index into DisplayList::images of the 二值图 that cuts the picture out, or -1 when it has
+  // none. The mask is a picture file of its own, decoded through the same cache.
+  int mask_index{-1};
   float dest_x{0};
   float dest_y{0};
   float dest_w{0};

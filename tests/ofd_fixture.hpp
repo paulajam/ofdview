@@ -186,5 +186,9 @@ std::vector<std::byte> encode_bmp_white_with_a_red_block_4x4();
 // deliberate and must not be keyed out the way a scan's paper is.
 std::vector<std::byte> encode_png_white_4x4();
 std::vector<std::byte> encode_png_quadrants_8x8();
+// An 8 x 8 二值图 for `ImageMask`: white on the left four columns, black on the right four, so a
+// picture cut by it keeps its left half and loses its right -- the two halves of the quadrant
+// fixture, one shown and one hidden.
+std::vector<std::byte> encode_png_mask_left_half_8x8();
 
 }  // namespace ofd::test

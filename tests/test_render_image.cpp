@@ -58,6 +58,21 @@ void add_image(DisplayList& list, float x, float y, float w, float h,
   list.items.push_back(item);
 }
 
+// Appends the quadrant picture with its left half cut away by a 二值图: `ImageMask`, which names
+// another picture file whose light pixels keep the picture's and whose dark ones hide it.
+void add_masked_image(DisplayList& list, float x, float y, float w, float h) {
+  list.images.push_back(ImageRequest{"img", ofd::test::encode_png_quadrants_8x8()});
+  list.images.push_back(ImageRequest{"mask", ofd::test::encode_png_mask_left_half_8x8()});
+  ImageItem item;
+  item.image_index = 0;
+  item.mask_index = 1;
+  item.dest_x = x;
+  item.dest_y = y;
+  item.dest_w = w;
+  item.dest_h = h;
+  list.items.push_back(item);
+}
+
 // True when the pixel at (x, y) holds these channel values within `tol` levels: the room a
 // resampled edge or a premultiplication rounding needs. The canvas starts opaque and every
 // picture here is opaque or blended onto it, so alpha is not compared.
@@ -234,4 +249,42 @@ TEST_REQUIRES_BACKEND(Direct2D, render_image_unit_square_under_ctm) {
   CHECK(is_white(bitmap, 5, 5));
   CHECK(is_white(bitmap, last + 2, 20));
   CHECK(is_white(bitmap, 20, last + 2));
+}
+
+TEST(render_image_mask_cuts_the_picture_out) {
+  // The mask's left half is white and its right half black, so the pictures's left quadrants are
+  // drawn and its right ones are paper: the cut is a cut, not a fade, and the page shows through
+  // where the mask says nothing is there.
+  DisplayList list = canvas();
+  add_masked_image(list, 10.0f, 10.0f, 40.0f, 20.0f);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+  CHECK(matches(bitmap, 14, 13, 255, 0, 0));  // top left: red, kept
+  CHECK(matches(bitmap, 14, 27, 0, 0, 255));  // bottom left: blue, kept
+  CHECK(matches(bitmap, 46, 13, 255, 255, 255));  // top right: green, cut away
+  CHECK(matches(bitmap, 46, 27, 255, 255, 255));  // bottom right: cut away
+}
+
+TEST(render_image_mask_of_another_size_is_sampled_nearest) {
+  // 表 43 makes the mask the picture's size; one of another size is sampled by nearest neighbour, so
+  // a cut still falls on the mask's own edge instead of fading across the pixels around it.
+  DisplayList list = canvas();
+  list.images.push_back(ImageRequest{"img", ofd::test::encode_png_quadrants_8x8()});
+  list.images.push_back(ImageRequest{"mask", ofd::test::encode_png_mask_left_half_8x8()});
+  ImageItem item;
+  item.image_index = 0;
+  item.mask_index = 1;
+  item.dest_x = 10.0f;
+  item.dest_y = 10.0f;
+  item.dest_w = 16.0f;  // twice the mask's own size: the mask says nothing about the picture's
+  item.dest_h = 16.0f;
+  list.items.push_back(item);
+
+  const Bitmap bitmap = render_display_list(list, 1.0f);
+  // The picture spans 10..26 DIP, so the mask's white half covers 10..18: the quadrants under it
+  // are drawn, and its black half is paper as usual.
+  CHECK(matches(bitmap, 13, 13, 255, 0, 0));
+  CHECK(matches(bitmap, 13, 21, 0, 0, 255));
+  CHECK(matches(bitmap, 21, 13, 255, 255, 255));
+  CHECK(matches(bitmap, 21, 21, 255, 255, 255));
 }

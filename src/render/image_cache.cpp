@@ -6,6 +6,7 @@
 
 #include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"  // RenderError
+#include "render/image_mask.hpp"
 
 namespace ofd::render {
 namespace {
@@ -23,12 +24,18 @@ using Microsoft::WRL::ComPtr;
 // this; a stamp's own pale ink is below it.
 constexpr unsigned kPaperThreshold = 245u;
 
-// The cache key: two decodes of the same file -- keyed and not -- are two different pictures, so
-// they cannot share an entry.
-std::string cache_key(std::string_view resource_id, bool white_is_transparent) {
+// The cache key: two decodes of the same file -- keyed and not, cut out by one mask or another --
+// are two different pictures, so they cannot share an entry. A mask is part of the key because the
+// same picture under two masks is two pictures, and the cost is the picture's, not the mask's.
+std::string cache_key(std::string_view resource_id, bool white_is_transparent,
+                      std::string_view mask_id) {
   std::string key(resource_id);
   if (white_is_transparent) {
     key.push_back('\x01');
+  }
+  if (!mask_id.empty()) {
+    key.push_back('\x02');
+    key.append(mask_id);
   }
   return key;
 }
@@ -110,13 +117,14 @@ ID2D1Bitmap* ImageCache::rasterise(Entry& entry) noexcept {
 }
 
 ID2D1Bitmap* ImageCache::get(std::string_view resource_id, std::span<const std::byte> encoded,
-                             bool white_is_transparent) {
+                             bool white_is_transparent, std::string_view mask_id,
+                             std::span<const std::byte> mask_encoded) {
   if (current_target_ == nullptr) {
     // Nothing is being drawn: a cache with no target has no domain to hand a bitmap to, and
     // says so rather than making one that could not be used.
     return nullptr;
   }
-  const std::string key = cache_key(resource_id, white_is_transparent);
+  const std::string key = cache_key(resource_id, white_is_transparent, mask_id);
   const std::unordered_map<std::string, Entry>::iterator found = entries_.find(key);
   if (found != entries_.end()) {
     // A hit is the whole point of the cache: the file is not looked at, and the entry
@@ -133,7 +141,7 @@ ID2D1Bitmap* ImageCache::get(std::string_view resource_id, std::span<const std::
   if (encoded.empty()) {
     return nullptr;
   }
-  const ComPtr<IWICBitmap> pixels = decode(encoded, white_is_transparent);
+  const ComPtr<IWICBitmap> pixels = decode(encoded, white_is_transparent, mask_encoded);
   if (pixels == nullptr) {
     return nullptr;
   }
@@ -171,7 +179,8 @@ void ImageCache::evict_oldest() {
 }
 
 ComPtr<IWICBitmap> ImageCache::decode(std::span<const std::byte> encoded,
-                                      bool white_is_transparent) {
+                                      bool white_is_transparent,
+                                      std::span<const std::byte> mask_encoded) {
   ComPtr<IWICBitmap> pixels;
   // IWICStream::InitializeFromMemory takes the length as a DWORD.
   constexpr std::size_t kMaxStreamBytes = 0xFFFFFFFFu;
@@ -271,6 +280,35 @@ ComPtr<IWICBitmap> ImageCache::decode(std::span<const std::byte> encoded,
           pixel[1] = 0;
           pixel[2] = 0;
           pixel[3] = 0;
+        }
+      }
+    }
+  }
+  // The mask cuts the picture down before anything draws it: the pixels are in hand, and the mask
+  // is decoded the same way the picture was. A mask that cannot be read leaves the picture whole,
+  // which is a picture that is too visible rather than one that is gone.
+  if (!mask_encoded.empty()) {
+    const ComPtr<IWICBitmap> mask = decode(mask_encoded, false, {});
+    if (mask != nullptr) {
+      PixelView picture_view{data, static_cast<int>(width), static_cast<int>(height), stride};
+      WICRect mask_rect{0, 0, 0, 0};
+      UINT mask_width = 0;
+      UINT mask_height = 0;
+      if (SUCCEEDED(mask->GetSize(&mask_width, &mask_height)) && mask_width > 0 &&
+          mask_height > 0) {
+        mask_rect.Width = static_cast<INT>(mask_width);
+        mask_rect.Height = static_cast<INT>(mask_height);
+        ComPtr<IWICBitmapLock> mask_lock;
+        if (SUCCEEDED(mask->Lock(&mask_rect, WICBitmapLockRead, mask_lock.GetAddressOf()))) {
+          UINT mask_stride = 0;
+          BYTE* mask_data = nullptr;
+          UINT mask_available = 0;
+          if (SUCCEEDED(mask_lock->GetStride(&mask_stride)) &&
+              SUCCEEDED(mask_lock->GetDataPointer(&mask_available, &mask_data))) {
+            const MaskView mask_view{mask_data, static_cast<int>(mask_width),
+                                     static_cast<int>(mask_height), mask_stride};
+            static_cast<void>(apply_binary_mask(picture_view, mask_view));
+          }
         }
       }
     }

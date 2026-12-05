@@ -32,6 +32,7 @@ using ofd::render::GdiPlusImages;
 using ofd::test::Bitmap;
 using ofd::test::count_pixels_near;
 using ofd::test::encode_jpeg_red_8x8;
+using ofd::test::encode_png_mask_left_half_8x8;
 using ofd::test::encode_png_quadrants_8x8;
 using ofd::test::encode_png_red_4x4;
 using ofd::test::render_page_with;
@@ -78,6 +79,21 @@ void add_image(DisplayList& list, float x, float y, float w, float h,
       item.transform[index] = ctm[index];
     }
   }
+  list.items.push_back(item);
+}
+
+// Appends the quadrant picture with its left half kept and its right half cut away by a 二值图:
+// `ImageMask`, which names another picture file whose light pixels keep the picture's.
+void add_masked_image(DisplayList& list, float x, float y, float w, float h) {
+  list.images.push_back(ImageRequest{"img", encode_png_quadrants_8x8()});
+  list.images.push_back(ImageRequest{"mask", encode_png_mask_left_half_8x8()});
+  ImageItem item;
+  item.image_index = 0;
+  item.mask_index = 1;
+  item.dest_x = x;
+  item.dest_y = y;
+  item.dest_w = w;
+  item.dest_h = h;
   list.items.push_back(item);
 }
 
@@ -334,4 +350,17 @@ TEST(gdiplus_image_invalid_bytes_draws_nothing) {
   CHECK(images.get("broken", std::vector<std::byte>(64, std::byte{0x7F})) == nullptr);
   CHECK(images.get("absent", std::span<const std::byte>{}) == nullptr);
   CHECK_EQ(images.used_bytes(), std::size_t{0});
+}
+
+TEST(gdiplus_image_mask_cuts_the_picture_out) {
+  // The same cut as the Direct2D renderer's: the mask's white half is drawn, its black half is the
+  // page, and nothing of the picture's right half survives.
+  DisplayList list = canvas();
+  add_masked_image(list, 10.0f, 10.0f, 40.0f, 20.0f);
+
+  const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 1.0f);
+  CHECK(matches(bitmap, 14, 13, 255, 0, 0));      // top left: red, kept
+  CHECK(matches(bitmap, 14, 27, 0, 0, 255));      // bottom left: blue, kept
+  CHECK(is_white(bitmap, 46, 13));                // top right: cut away
+  CHECK(is_white(bitmap, 46, 27));                // bottom right: cut away
 }

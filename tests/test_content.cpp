@@ -1054,6 +1054,29 @@ TEST(content_parses_object_clips_written_as_path_objects) {
 // down the page, and `CharDirection` (0/90/180/270, clockwise) turns each character on its row.
 // Neither was read at all, so a document's vertical title came out as one horizontal line, over
 // whatever sat beside it.
+TEST(content_parses_an_image_mask) {
+  // `ImageMask` names the 二值图 that cuts the picture out (表 43): a resource of its own, to be
+  // read out of the package like the picture is, and empty when the object has no mask.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:ImageObject ID=\"1\" ResourceID=\"301\" ImageMask=\"302\" Boundary=\"0 0 10 10\"/>"
+      "<ofd:ImageObject ID=\"2\" ResourceID=\"301\" Boundary=\"0 0 10 10\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::ImageObject* masked = object_at<ofd::ImageObject>(page, 0, 0);
+  REQUIRE(masked != nullptr);
+  CHECK_EQ(masked->resource_id, std::string("301"));
+  CHECK_EQ(masked->mask_id, std::string("302"));
+
+  const ofd::ImageObject* plain = object_at<ofd::ImageObject>(page, 0, 1);
+  REQUIRE(plain != nullptr);
+  CHECK(plain->mask_id.empty());
+}
+
 TEST(content_tells_a_written_boundary_from_a_missing_one) {
   // A Boundary of zero sits on an object the document gave no area to; a missing Boundary is one
   // it gave no origin instead. Both arrive as the same four numbers, so the parse records which

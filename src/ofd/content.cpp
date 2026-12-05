@@ -559,6 +559,7 @@ ImageObject parse_image_object(pugi::xml_node n) {
   ImageObject image;
   image.id = attr_string(n, "ID");
   image.resource_id = attr_string(n, "ResourceID");
+  image.mask_id = attr_string(n, "ImageMask");
   const std::optional<BBox> image_boundary = boundary_of(n);
   image.has_boundary = image_boundary.has_value();
   image.boundary = image_boundary.value_or(BBox{});

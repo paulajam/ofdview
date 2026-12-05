@@ -54,8 +54,12 @@ class ImageCache {
   // be empty on a hit -- nothing is decoded a second time -- and a file that cannot be decoded
   // answers nullptr instead of throwing, because a damaged image must not cost the rest of the
   // page.
+  // `mask_id`/`mask_encoded` name the 二值图 that cuts the picture out (`ImageMask`), decoded
+  // through this same cache and applied to the picture's pixels once. A mask is part of the cache
+  // key: the same picture under two masks is two pictures.
   ID2D1Bitmap* get(std::string_view resource_id, std::span<const std::byte> encoded,
-                   bool white_is_transparent = false);
+                   bool white_is_transparent = false, std::string_view mask_id = {},
+                   std::span<const std::byte> mask_encoded = {});
 
   // Decoded bytes currently resident. The entry just handed out is included even when it alone
   // exceeds the budget: the cap is soft, and a picture that does not fit is still a picture the
@@ -74,7 +78,8 @@ class ImageCache {
   };
 
   Microsoft::WRL::ComPtr<IWICBitmap> decode(std::span<const std::byte> encoded,
-                                            bool white_is_transparent);
+                                            bool white_is_transparent,
+                                            std::span<const std::byte> mask_encoded);
   // Makes the current target's bitmap for `entry` if it has none yet. Never throws.
   ID2D1Bitmap* rasterise(Entry& entry) noexcept;
   void drop_bitmaps() noexcept;

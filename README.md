@@ -302,7 +302,13 @@ These are deliberate for this version, not gaps to be discovered later:
   nothing to size with -- so it turns the object's own box, translation and all. Documents from
   generators write the first; documents written to test a reader write the second, and reading
   one as the other leaves either a 1 mm speck in the corner or a picture 20 times too big.
-- An image's `Border`, `ImageMask` and `Substitution`, and a colour space's `Palette` and the
+- An image's `ImageMask` is read: the 二值图 it names is decoded through the same cache and cuts the
+  picture out, a light mask pixel showing the picture's and a dark one hiding it (表 43) -- so a
+  picture with its right half masked away shows its left half and the page beyond it. A mask of
+  another size than its picture is sampled nearest-neighbour, so a cut falls on the mask's own edge
+  rather than fading across the pixels around it, and a mask that cannot be read leaves the picture
+  whole rather than blank.
+- An image's `Border` and `Substitution`, and a colour space's `Palette` and the
   `Index` that selects a colour from it, are not read. A document that needs one of these paints
   the rest of the object correctly and that detail as its default.
 - `CGTransform` is used when its ranges cover whole `TextCode`s and each range names as many glyphs

@@ -606,6 +606,11 @@ void add_image(const ImageObject& image, ImageStore& images, DisplayList& list) 
   }
   ImageItem item;
   item.image_index = images.index_for(image.resource_id);
+  // A mask is a picture file too: the same store reads it, and the renderer cuts the picture
+  // with it after decoding both.
+  if (!image.mask_id.empty()) {
+    item.mask_index = images.index_for(image.mask_id);
+  }
   item.opacity = object_opacity(image.alpha);
   Matrix ctm;
   if (image.ctm) {

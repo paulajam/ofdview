@@ -148,6 +148,10 @@ struct ImageObject {
   // and nothing to clip to.
   bool has_boundary{false};
   std::string resource_id;
+  // `ImageMask`: the 二值图 that cuts the picture out, named as another MultiMedia resource --
+  // a light pixel keeps the picture's, a dark one hides it (表 43). Empty when the object has
+  // none.
+  std::string mask_id;
   BBox boundary;
   // The object's `Alpha`, 0-255: a picture's own pixels are unchanged, but the whole picture is
   // laid down this transparent -- how a watermark image is written.

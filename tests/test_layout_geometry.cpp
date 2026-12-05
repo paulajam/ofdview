@@ -777,6 +777,41 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
   }
 }
 
+TEST(layout_image_mask_becomes_a_request_of_its_own) {
+  // The mask is a picture file in the same package, so the item names it the way it names the
+  // picture -- a second request -- and the renderer decides where each pixel of the picture goes.
+  ImageObject image;
+  image.resource_id = "301";
+  image.mask_id = "302";
+  image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
+
+  ofd::ResourceSet resources;
+  resources.multimedias.emplace("301", ofd::MultimediaRes{"301", "Pages/Images/color.png"});
+  resources.multimedias.emplace("302", ofd::MultimediaRes{"302", "Pages/Images/mask.png"});
+
+  PageContent page;
+  page.width_mm = 210.0f;
+  page.height_mm = 297.0f;
+  page.layers.push_back(Layer{std::vector<ContentObject>{image}, std::nullopt});
+
+  LayoutInput in;
+  in.content = &page;
+  in.res = &resources;
+  in.fetch_entry = [](std::string_view) -> std::vector<std::byte> {
+    return {std::byte{1}};
+  };
+  const DisplayList list = ofd::layout_page(in);
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
+  REQUIRE(item != nullptr);
+  REQUIRE(list.images.size() == std::size_t{2});
+  CHECK_EQ(list.images[0].resource_id, std::string("301"));
+  CHECK_EQ(list.images[1].resource_id, std::string("302"));
+  CHECK_EQ(item->image_index, 0);
+  CHECK_EQ(item->mask_index, 1);
+}
+
 TEST(layout_image_ctm_draws_unit_square) {
   // The real e-invoice shape: a 20x CTM draws the object's unit square 20 mm wide, and the
   // Boundary origin then places it at (8.5, 3.5) mm. Reading the Boundary as the size

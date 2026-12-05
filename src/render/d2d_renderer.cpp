@@ -467,8 +467,16 @@ void draw_image(ID2D1RenderTarget* target, ImageCache& images, const DisplayList
   }
 
   const ImageRequest& request = list.images[static_cast<std::size_t>(item.image_index)];
-  ID2D1Bitmap* const bitmap =
-      images.get(request.resource_id, request.bytes, request.white_is_transparent);
+  // The mask the object names is a picture request of its own, decoded by the same cache.
+  std::string_view mask_id;
+  std::span<const std::byte> mask_bytes;
+  if (item.mask_index >= 0 && static_cast<std::size_t>(item.mask_index) < list.images.size()) {
+    const ImageRequest& mask = list.images[static_cast<std::size_t>(item.mask_index)];
+    mask_id = mask.resource_id;
+    mask_bytes = mask.bytes;
+  }
+  ID2D1Bitmap* const bitmap = images.get(request.resource_id, request.bytes,
+                                         request.white_is_transparent, mask_id, mask_bytes);
   if (bitmap == nullptr) {
     return;
   }

@@ -4,6 +4,8 @@
 #include <utility>
 
 #include <shlwapi.h>
+
+#include "render/image_mask.hpp"
 #include <wrl/client.h>
 
 namespace ofd::render {
@@ -16,12 +18,17 @@ using Microsoft::WRL::ComPtr;
 // this; a stamp's own pale ink is below it.
 constexpr BYTE kPaperThreshold = 245;
 
-// The cache key: two decodes of the same file -- keyed and not -- are two different pictures, so
-// they cannot share an entry.
-std::string cache_key(std::string_view resource_id, bool white_is_transparent) {
+// The cache key: two decodes of the same file -- keyed and not, cut out by one mask or another --
+// are two different pictures, so they cannot share an entry.
+std::string cache_key(std::string_view resource_id, bool white_is_transparent,
+                      std::string_view mask_id) {
   std::string key(resource_id);
   if (white_is_transparent) {
     key.push_back('\x01');
+  }
+  if (!mask_id.empty()) {
+    key.push_back('\x02');
+    key.append(mask_id);
   }
   return key;
 }
@@ -30,14 +37,44 @@ std::string cache_key(std::string_view resource_id, bool white_is_transparent) {
 // UINT. The bytes it points at are the display list's own, which outlive the whole of the decode.
 constexpr std::size_t kMaxStreamBytes = 0xFFFFFFFFu;
 
+// The picture redrawn into a bitmap whose pixels a caller can read and write -- one known layout,
+// whatever the decoded file was: a palette, 24-bit, 32-bit straight alpha and premultiplied all
+// come out the same. Keying and masking both need the pixels, and a picture that cannot be
+// redrawn answers null rather than being drawn as stored.
+std::unique_ptr<Gdiplus::Bitmap> as_argb_bitmap(Gdiplus::Image* picture) {
+  if (picture == nullptr) {
+    return nullptr;
+  }
+  const INT width = static_cast<INT>(picture->GetWidth());
+  const INT height = static_cast<INT>(picture->GetHeight());
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  std::unique_ptr<Gdiplus::Bitmap> copy =
+      std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppARGB);
+  if (copy->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  Gdiplus::Graphics graphics(copy.get());
+  if (graphics.GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+  if (graphics.DrawImage(picture, 0, 0, width, height) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  return copy;
+}
+
 }  // namespace
 
 GdiPlusImages::GdiPlusImages(std::size_t budget_bytes) : budget_bytes_(budget_bytes) {}
 
 Gdiplus::Image* GdiPlusImages::get(std::string_view resource_id,
                                    std::span<const std::byte> encoded,
-                                   bool white_is_transparent) {
-  const std::string key = cache_key(resource_id, white_is_transparent);
+                                   bool white_is_transparent, std::string_view mask_id,
+                                   std::span<const std::byte> mask_encoded) {
+  const std::string key = cache_key(resource_id, white_is_transparent, mask_id);
   const std::unordered_map<std::string, Entry>::iterator found = entries_.find(key);
   if (found != entries_.end()) {
     // A hit is the whole point of the cache: the file is not looked at, and the entry becomes the
@@ -51,7 +88,7 @@ Gdiplus::Image* GdiPlusImages::get(std::string_view resource_id,
   if (encoded.empty()) {
     return nullptr;
   }
-  std::unique_ptr<Gdiplus::Image> image = decode(encoded, white_is_transparent);
+  std::unique_ptr<Gdiplus::Image> image = decode(encoded, white_is_transparent, mask_encoded);
   if (!image) {
     return nullptr;
   }
@@ -92,7 +129,8 @@ void GdiPlusImages::evict_oldest() {
 }
 
 std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte> encoded,
-                                                      bool white_is_transparent) const {
+                                                      bool white_is_transparent,
+                                                      std::span<const std::byte> mask_encoded) const {
   if (encoded.empty() || encoded.size() > kMaxStreamBytes) {
     return nullptr;
   }
@@ -121,52 +159,62 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte>
   }
   // A picture with its own alpha already says which pixels are paper, and redrawing it to key its
   // white would round every edge: only a picture that carries no alpha -- a scan, an 8-bit bitmap,
-  // a JPEG -- is keyed out.
-  if (!white_is_transparent || Gdiplus::IsAlphaPixelFormat(image->GetPixelFormat())) {
+  // a JPEG -- is keyed out. A mask is a cut-out rather than a keying, but it needs the pixels the
+  // same way, so a masked picture is redrawn here too and both are applied to the one copy.
+  const bool keyed = white_is_transparent && !Gdiplus::IsAlphaPixelFormat(image->GetPixelFormat());
+  if (!keyed && mask_encoded.empty()) {
     return image;
   }
 
-  // Keying needs the pixels in one known layout, so the picture is redrawn into an ARGB bitmap of
-  // its own size -- the decoded palette, 24-bit and premultiplied cases all come out the same --
-  // and its paper is then made transparent. A picture that cannot be redrawn is dropped rather than
-  // drawn with its paper: there is nothing to show it on.
-  const UINT width = image->GetWidth();
-  const UINT height = image->GetHeight();
-  std::unique_ptr<Gdiplus::Bitmap> keyed = std::make_unique<Gdiplus::Bitmap>(
-      static_cast<INT>(width), static_cast<INT>(height), PixelFormat32bppARGB);
-  if (keyed->GetLastStatus() != Gdiplus::Ok) {
+  std::unique_ptr<Gdiplus::Bitmap> keyed_bitmap = as_argb_bitmap(image.get());
+  if (!keyed_bitmap) {
     return nullptr;
   }
-  {
-    Gdiplus::Graphics graphics(keyed.get());
-    if (graphics.GetLastStatus() != Gdiplus::Ok) {
-      return nullptr;
-    }
-    graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
-    if (graphics.DrawImage(image.get(), 0, 0, static_cast<INT>(width),
-                           static_cast<INT>(height)) != Gdiplus::Ok) {
-      return nullptr;
-    }
-  }
+  const UINT width = static_cast<UINT>(keyed_bitmap->GetWidth());
+  const UINT height = static_cast<UINT>(keyed_bitmap->GetHeight());
   Gdiplus::Rect whole(0, 0, static_cast<INT>(width), static_cast<INT>(height));
   Gdiplus::BitmapData data{};
-  if (keyed->LockBits(&whole, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite,
-                     PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
+  if (keyed_bitmap->LockBits(&whole, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite,
+                            PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
     return nullptr;
   }
-  for (UINT row = 0; row < height; ++row) {
-    auto* const pixels = reinterpret_cast<BYTE*>(static_cast<BYTE*>(data.Scan0) + row * data.Stride);
-    for (UINT column = 0; column < width; ++column) {
-      BYTE* const pixel = pixels + column * 4u;
-      if (pixel[0] >= kPaperThreshold && pixel[1] >= kPaperThreshold &&
-          pixel[2] >= kPaperThreshold) {
-        *reinterpret_cast<DWORD*>(pixel) = 0u;
+  if (keyed) {
+    for (UINT row = 0; row < height; ++row) {
+      auto* const pixels =
+          reinterpret_cast<BYTE*>(static_cast<BYTE*>(data.Scan0) + row * data.Stride);
+      for (UINT column = 0; column < width; ++column) {
+        BYTE* const pixel = pixels + column * 4u;
+        if (pixel[0] >= kPaperThreshold && pixel[1] >= kPaperThreshold &&
+            pixel[2] >= kPaperThreshold) {
+          *reinterpret_cast<DWORD*>(pixel) = 0u;
+        }
       }
     }
   }
-  keyed->UnlockBits(&data);
+  // The mask is decoded the same way the picture was, into a bitmap whose pixels can be read, and
+  // cuts the picture down in place. A mask that cannot be read leaves the picture whole.
+  if (!mask_encoded.empty()) {
+    std::unique_ptr<Gdiplus::Image> mask = decode(mask_encoded, false, {});
+    if (const std::unique_ptr<Gdiplus::Bitmap> mask_pixels = as_argb_bitmap(mask.get())) {
+      Gdiplus::Rect mask_rect(0, 0, mask_pixels->GetWidth(), mask_pixels->GetHeight());
+      Gdiplus::BitmapData mask_data{};
+      if (mask_pixels->LockBits(&mask_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB,
+                                &mask_data) == Gdiplus::Ok) {
+        const PixelView picture_view{static_cast<std::uint8_t*>(data.Scan0),
+                                     static_cast<int>(width), static_cast<int>(height),
+                                     static_cast<std::size_t>(data.Stride)};
+        const MaskView mask_view{static_cast<const std::uint8_t*>(mask_data.Scan0),
+                                 static_cast<int>(mask_rect.Width),
+                                 static_cast<int>(mask_rect.Height),
+                                 static_cast<std::size_t>(mask_data.Stride)};
+        static_cast<void>(apply_binary_mask(picture_view, mask_view));
+        mask_pixels->UnlockBits(&mask_data);
+      }
+    }
+  }
+  keyed_bitmap->UnlockBits(&data);
 
-  return keyed;
+  return keyed_bitmap;
 }
 
 }  // namespace ofd::render

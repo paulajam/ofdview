@@ -966,4 +966,20 @@ std::vector<std::byte> encode_png_quadrants_8x8() {
   return encode_image(GUID_ContainerFormatPng, 8, 8, quadrant_samples());
 }
 
+std::vector<std::byte> encode_png_mask_left_half_8x8() {
+  // A 二值图 is black and white and nothing else: the left four columns keep the picture, the
+  // right four hide it.
+  std::vector<std::uint8_t> samples(8u * 8u * 4u, 0);
+  for (std::size_t y = 0; y < 8; ++y) {
+    for (std::size_t x = 0; x < 8; ++x) {
+      const std::uint8_t value = x < 4 ? 0xFF : 0x00;
+      for (std::size_t channel = 0; channel < 3; ++channel) {
+        samples[(y * 8 + x) * 4 + channel] = value;
+      }
+      samples[(y * 8 + x) * 4 + 3] = 0xFF;
+    }
+  }
+  return encode_image(GUID_ContainerFormatPng, 8, 8, samples);
+}
+
 }  // namespace ofd::test
