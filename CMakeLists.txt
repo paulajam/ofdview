@@ -36,7 +36,7 @@ add_library(ofdview STATIC src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/ofd/display_list.cpp
                              src/ofd/signature.cpp src/render/backend.cpp
-                             src/render/d2d_device.cpp
+                             src/render/d2d_device.cpp src/render/d2d_factory.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/font_style.cpp
                              src/render/image_cache.cpp src/render/d2d_backend.cpp

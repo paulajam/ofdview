@@ -16,6 +16,7 @@
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/d2d_device.hpp"
+#include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"
 #include "test_framework.hpp"
 
@@ -124,6 +125,17 @@ TEST_REQUIRES_BACKEND(Direct2D, render_device_creates) {
   // Ending a session that was never opened is part of the contract: the teardown path has
   // no way to tell.
   device.end_draw();
+}
+
+// A factory is a device-independent resource: two of them are two objects, and neither needs a
+// Direct3D device behind it.
+TEST_REQUIRES_BACKEND(Direct2D, render_factory_creates) {
+  ofd::render::D2dFactory first = ofd::render::D2dFactory::create();
+  CHECK(first.factory() != nullptr);
+  CHECK(first.wic() != nullptr);
+  ofd::render::D2dFactory second = ofd::render::D2dFactory::create();
+  CHECK(second.factory() != nullptr);
+  CHECK(second.factory() != first.factory());
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_device_exposes_what_it_was_built_from) {
