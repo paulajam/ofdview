@@ -1054,6 +1054,40 @@ TEST(content_parses_object_clips_written_as_path_objects) {
 // down the page, and `CharDirection` (0/90/180/270, clockwise) turns each character on its row.
 // Neither was read at all, so a document's vertical title came out as one horizontal line, over
 // whatever sat beside it.
+TEST(content_tells_a_written_boundary_from_a_missing_one) {
+  // A Boundary of zero sits on an object the document gave no area to; a missing Boundary is one
+  // it gave no origin instead. Both arrive as the same four numbers, so the parse records which
+  // of the two it read.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3\" Boundary=\"110 191 30 5\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">a</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">b</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3\" Boundary=\"15 191 0 0\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">c</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  const ofd::PageContent page = ofd::parse_content(root);
+  const ofd::TextObject* written = object_at<ofd::TextObject>(page, 0, 0);
+  REQUIRE(written != nullptr);
+  CHECK(written->has_boundary);
+  CHECK_EQ(written->boundary.x, 110.0f);
+  CHECK_EQ(written->boundary.h, 5.0f);
+
+  const ofd::TextObject* missing = object_at<ofd::TextObject>(page, 0, 1);
+  REQUIRE(missing != nullptr);
+  CHECK(!missing->has_boundary);
+
+  const ofd::TextObject* empty = object_at<ofd::TextObject>(page, 0, 2);
+  REQUIRE(empty != nullptr);
+  CHECK(empty->has_boundary);
+  CHECK_EQ(empty->boundary.w, 0.0f);
+}
+
 TEST(content_parses_read_and_char_direction) {
   pugi::xml_document doc;
   const pugi::xml_node root = parse_page_root(

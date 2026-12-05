@@ -948,6 +948,34 @@ TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
   CHECK(second->glyph_ids.empty());
 }
 
+TEST(layout_text_with_no_area_shows_nothing) {
+  // A Boundary is the area the object is displayed in, so a box with no width or no height is an
+  // area with nothing in it. Sample files carry such an object as a trap for readers that place
+  // text by its TextCode alone: its numbers are perfectly good, and the box is what says there is
+  // nowhere to put them.
+  TextObject point = text_object("Boundary 为 0", 0.0f, 2.58f);
+  point.boundary = BBox{15.0f, 191.0f, 0.0f, 0.0f};
+  point.has_boundary = true;
+  TextObject flat = text_object("no height", 15.0f, 200.0f);
+  flat.boundary = BBox{15.0f, 200.0f, 30.0f, 0.0f};
+  flat.has_boundary = true;
+
+  CHECK(layout_objects({point, flat}).items.empty());
+}
+
+TEST(layout_text_without_a_boundary_is_still_shown) {
+  // The attribute is optional, and leaving it out means an origin at the object's own corner --
+  // not an empty area, which is why the two cases are told apart rather than both read as zero.
+  TextObject text = text_object("A", 1.0f, 2.0f);
+  CHECK(!text.has_boundary);
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->origin_x, ofd::mm_to_dip(1.0f));
+}
+
 TEST(layout_ignores_a_glyph_list_that_does_not_match_its_range) {
   // A ligature writes fewer glyphs than characters; such a map cannot be drawn one glyph per
   // character, and a list of a different length would silently shift the run.

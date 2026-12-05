@@ -384,6 +384,12 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
 
 // Appends one glyph run per TextCode of `text`.
 void add_text(const TextObject& text, FontStore& fonts, DisplayList& list) {
+  // The Boundary is the area the object is displayed in, so a box with no width or no height has
+  // nowhere to show the text: the object paints nothing. Its TextCodes are still perfectly good
+  // numbers, which is what makes a document carrying one a test of whether the box was read.
+  if (text.has_boundary && (text.boundary.w <= 0.0f || text.boundary.h <= 0.0f)) {
+    return;
+  }
   const ResolvedFont font = fonts.resolve(text);
   const std::uint32_t color = text_color(text);
   // One ramp per object, however many codes it sets: every run of the object paints the same

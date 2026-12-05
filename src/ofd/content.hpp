@@ -74,6 +74,11 @@ struct TextObject {
   std::string id;
   std::string font_id;
   BBox boundary;
+  // Whether the file wrote `Boundary` at all. The attribute is optional, and its absence means
+  // the text starts at the object's own corner; a written box of no width or no height is the
+  // opposite -- an area with nothing in it, which shows nothing. The two would otherwise arrive
+  // as the same four zeros.
+  bool has_boundary{false};
   float size_mm{3.5f};
   Paint fill;
   int alpha{255};

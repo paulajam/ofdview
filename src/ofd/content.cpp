@@ -407,7 +407,9 @@ TextObject parse_text_object(pugi::xml_node n, const ResourceSet& resources,
   TextObject text;
   text.id = attr_string(n, "ID");
   text.font_id = attr_string(n, "Font");
-  text.boundary = boundary_of(n).value_or(BBox{});
+  const std::optional<BBox> boundary = boundary_of(n);
+  text.has_boundary = boundary.has_value();
+  text.boundary = boundary.value_or(BBox{});
   read_real_attr(n, "Size", text.size_mm);
   text.fill = text_fill(n, object_draw_param(n, resources, inherited), resources);
   // CT_Text's own weight and slant. 600 is where weight stops being regular, which is the
