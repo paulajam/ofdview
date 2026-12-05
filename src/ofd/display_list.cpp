@@ -29,8 +29,9 @@ struct Placement {
   }
 };
 
-void append_glyphs(DisplayList& target, GlyphRunItem run, const Placement& place,
-                   int font_base, int gradient_base) {
+// Moves one run onto the page the caller is appending to, including the indexes it carries into
+// the target's own font and ramp tables.
+void place_run(GlyphRunItem& run, const Placement& place, int font_base, int gradient_base) {
   run.origin_x = place.map_x(run.origin_x);
   run.origin_y = place.map_y(run.origin_y);
   run.size_dip *= place.scale;
@@ -46,6 +47,11 @@ void append_glyphs(DisplayList& target, GlyphRunItem run, const Placement& place
   if (run.gradient >= 0) {
     run.gradient += gradient_base;
   }
+}
+
+void append_glyphs(DisplayList& target, GlyphRunItem run, const Placement& place,
+                   int font_base, int gradient_base) {
+  place_run(run, place, font_base, gradient_base);
   target.items.emplace_back(std::move(run));
 }
 
@@ -88,7 +94,8 @@ void append_image(DisplayList& target, ImageItem image, const Placement& place, 
   target.items.emplace_back(std::move(image));
 }
 
-void append_clip(DisplayList& target, ClipItem clip, const Placement& place) {
+void append_clip(DisplayList& target, ClipItem clip, const Placement& place, int font_base,
+                 int gradient_base) {
   for (PathSeg& seg : clip.segs) {
     // Close carries no coordinates; the other segments carry one point or, for a cubic, its
     // two control points and its end point.
@@ -99,6 +106,11 @@ void append_clip(DisplayList& target, ClipItem clip, const Placement& place) {
       seg.x[index] = place.map_x(seg.x[index]);
       seg.x[index + 1] = place.map_y(seg.x[index + 1]);
     }
+  }
+  // A text area's glyphs are placed like any other run: its origin, size and advances move with the
+  // page it came from.
+  for (GlyphRunItem& run : clip.texts) {
+    place_run(run, place, font_base, gradient_base);
   }
   target.items.emplace_back(std::move(clip));
 }
@@ -130,7 +142,7 @@ void append_transformed(DisplayList& target, const DisplayList& source, float sc
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       append_image(target, *image, place, image_base);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
-      append_clip(target, *clip, place);
+      append_clip(target, *clip, place, font_base, gradient_base);
     } else {
       target.items.emplace_back(ClipPopItem{});
     }

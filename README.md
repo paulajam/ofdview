@@ -260,24 +260,35 @@ These are deliberate for this version, not gaps to be discovered later:
   verified, so a seal on screen says nothing about the document.
 - No editing and no saving of documents, and no print dialog: printing is the host's, from
   the bitmap `ofd_view_render_to_bitmap` exports and the DPI it reports.
-- Vertical writing is what the document says and no more: `ReadDirection="1"` sets one character
-  a row, a size apart down the page, and `CharDirection` turns each character on its row
-  (90/180/270, clockwise) -- so a vertical label, standing upright or lying on its side, reads as
-  the document wrote it. A page laid out the way a typesetter would set it -- punctuation moved
+- Vertical writing is what the document says and no more. `ReadDirection` is 表 47's clockwise
+  angle: 0 reads left to right, 90 one character a row down the page, 180 right to left (the pen
+  steps an em to the left when the document wrote no `DeltaX`) and 270 one a row upwards; `1` is
+  read as the 90 the generators that write it mean. `CharDirection` turns each character on its
+  row (0/90/180/270, clockwise) about its own drawn point, including when the document left the
+  advances to the face. A page laid out the way a typesetter would set it -- punctuation moved
   into the top-right of its cell, ruby, mixed columns -- is not. OFD's column labels -- a
   `TextCode` with `DeltaY` and no `DeltaX` -- are the same machinery, as are the run-length
   `g <count> <value>` forms of `DeltaX` and `DeltaY` that real invoices use.
-- No complex OpenType features (ligatures, kerning) and no colour fonts; an embedded font
-  subset that cannot be used falls back to a system font and is reported as an
-  `OFD_EVENT_ERROR`. Bold and italic are asked for -- a `Weight` of 600 or more, `Italic`, or
-  a font resource's `Bold`/`Italic` -- but the face that answers may be a synthetic one.
+- A `TextCode` is read the way 表 45 and 表 46 write it: an `X` or a `Y` it leaves out is the one
+  the code before it carried, `\` plus four hexadecimal digits is the character they name (and a
+  space is written that way too), and a `DeltaX` of 0 is a glyph on top of the one before it --
+  only an advance the document never wrote is measured from the face.
+- No complex OpenType features beyond what the document names itself (`CGTransform`), and no
+  colour fonts; an embedded font subset that cannot be used falls back to a system font and is
+  reported as an `OFD_EVENT_ERROR`. `Weight` (100..900) is handed to DirectWrite as written, so a
+  family with a Light or Black face answers with it; GDI+ has only regular and bold and takes the
+  600 threshold. `Italic` is asked for, and a family with no italic face is slanted -- DirectWrite
+  as its simulated oblique, GDI+ with its own synthesis. A font resource's `Serif` and
+  `FixedWidth` are what a stand-in is matched against when the family is not installed: a
+  fixed-width amount column falls back to a monospaced face and a serifed title to a serif one.
 - An object's `Clips` are applied: each `ofd:Clip` cuts the object down to its path, several
   of them nest, and a clip path is drawn at its own coordinates, in the object's frame -- the
   `Area`'s `CTM` and then the object's `Boundary` origin place it -- which is what makes a
   square clipped to a circle the circle on a timeline. Both spellings of the area's geometry
-  are read, the standard's `PathObject` and the older bare `Path`. A `Clip` whose area is a
-  `Text`, and the union of several `Area` elements inside one `Clip`, are not: only the first
-  path area of a `Clip` is used.
+  are read, the standard's `PathObject` and the older bare `Path`, and 8.4's rule that a clip is
+  the union of its areas is honoured: every `Area` of a `Clip` adds its contours to one region,
+  and an `Area` written as a `Text` contributes the outline of its glyphs. Several `Clip`
+  elements still nest, which is 8.4's intersection.
 - A `Boundary` places a unit and states how large it is; it does not cut the ink off at its edge,
   although 表 34's wording -- "the unit is clipped where it draws outside the rectangle" -- reads
   that way. Documents write the two cases that make a literal reading wrong. A stroke along a
@@ -294,10 +305,12 @@ These are deliberate for this version, not gaps to be discovered later:
   description of itself.
 - Text is painted by its two CT_Text switches: `Fill="false" Stroke="true"` is a hollow title, its
   letters drawn as the outline `LineWidth` wide in the `StrokeColor` the object or its draw
-  parameter names -- the same pens a path strokes with, and the same glyphs the fill would have
-  drawn, so the outline sits exactly where the solid letters would. Both backends outline the
-  shaped run rather than re-shaping it: Direct2D asks the face for the glyph run's outline, GDI+
-  lays the path out from the family the face was made from.
+  parameter names -- the same pens a path strokes with, dash pattern, caps, joins and miter limit
+  included (表 34), and the same glyphs the fill would have drawn, so the outline sits exactly
+  where the solid letters would. A `StrokeColor` the object leaves out is 表 45's transparent
+  default, so an object that says `Stroke="true"` and names no pen colour anywhere paints nothing.
+  Both backends outline the shaped run rather than re-shaping it: Direct2D asks the face for the
+  glyph run's outline, GDI+ lays the path out from the family the face was made from.
 - A radial ramp is read as its two circles: the start circle the first stop fills and the end circle
   the last, with the cone through them parameterising the space between -- the model a PDF or SVG
   reader uses, and what an eccentric pair (two circles with different centres) means. A concentric
@@ -338,10 +351,12 @@ These are deliberate for this version, not gaps to be discovered later:
 - An image's `Border` and `Substitution`, and a colour space's `Palette` and the
   `Index` that selects a colour from it, are not read. A document that needs one of these paints
   the rest of the object correctly and that detail as its default.
-- `CGTransform` is used when its ranges cover whole `TextCode`s and each range names as many glyphs
-  as it has characters. A ligature (`GlyphCount` below `CodeCount`), or a range that stops inside a
-  code, cannot be mixed with characters the font has to map in one run, so it falls back to the
-  character map -- and to the system face when the subset has no `cmap`. A bare CFF subset (a CFF
+- `CGTransform` is read as 11.4 defines it: each entry counts from the first character of the
+  `TextCode` the schema groups it before (表 48), `CodeCount` and `GlyphCount` default to 1, and a
+  range may name fewer glyphs than characters (a ligature) or more (a decomposed character) --
+  the glyphs carry the advance of the characters they draw. The entries have to cover a code's
+  characters exactly once to be used; a code covered only in part is mapped through the character
+  map instead, and so is a run whose face is not the file it names. A bare CFF subset (a CFF
   table with no sfnt wrapper at all) is not loadable by either backend and is always substituted.
 - One `PublicRes` and one `DocumentRes` document are read; the schema allows any number, and
   a package that splits its resources over several files has the ones after the first
