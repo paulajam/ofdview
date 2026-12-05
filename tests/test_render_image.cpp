@@ -22,7 +22,7 @@ using ofd::ImageItem;
 using ofd::ImageRequest;
 using ofd::test::Bitmap;
 using ofd::test::count_pixels_near;
-using ofd::test::render_device;
+using ofd::test::render_factory;
 using ofd::test::render_display_list;
 
 // What the half transparent grey quadrant looks like once it is composited over the white
@@ -91,7 +91,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_image_placed_at_boundary) {
   // quadrants lands in one corner of the rectangle. The sides of the rectangle are
   // deliberately different, because swapping the two scale factors moves the quadrants --
   // a picture of one colour could not show that.
-  ofd::render::ImageCache cache(render_device());
+  ofd::render::ImageCache cache(render_factory());
   DisplayList list = canvas();
   add_image(list, 10.0f, 10.0f, 40.0f, 20.0f);
 
@@ -129,7 +129,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_image_respects_ctm_rotation) {
   //   (x, y) -> (-y + 80, x)
   // so the 20 x 20 square is painted at (50, 10)-(70, 30), and the quadrants turn with it:
   // the picture's red top left corner ends up in the top right of the painted square.
-  ofd::render::ImageCache cache(render_device());
+  ofd::render::ImageCache cache(render_factory());
   DisplayList list = canvas();
   const float quarter_turn[6] = {0.0f, 1.0f, -1.0f, 0.0f, 80.0f, 0.0f};
   add_image(list, 10.0f, 10.0f, 20.0f, 20.0f, quarter_turn);
@@ -158,7 +158,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_image_unit_square_under_ctm) {
   // destination is mm_to_dip(1) and the CTM scales it. A 5x CTM is an 18.9 DIP square, and
   // the translation places it. The quadrants prove the picture is stretched over exactly
   // that square and not over the page.
-  ofd::render::ImageCache cache(render_device());
+  ofd::render::ImageCache cache(render_factory());
   DisplayList list = canvas();
   const float unit = ofd::mm_to_dip(1.0f);
   const float five = 5.0f;

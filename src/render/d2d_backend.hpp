@@ -19,6 +19,7 @@
 #include "ofd/display_list.hpp"
 #include "render/backend.hpp"
 #include "render/d2d_device.hpp"
+#include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"
 #include "render/font_provider.hpp"
 #include "render/image_cache.hpp"
@@ -81,6 +82,9 @@ class D2dBackend final : public Backend {
   HRESULT make_swap_chain(int width_px, int height_px) noexcept;
   void release_swap_chain() noexcept;
 
+  // The Direct2D and WIC factories, made with the first device and kept across every rebuild:
+  // they are device-independent, so nothing a rebuild throws away was made from them.
+  std::unique_ptr<D2dFactory> factory_;
   // Declared device first, so everything built on it is destroyed before the device it belongs
   // to -- an image bitmap outliving its device is a leak of device memory.
   std::unique_ptr<D2dDevice> device_;

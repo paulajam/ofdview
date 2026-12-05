@@ -8,16 +8,41 @@
 #include <cstdint>
 #include <vector>
 
+#include <d2d1.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
 #include "ofd/display_list.hpp"
 #include "render/backend.hpp"
 
 namespace ofd::render {
 class D2dDevice;
+class D2dFactory;
 class FontProvider;
 class ImageCache;
 }
 
 namespace ofd::test {
+
+// A WIC bitmap with a Software render target over it: the same pair the export path draws
+// through, and the only kind of target a Direct2D 1.0 bitmap can be read back from. The bitmap
+// is held here because the target writes into it -- a target whose bitmap went away has nowhere
+// to put its pixels.
+struct WicTarget {
+  Microsoft::WRL::ComPtr<IWICBitmap> bitmap;
+  Microsoft::WRL::ComPtr<ID2D1RenderTarget> target;
+
+  ID2D1RenderTarget* get() const noexcept { return target.Get(); }
+};
+
+// A `width` by `height` 96-DPI premultiplied BGRA target over a fresh WIC bitmap, made by
+// `factory`. Throws std::runtime_error when either half cannot be made.
+WicTarget make_wic_target(ofd::render::D2dFactory& factory, int width, int height);
+
+// The factory the harness draws with, and the one a test that needs its own ImageCache or target
+// builds them from: a Direct2D bitmap belongs to the target that made it, so a cache and the
+// target it serves have to come from one factory.
+ofd::render::D2dFactory& render_factory();
 
 // The device the harness draws with. Direct2D bitmaps belong to the resource domain of the
 // device that made them, so a test that needs one of its own -- an ImageCache, say -- must

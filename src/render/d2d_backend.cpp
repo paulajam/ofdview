@@ -1,5 +1,7 @@
 #include "render/d2d_backend.hpp"
 
+#include "render/d2d_factory.hpp"
+
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -85,6 +87,9 @@ D2dBackend::D2dBackend(std::unique_ptr<D2dDevice> device) : device_(std::move(de
   if (device_ != nullptr) {
     configure_context(*device_);
   }
+  // The factories are made once and kept: a rebuild throws away the device and everything built
+  // on it, and nothing a caller can see was made from these.
+  factory_ = std::make_unique<D2dFactory>(D2dFactory::create());
   create_render_objects();
 }
 
@@ -121,7 +126,7 @@ void D2dBackend::create_render_objects() {
     throw RenderError("the font provider could not be created");
   }
   fonts_ = std::make_unique<FontProvider>();
-  images_ = std::make_unique<ImageCache>(*device_);
+  images_ = std::make_unique<ImageCache>(*factory_);
   renderer_ = std::make_unique<D2dRenderer>(*device_, fonts_.get(), images_.get());
 }
 
@@ -266,6 +271,11 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
   }
 
   ID2D1DeviceContext* const context = device_->context();
+  // The pictures are cached per target: this frame draws with the ones the context made, and an
+  // export that ran since the last frame left none behind.
+  if (images_ != nullptr) {
+    images_->set_target(context);
+  }
   // One frame: take the current back buffer, bind it as the target, draw, and let both go again
   // before Present(). A flip-model chain must not be presenting while anything still holds the
   // buffer, which is why the target is a local and not a member kept between frames.
@@ -388,7 +398,8 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
   // Puts the context back the way it was found, so an export between paints leaves nothing
   // behind -- target, transform and draw session alike.
   struct Restore {
-    explicit Restore(ID2D1DeviceContext* target_context) : context(target_context) {
+    Restore(ID2D1DeviceContext* target_context, ImageCache* image_cache)
+        : context(target_context), images(image_cache) {
       context->GetTarget(previous_target.GetAddressOf());
       context->GetTransform(&previous_transform);
     }
@@ -400,12 +411,16 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
       }
       context->SetTransform(previous_transform);
       context->SetTarget(previous_target.Get());
+      if (images != nullptr) {
+        images->clear_target();
+      }
     }
     ID2D1DeviceContext* context;
+    ImageCache* images;
     ComPtr<ID2D1Image> previous_target;
     D2D1_MATRIX_3X2_F previous_transform{};
     bool draw_open{false};
-  } restore(context);
+  } restore(device_->context(), images_.get());
 
   try {
     const int width = canvas_pixels(list.width_dip, scale);
@@ -421,6 +436,9 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
           "ID2D1DeviceContext::CreateBitmap(target)");
 
     context->SetTarget(target.Get());
+    if (images_ != nullptr) {
+      images_->set_target(context);
+    }
 
     context->BeginDraw();
     restore.draw_open = true;

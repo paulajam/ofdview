@@ -11,6 +11,7 @@
 #include <string>
 
 #include "render/d2d_device.hpp"
+#include "render/d2d_factory.hpp"
 #include "render/d2d_renderer.hpp"
 #include "render/font_provider.hpp"
 #include "render/image_cache.hpp"
@@ -39,10 +40,10 @@ ofd::render::D2dDevice& harness_device() {
   return device;
 }
 
-// The cache a caller does not bring its own one to. It lives as long as the device, so a
+// The cache a caller does not bring its own one to. It lives as long as the factory, so a
 // page redrawn by one test does not evict another test's images.
 ofd::render::ImageCache& shared_image_cache() {
-  static ofd::render::ImageCache cache(harness_device());
+  static ofd::render::ImageCache cache(render_factory());
   return cache;
 }
 
@@ -78,6 +79,27 @@ D2D1_BITMAP_PROPERTIES1 pixel_properties(D2D1_BITMAP_OPTIONS options) {
 }
 
 }  // namespace
+
+WicTarget make_wic_target(ofd::render::D2dFactory& factory, int width, int height) {
+  WicTarget made;
+  check(factory.wic()->CreateBitmap(static_cast<UINT>(width), static_cast<UINT>(height),
+                                    GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
+                                    made.bitmap.GetAddressOf()),
+        "IWICImagingFactory::CreateBitmap");
+  const D2D1_RENDER_TARGET_PROPERTIES properties = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_DEFAULT,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f,
+      D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+  check(factory.factory()->CreateWicBitmapRenderTarget(made.bitmap.Get(), properties,
+                                                       made.target.GetAddressOf()),
+        "ID2D1Factory::CreateWicBitmapRenderTarget");
+  return made;
+}
+
+ofd::render::D2dFactory& render_factory() {
+  static ofd::render::D2dFactory factory = ofd::render::D2dFactory::create();
+  return factory;
+}
 
 ofd::render::D2dDevice& render_device() { return harness_device(); }
 
@@ -122,11 +144,15 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
   context->BeginDraw();
   context->Clear(D2D1::ColorF(D2D1::ColorF::White));
   context->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, offset_y_dip));
-  ofd::render::D2dRenderer renderer(device, fonts,
-                                   images != nullptr ? images : &shared_image_cache());
+  ofd::render::ImageCache& cache = images != nullptr ? *images : shared_image_cache();
+  // The pictures the harness draws are cached for this target, not for whichever target drew
+  // last: a Direct2D bitmap belongs to the target that made it.
+  cache.set_target(context);
+  ofd::render::D2dRenderer renderer(device, fonts, &cache);
   renderer.draw(list, context, scale);
   check(context->EndDraw(), "ID2D1DeviceContext::EndDraw");
   context->SetTransform(D2D1::Matrix3x2F::Identity());
+  cache.clear_target();
 
   context->SetDpi(previous_dpi.x, previous_dpi.y);
   context->SetTarget(previous_target.Get());

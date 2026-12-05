@@ -8,22 +8,38 @@
 #include <vector>
 
 #include "ofd_fixture.hpp"
-#include "render/d2d_device.hpp"
+#include "pixel.hpp"
+#include "render/d2d_factory.hpp"
 #include "render/image_cache.hpp"
 #include "test_framework.hpp"
 
 namespace {
 
-using ofd::render::D2dDevice;
+using ofd::render::D2dFactory;
 using ofd::render::ImageCache;
 using ofd::test::encode_jpeg_red_8x8;
 using ofd::test::encode_png_red_4x4;
 
-// One device for the whole run: everything in this file draws with it, and creating it
-// costs more than every decode here put together.
-D2dDevice& shared_device() {
-  static D2dDevice device = D2dDevice::create();
-  return device;
+// One factory for the whole run: its WIC factory does every decode here, and creating it costs
+// more than the pictures do.
+D2dFactory& shared_factory() {
+  static D2dFactory factory = D2dFactory::create();
+  return factory;
+}
+
+// One target for the whole run. The cache hands bitmaps out for the target it was told about, so
+// these tests are about decoding and keeping, not about surfaces.
+ofd::test::WicTarget& shared_target() {
+  static ofd::test::WicTarget target = ofd::test::make_wic_target(shared_factory(), 64, 64);
+  return target;
+}
+
+// A cache pointed at the shared target, which is what every case but the target-switching one
+// wants.
+ImageCache make_cache(std::size_t budget_bytes = 64u * 1024u * 1024u) {
+  ImageCache cache(shared_factory(), budget_bytes);
+  cache.set_target(shared_target().get());
+  return cache;
 }
 
 // What one 32bpp bitmap of the given size costs; the cache accounts in these bytes.
@@ -32,8 +48,53 @@ constexpr std::size_t jpeg_bytes = 8u * 8u * 4u;
 
 }  // namespace
 
+// A Direct2D bitmap belongs to the render target that made it, so a cache asked for a picture on
+// one target and then another makes a second bitmap. What a caller needs is that the bitmap it is
+// handed draws on the target it just named -- whatever the old one pointed at, and even if the
+// allocator hands the same address back.
+namespace {
+
+HRESULT draw_bitmap_on(ID2D1RenderTarget* target, ID2D1Bitmap* bitmap) {
+  target->BeginDraw();
+  target->DrawBitmap(bitmap, D2D1::RectF(0.0f, 0.0f, 8.0f, 8.0f));
+  return target->EndDraw();
+}
+
+}  // namespace
+
+TEST_REQUIRES_BACKEND(Direct2D, image_cache_switches_target) {
+  ImageCache cache(shared_factory());
+  const std::vector<std::byte> png = encode_png_red_4x4();
+
+  ofd::test::WicTarget first_target = ofd::test::make_wic_target(shared_factory(), 64, 64);
+  cache.set_target(first_target.get());
+  ID2D1Bitmap* const first = cache.get("img-1", png);
+  REQUIRE(first != nullptr);
+
+  ofd::test::WicTarget second_target = ofd::test::make_wic_target(shared_factory(), 64, 64);
+  cache.set_target(second_target.get());
+  // The encoded bytes are not looked at: only the Direct2D bitmap is made again.
+  ID2D1Bitmap* const second = cache.get("img-1", std::span<const std::byte>{});
+  REQUIRE(second != nullptr);
+
+  // Each one draws on the target it was asked for.
+  CHECK(SUCCEEDED(draw_bitmap_on(first_target.get(), first)));
+  CHECK(SUCCEEDED(draw_bitmap_on(second_target.get(), second)));
+
+  // Back to the first target: what comes back draws there too, so a recycled address can never
+  // hand over a bitmap that belonged to the target before it.
+  cache.set_target(first_target.get());
+  ID2D1Bitmap* const third = cache.get("img-1", std::span<const std::byte>{});
+  REQUIRE(third != nullptr);
+  CHECK(SUCCEEDED(draw_bitmap_on(first_target.get(), third)));
+
+  // A cache with no target has no surface to hand a bitmap to.
+  cache.set_target(nullptr);
+  CHECK(cache.get("img-1", std::span<const std::byte>{}) == nullptr);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, image_cache_decodes_png) {
-  ImageCache cache(shared_device());
+  ImageCache cache = make_cache();
   const std::vector<std::byte> png = encode_png_red_4x4();
 
   ID2D1Bitmap* const bitmap = cache.get("img-1", png);
@@ -47,7 +108,7 @@ TEST_REQUIRES_BACKEND(Direct2D, image_cache_decodes_png) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, image_cache_decodes_jpeg) {
-  ImageCache cache(shared_device());
+  ImageCache cache = make_cache();
   const std::vector<std::byte> jpeg = encode_jpeg_red_8x8();
 
   ID2D1Bitmap* const bitmap = cache.get("img-1", jpeg);
@@ -59,7 +120,7 @@ TEST_REQUIRES_BACKEND(Direct2D, image_cache_decodes_jpeg) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, image_cache_hits_do_not_redecode) {
-  ImageCache cache(shared_device());
+  ImageCache cache = make_cache();
   const std::vector<std::byte> png = encode_png_red_4x4();
 
   ID2D1Bitmap* const first = cache.get("img-1", png);
@@ -81,7 +142,7 @@ TEST_REQUIRES_BACKEND(Direct2D, image_cache_hits_do_not_redecode) {
 TEST_REQUIRES_BACKEND(Direct2D, image_cache_evicts_over_budget) {
   // The cap is soft: the entry a caller is about to draw is never the one thrown away, so a
   // budget smaller than one image still draws that image, and only the older entries go.
-  ImageCache cache(shared_device(), 1);
+  ImageCache cache = make_cache(1);
   const std::vector<std::byte> png = encode_png_red_4x4();
   REQUIRE(cache.get("img-1", png) != nullptr);
   CHECK_EQ(cache.used_bytes(), png_bytes);
@@ -100,7 +161,7 @@ TEST_REQUIRES_BACKEND(Direct2D, image_cache_evicts_over_budget) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, image_cache_invalid_bytes_returns_null) {
-  ImageCache cache(shared_device());
+  ImageCache cache = make_cache();
 
   // Bytes that are not an image at all are a miss, not a throw: a page whose image file is
   // damaged still draws everything else.
