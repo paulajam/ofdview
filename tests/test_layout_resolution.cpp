@@ -2322,6 +2322,7 @@ TEST(resolution_composite_resource_cycle_stays_bounded) {
       resources);
 
   REQUIRE(list.items.size() == static_cast<std::size_t>(ofd::kMaxContainerDepth));
+  CHECK_EQ(ofd::kMaxContainerDepth, 64);
   for (std::size_t index = 0; index < list.items.size(); ++index) {
     CHECK(path_at(list, index) != nullptr);
   }

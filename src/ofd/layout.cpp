@@ -2,7 +2,6 @@
 #include "ofd/layout_internal.hpp"
 
 #include <optional>
-#include <utility>
 
 #include "ofd/display_list.hpp"
 #include "ofd/schema/page.hpp"

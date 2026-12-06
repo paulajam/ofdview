@@ -39,8 +39,8 @@ Non-goals:
 - No new rendering features: patterns, Gouraud shading, a picture's `Border`, actions
   and annotations stay unrendered, as today.
 - Presence bits and editor round-tripping: still deferred.
-- No change to what a page looks like, except the two differences listed under
-  *Behaviour: preserved, and two deliberate differences*.
+- No change to what a page looks like, except the three differences listed under
+  *Behaviour: preserved, and three deliberate differences*.
 
 ## Approaches
 
@@ -101,7 +101,7 @@ class PagePainter {
   void paint_image(const schema::ImageObject&, const Frame&, const DrawParamRes*);
   void paint_composite(const schema::CompositeObject&, const Frame&, const DrawParamRes*,
                        int depth);
-  void push_clips(const std::vector<schema::CT_Clip>&, const Frame&);
+  void paint_clip(const schema::CT_Clip&, const Frame&);
 
   FontStore fonts_;
   ImageStore images_;
@@ -123,7 +123,7 @@ image or an entry it cannot resolve degrades that item only.
 | `read_direction_of`, `char_direction_of` | `layout_text.cpp`: the same normalisation, private helpers |
 | `PenStyle`, `inherited_pen`, `pen_of`, `draw_param_paint`, `object_draw_param` | `layout_paint.cpp`: `ResolvedPen` |
 | `paint_of`, the `paint_from_color` calls | `layout_paint.cpp`; `paint.hpp` unchanged |
-| `clip_text_of`, `clips_of` | `layout_paint.cpp`: `ResolvedClip`, consumed by `clip_area_item` |
+| `clip_text_of`, `clips_of` | `layout_paint.cpp`: `clip_area_item` builds one area, `paint_clip` unions the areas of one `Clip` into one item |
 | `text_object_of` | `layout_text.cpp` (`paint_text` reads `schema::TextObject` directly) |
 | `path_object_of` | `layout_path.cpp` |
 | `image_object_of` | `layout_image.cpp` |
@@ -149,7 +149,9 @@ the ones that must survive verbatim:
 - a clip area written as text is the exception: today it reaches the renderer with its
   raw `size`, `hscale` and directions (a text clip with no `Size` is a zero-size region),
   and it keeps doing so. The asymmetry is preserved deliberately and looks like a bug
-  worth a separate fix, not a side effect of this one.
+  worth a separate fix, not a side effect of this one. Its glyph runs carry the area's own
+  `Fill`/`Stroke`/`Alpha` as they always did, and no renderer reads them: the runs are a
+  region, never ink.
 - `Layer::clip` is `schema::Layer::block_boundary`; `Layer::type` is `paint_order_of`.
 
 ### `LayoutInput`
@@ -177,11 +179,21 @@ The page area follows 表 12 and today's `inherit_page_area`: the page's own `Ar
 with a width and no height supplies the width only), else `PageInfo`. Slot order is for
 painting, not for the area.
 
-### Behaviour: preserved, and two deliberate differences
+### Behaviour: preserved, and three deliberate differences
+
+The clip rule is preserved, and it is not one of the differences: 8.4 makes the areas of one
+`ofd:Clip` one region, so every area of a clip reaches the display list in the one `ClipItem` the
+clip pushes, its contours filled by one winding rule -- the union, unless the areas agreed on
+`Rule="Even-Odd"`. An item per `Clip/Area` would make the renderers intersect the nested clips
+instead, and a clip whose two areas do not overlap would cut the object away entirely.
 
 1. `ContentError` becomes `SchemaError`. `schema::parse_page` already rejects a wrong
-   root with `SchemaError`; `ofdview_api.cpp` gains that catch so a bad page still maps to
-   `OFD_E_PARSE_FAILED`, and the three wrong-root tests move to `test_schema_page.cpp`.
+   root with `SchemaError`, and `ofdview_api.cpp` gains that catch for the roots a load reads
+   in one go (a bad `Resource.xml` still maps to `OFD_E_PARSE_FAILED`). A page's content is
+   parsed lazily, when the page is laid out, and `relayout` lets a page it cannot read cost only
+   the fallback size: a bad page therefore leaves `open` returning `OFD_OK` and reports
+   `OFD_E_RENDER_FAILED` at the render. The three wrong-root tests move to
+   `test_schema_page.cpp`.
 2. `view.cpp`'s template loop no longer merges template pages into `PageContent
    templates[3]`. The `slot.width_mm`/`height_mm` lines it held were dead: `layout_page`
    never read a template's size. They go.

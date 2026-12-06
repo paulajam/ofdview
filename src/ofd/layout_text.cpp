@@ -566,11 +566,27 @@ void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const Reso
   const float row_step = read_direction == 270 ? -size_dip : size_dip;
   const int turn = norm.char_direction;
 
+  // Designated, not positional: three references, three `std::uint32_t` and several `float` fields
+  // side by side would let a swap compile silently.
   const TextShared shared{
-      text,     frame,      pen,        font,           color,          gradient,
-      stroke_gradient,     stroke_color,            ctm,            scale,
-      size_dip, norm.hscale,           row_step,   vertical,       turn,
-      read_direction,      fill_on,    stroke_on,
+      .text = text,
+      .frame = frame,
+      .pen = pen,
+      .font = font,
+      .color = color,
+      .gradient = gradient,
+      .stroke_gradient = stroke_gradient,
+      .stroke_color = stroke_color,
+      .ctm = ctm,
+      .scale = scale,
+      .size_dip = size_dip,
+      .hscale = norm.hscale,
+      .row_step = row_step,
+      .vertical = vertical,
+      .turn = turn,
+      .read_direction = read_direction,
+      .fill_on = fill_on,
+      .stroke_on = stroke_on,
   };
 
   // Each code answers to the `CGTransform` entries the schema groups before it, whose positions
