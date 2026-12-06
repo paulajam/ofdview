@@ -38,7 +38,8 @@ add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
                              src/ofd/content.cpp src/ofd/color.cpp src/ofd/paint.cpp
                              src/ofd/path_data.cpp
-                             src/ofd/layout.cpp src/ofd/display_list.cpp
+                             src/ofd/layout.cpp src/ofd/layout_text.cpp
+                             src/ofd/display_list.cpp
                              src/ofd/signature.cpp src/render/backend.cpp
                              src/render/d2d_factory.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp

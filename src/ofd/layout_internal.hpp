@@ -4,12 +4,18 @@
 // draws needs the same two stores -- each embedded font resolved once per package entry and each
 // image file read once per page -- and the same display list to append to. Held on one object,
 // an object painter can move into a file of its own and still reach them; layout.hpp describes
-// what the pass as a whole reads and produces.
+// what the pass as a whole reads and produces. The helpers both layout files call -- the frame
+// arithmetic and the paint word an object fills or strokes with -- are here for the same reason:
+// one spelling of each, whichever file reaches for it.
 
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ofd/content.hpp"
@@ -24,6 +30,36 @@ namespace ofd {
 // composes again -- three nested turns of 120 degrees come back to the identity, which is exactly
 // what a sample checks.
 using Frame = Matrix;
+
+inline float transform_x(const Matrix& m, float x, float y) { return m.a * x + m.c * y + m.e; }
+
+inline float transform_y(const Matrix& m, float x, float y) { return m.b * x + m.d * y + m.f; }
+
+// The uniform scale a CTM applies to text: the square root of its determinant, which
+// halves for a 0.5 scale and stays 1 for a rotation. A degenerate matrix scales the run
+// to nothing, which is what such a matrix means.
+inline float ctm_scale(const Matrix& m) { return std::sqrt(std::abs(m.a * m.d - m.b * m.c)); }
+
+// `outer` applied to what `inner` produces, both in millimetres.
+inline Frame compose(const Frame& outer, const Frame& inner) {
+  Frame out;
+  out.a = outer.a * inner.a + outer.c * inner.b;
+  out.b = outer.b * inner.a + outer.d * inner.b;
+  out.c = outer.a * inner.c + outer.c * inner.d;
+  out.d = outer.b * inner.c + outer.d * inner.d;
+  out.e = outer.a * inner.e + outer.c * inner.f + outer.e;
+  out.f = outer.b * inner.e + outer.d * inner.f + outer.f;
+  return out;
+}
+
+// One object's own placement in its container: page = Boundary origin + CTM(local), which is the
+// composition a path, a text code and a picture all use.
+inline Frame object_frame(const BBox& boundary, const std::optional<Matrix>& ctm) {
+  Frame frame = ctm.value_or(Matrix{});
+  frame.e += boundary.x;
+  frame.f += boundary.y;
+  return frame;
+}
 
 // What a text object's Font reference resolved to: the family the renderer may find
 // system-wide, and the index of the loaded embedded file (-1 when there is none).
@@ -154,6 +190,26 @@ const std::vector<ClipArea>& object_clips(const ContentObject& object);
 const BBox& object_boundary(const ContentObject& object);
 std::optional<Matrix> object_ctm(const ContentObject& object);
 bool object_has_boundary(const ContentObject& object);
+
+// A unit's `Alpha` attribute (表 34) multiplied into a paint's own opacity, in BGRA: what a path
+// fills or strokes with, what an image's opacity reads, and what a text object's outline is
+// coloured with.
+std::uint32_t paint_word(const Paint& paint, int alpha);
+// The same `Alpha` as the 0..1 opacity an item carries.
+float object_opacity(int alpha);
+
+// One `DashPattern` string as dash and gap lengths in DIP: a text object's outline is dashed with
+// the same pen a path is, so both read it here.
+std::vector<float> dash_lengths(std::string_view pattern);
+
+// The ramp one paint carries, appended to the list as a GradientItem; -1 when the paint is only a
+// colour.
+int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha,
+                 const Frame& frame);
+
+// Appends one glyph run per TextCode of `text`. It takes the list it writes to because a clip
+// area's text is laid out into a list of its own, so its glyph outlines never reach the page's.
+void add_text_runs(const TextObject& text, FontStore& fonts, DisplayList& list, const Frame& frame);
 
 // One page's layout pass. What every object on the page shares -- the fonts resolved so far, the
 // images collected so far, the display list being written -- it keeps on itself, so that object
