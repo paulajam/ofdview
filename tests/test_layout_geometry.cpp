@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -9,41 +10,36 @@
 #include <variant>
 #include <vector>
 
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
 #include "ofd/resources.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
+#include "schema_objects.hpp"
 #include "test_framework.hpp"
 
 using ofd::BBox;
 using ofd::ClipItem;
 using ofd::ClipPopItem;
-using ofd::Color;
-using ofd::ContentObject;
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
 using ofd::ImageItem;
-using ofd::ImageObject;
-using ofd::Layer;
 using ofd::LayoutInput;
 using ofd::Matrix;
-using ofd::PageContent;
 using ofd::PathItem;
-using ofd::PathObject;
 using ofd::PathSeg;
-using ofd::TextCode;
-using ofd::TextObject;
+using ofd::schema::ImageObject;
+using ofd::schema::Layer;
+using ofd::schema::PageObject;
+using ofd::schema::PathObject;
+using ofd::schema::TextObject;
 
 namespace {
 
 // One page of 210 x 297 mm holding `layers`, laid out with no resource tables.
 DisplayList layout_layers(std::vector<Layer> layers) {
-  PageContent page;
-  page.width_mm = 210.0f;
-  page.height_mm = 297.0f;
-  page.layers = std::move(layers);
+  const ofd::schema::Page page = test::page_of(std::move(layers));
 
   LayoutInput in;
   in.content = &page;
@@ -51,31 +47,36 @@ DisplayList layout_layers(std::vector<Layer> layers) {
 }
 
 // One page holding a single layer, with `clip` as its PageBlock boundary.
-DisplayList layout_objects(std::vector<ContentObject> objects,
+DisplayList layout_objects(std::vector<PageObject> objects,
                            std::optional<BBox> clip = std::nullopt) {
-  return layout_layers({Layer{std::move(objects), clip}});
+  Layer layer = test::layer_of(std::move(objects));
+  layer.block_boundary = clip;
+  return layout_layers({std::move(layer)});
 }
 
+// A path with `data` and a 1 mm pen, painting what 表 35 defaults to: the stroke.
 PathObject path_object(std::string data) {
-  PathObject path;
-  path.data = std::move(data);
-  path.line_width_mm = 1.0f;
+  PathObject path = test::path_of(data);
+  path.line_width = 1.0f;
   return path;
 }
 
+// A text object at 4 mm with one TextCode at `x`, `y`.
 TextObject text_object(std::string text, float x, float y) {
-  TextObject object;
-  object.size_mm = 4.0f;
-  object.codes.push_back(TextCode{std::move(text), x, y});
+  TextObject object = test::text_of();
+  object.size = 4.0f;
+  ofd::schema::CT_TextCode code;
+  code.text = std::move(text);
+  code.x = x;
+  code.y = y;
+  object.codes.push_back(std::move(code));
   return object;
 }
 
-Color rgb(float red, float green, float blue) {
-  Color color;
-  color.kind = Color::Kind::Rgb;
-  color.c[0] = red;
-  color.c[1] = green;
-  color.c[2] = blue;
+// One document colour on the 0..1 scale a synthetic page writes its components in.
+ofd::schema::CT_Color rgb(float red, float green, float blue) {
+  ofd::schema::CT_Color color;
+  color.value = std::vector<float>{red, green, blue};
   return color;
 }
 
@@ -85,14 +86,27 @@ bool near(float actual, float expected) {
   return std::fabs(static_cast<double>(actual) - static_cast<double>(expected)) <= 1e-3;
 }
 
-// A clip region with one path area, spelled the way the model holds it.
-ofd::ClipArea clip_area_of(std::string data, BBox boundary = BBox{}) {
-  ofd::ClipArea clip;
-  ofd::ClipArea::Area area;
-  area.data = std::move(data);
-  area.boundary = boundary;
-  clip.paths.push_back(std::move(area));
-  return clip;
+// One `ofd:Clip` with a single path area, spelled the way the schema holds it.
+ofd::schema::CT_Clip clip_of(std::string data, BBox boundary = BBox{}) {
+  ofd::schema::ClipArea area;
+  PathObject path = test::path_of(data);
+  path.boundary = boundary;
+  area.content = std::move(path);
+  return ofd::schema::CT_Clip{{std::move(area)}};
+}
+
+// One axial ramp between two document colours, from (x0, y0) to (x1, y1) in the object's own
+// millimetres, as a fill colour.
+ofd::schema::CT_Color axial_fill(float x0, float y0, float x1, float y1,
+                                 std::string_view start, std::string_view end) {
+  ofd::schema::CT_AxialShd ramp;
+  ramp.start_point = ofd::Pos{x0, y0};
+  ramp.end_point = ofd::Pos{x1, y1};
+  ramp.stops.push_back(ofd::schema::GradientStop{0.0f, test::color_of(start)});
+  ramp.stops.push_back(ofd::schema::GradientStop{1.0f, test::color_of(end)});
+  ofd::schema::CT_Color fill = test::color_of(start);
+  fill.axial = ramp;
+  return fill;
 }
 
 }  // namespace
@@ -100,10 +114,8 @@ ofd::ClipArea clip_area_of(std::string data, BBox boundary = BBox{}) {
 TEST(layout_path_gradient_index_points_at_its_ramp) {
   PathObject path = path_object("M 0 0 L 10 0 L 10 10 Z");
   path.boundary = BBox{20.0f, 30.0f, 40.0f, 40.0f};
-  ofd::Gradient gradient;
-  gradient.stops.push_back(ofd::GradientStop{0.0f, rgb(1.0f, 0.0f, 0.0f)});
-  gradient.stops.push_back(ofd::GradientStop{1.0f, rgb(0.0f, 1.0f, 0.0f)});
-  path.fill = ofd::Paint{gradient.stops.front().color, gradient};
+  path.fill = true;
+  path.fill_color = axial_fill(0.0f, 0.0f, 10.0f, 0.0f, "255 0 0", "0 255 0");
 
   const DisplayList list = layout_objects({path});
   REQUIRE(list.gradients.size() == std::size_t{1});
@@ -122,18 +134,17 @@ TEST(layout_path_gradient_index_points_at_its_ramp) {
 TEST(layout_object_clips_bracket_the_object) {
   PathObject square = path_object("M 0 0 L 10.722 0 L 10.722 7.803 L 0 7.803");
   square.boundary = BBox{296.2176f, 94.7014f, 3.7825f, 2.7527f};
-  ofd::ClipArea clip;
-  ofd::ClipArea::Area area;
-  area.data = "M 0 7.803 L 10.722 3.902 L 0 0 C";
-  area.boundary = BBox{0.0f, 0.0f, 10.722f, 7.803f};
+  ofd::schema::ClipArea area;
+  PathObject clip_path = test::path_of("M 0 7.803 L 10.722 3.902 L 0 0 C");
+  clip_path.boundary = BBox{0.0f, 0.0f, 10.722f, 7.803f};
   ofd::Matrix area_ctm;
   area_ctm.a = 0.3528f;
   area_ctm.d = 0.3528f;
-  area.area_ctm = area_ctm;
-  clip.paths.push_back(area);
-  square.clips.push_back(clip);
+  area.ctm = area_ctm;
+  area.content = std::move(clip_path);
+  square.clips.push_back(ofd::schema::CT_Clip{{std::move(area)}});
 
-  const DisplayList list = layout_objects({ContentObject{square}});
+  const DisplayList list = layout_objects({square});
   REQUIRE(list.items.size() == std::size_t{3});
   const ClipItem* push = std::get_if<ClipItem>(&list.items[0]);
   REQUIRE(push != nullptr);
@@ -152,10 +163,10 @@ TEST(layout_object_clips_bracket_the_object) {
 // Two `ofd:Clip` elements restrict the object twice, so they nest: push, push, paint, pop, pop.
 TEST(layout_two_object_clips_nest) {
   PathObject square = path_object("M 0 0 L 10 0 L 10 10 L 0 10");
-  square.clips = {clip_area_of("M 0 0 L 10 0 L 10 10 L 0 10", BBox{0.0f, 0.0f, 10.0f, 10.0f}),
-                  clip_area_of("M 0 0 L 5 0 L 5 5 L 0 5", BBox{0.0f, 0.0f, 5.0f, 5.0f})};
+  square.clips = {clip_of("M 0 0 L 10 0 L 10 10 L 0 10", BBox{0.0f, 0.0f, 10.0f, 10.0f}),
+                  clip_of("M 0 0 L 5 0 L 5 5 L 0 5", BBox{0.0f, 0.0f, 5.0f, 5.0f})};
 
-  const DisplayList list = layout_objects({ContentObject{square}});
+  const DisplayList list = layout_objects({square});
   REQUIRE(list.items.size() == std::size_t{5});
   CHECK(std::holds_alternative<ClipItem>(list.items[0]));
   CHECK(std::holds_alternative<ClipItem>(list.items[1]));
@@ -166,8 +177,9 @@ TEST(layout_two_object_clips_nest) {
 
 TEST(layout_path_object_uses_line_width_and_colors) {
   PathObject path = path_object("M 0 0 L 10 0");
-  path.line_width_mm = 2.0f;
-  path.stroke = ofd::Paint{rgb(1.0f, 0.0f, 0.0f), std::nullopt};
+  path.line_width = 2.0f;
+  path.stroke = true;
+  path.stroke_color = rgb(1.0f, 0.0f, 0.0f);
   path.cap = ofd::CapStyle::Round;
   path.join = ofd::JoinStyle::Round;
 
@@ -193,15 +205,12 @@ TEST(layout_path_object_uses_line_width_and_colors) {
   CHECK_EQ(item->transform[4], 0.0f);
   CHECK_EQ(item->transform[5], 0.0f);
 
-  // A colour out of range still lands on a legal word (Review Focus 2).
+  // A colour written the way a document writes one -- four components are CMYK -- reaches the
+  // item as the red they name. A component out of range is to_bgra's own clamp, which
+  // test_color.cpp pins.
   PathObject wild = path_object("M 0 0 L 1 1");
-  Color cmyk;
-  cmyk.kind = Color::Kind::Cmyk;
-  cmyk.c[0] = -1e9f;
-  cmyk.c[1] = 5.0f;
-  cmyk.c[2] = 2.0f;
-  cmyk.c[3] = 0.0f;
-  wild.fill = ofd::Paint{cmyk, std::nullopt};
+  wild.fill = true;
+  wild.fill_color = test::color_of("0 255 255 0");
 
   const DisplayList clamped = layout_objects({wild});
   REQUIRE(clamped.items.size() == std::size_t{1});
@@ -215,8 +224,10 @@ TEST(layout_path_object_uses_line_width_and_colors) {
 
 TEST(layout_path_fill_and_stroke_both) {
   PathObject path = path_object("M 0 0 L 10 10");
-  path.fill = ofd::Paint{rgb(0.0f, 1.0f, 0.0f), std::nullopt};
-  path.stroke = ofd::Paint{rgb(0.0f, 0.0f, 1.0f), std::nullopt};
+  path.fill = true;
+  path.fill_color = rgb(0.0f, 1.0f, 0.0f);
+  path.stroke = true;
+  path.stroke_color = rgb(0.0f, 0.0f, 1.0f);
 
   const DisplayList list = layout_objects({path});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -226,8 +237,11 @@ TEST(layout_path_fill_and_stroke_both) {
   REQUIRE(item->stroke.has_value());
   CHECK_EQ(*item->fill, 0xFF00FF00u);
   CHECK_EQ(*item->stroke, 0xFF0000FFu);
-  // An object that paints neither still draws nothing.
-  const DisplayList bare = layout_objects({path_object("M 0 0 L 1 0")});
+  // An object that paints neither still draws nothing: 表 35's `Stroke` default is what a path has
+  // to turn off to paint nothing at all.
+  PathObject plain = path_object("M 0 0 L 1 0");
+  plain.stroke = false;
+  const DisplayList bare = layout_objects({plain});
   REQUIRE(bare.items.size() == std::size_t{1});
   const PathItem* bare_item = std::get_if<PathItem>(&bare.items[0]);
   REQUIRE(bare_item != nullptr);
@@ -237,12 +251,11 @@ TEST(layout_path_fill_and_stroke_both) {
 
 TEST(layout_even_odd_rule_reaches_the_path_item) {
   PathObject even_odd = path_object("M 0 0 L 1 0 L 1 1 Z M 0.2 0.2 L 0.8 0.2 L 0.8 0.8 Z");
-  even_odd.even_odd = true;
+  even_odd.rule = ofd::schema::FillRule::EvenOdd;
   PathObject non_zero = path_object("M 0 0 L 1 0 L 1 1 Z");
-  non_zero.even_odd = false;
+  non_zero.rule = ofd::schema::FillRule::NonZero;
 
-  const DisplayList list =
-      layout_objects({ContentObject{even_odd}, ContentObject{non_zero}});
+  const DisplayList list = layout_objects({even_odd, non_zero});
   REQUIRE(list.items.size() == std::size_t{2});
 
   const PathItem* first = std::get_if<PathItem>(&list.items[0]);
@@ -259,11 +272,12 @@ TEST(layout_colour_alpha_reaches_the_paint_word) {
   // renderer draws with: a stroke at alpha 0 packs to a word with no alpha in it, so the
   // renderer paints nothing.
   PathObject faded = path_object("M 0 0 L 1 1");
-  Color stroke = rgb(1.0f, 0.0f, 0.0f);
-  stroke.alpha = 0.0f;
-  faded.stroke = stroke;
+  ofd::schema::CT_Color stroke = rgb(1.0f, 0.0f, 0.0f);
+  stroke.alpha = 0;
+  faded.stroke = true;
+  faded.stroke_color = stroke;
 
-  const DisplayList list = layout_objects({ContentObject{faded}});
+  const DisplayList list = layout_objects({faded});
   REQUIRE(list.items.size() == std::size_t{1});
   const PathItem* item = std::get_if<PathItem>(&list.items[0]);
   REQUIRE(item != nullptr);
@@ -275,7 +289,7 @@ TEST(layout_colour_alpha_reaches_the_paint_word) {
 TEST(layout_path_dash_pattern_converted) {
   // DashPattern is a list of millimetre lengths; the display list holds DIP.
   PathObject dashed = path_object("M 0 0 L 10 0");
-  dashed.dash_pattern = "1 2";
+  dashed.dash_pattern = std::vector<float>{1.0f, 2.0f};
   const DisplayList list = layout_objects({dashed});
   REQUIRE(list.items.size() == std::size_t{1});
   const PathItem* item = std::get_if<PathItem>(&list.items[0]);
@@ -352,10 +366,7 @@ TEST(layout_image_request_carries_resource_bytes) {
   missing.resource_id = "13";
   missing.boundary = BBox{5.0f, 5.0f, 5.0f, 5.0f};
 
-  PageContent page;
-  page.width_mm = 210.0f;
-  page.height_mm = 297.0f;
-  page.layers.push_back(Layer{{image, repeat, missing}, std::nullopt});
+  const ofd::schema::Page page = test::page_of({image, repeat, missing});
   in.content = &page;
   const DisplayList list = ofd::layout_page(in);
 
@@ -403,12 +414,10 @@ TEST(layout_clip_from_pageblock_boundary) {
 TEST(layout_clip_pairs_per_layer) {
   // Layers are flattened from their page blocks, so each one that carries a boundary
   // emits its own pair, in document order.
-  Layer first;
-  first.objects.push_back(path_object("M 0 0 L 1 0"));
-  first.clip = BBox{0.0f, 0.0f, 10.0f, 10.0f};
-  Layer second;
-  second.objects.push_back(path_object("M 0 0 L 1 0"));
-  second.clip = BBox{20.0f, 20.0f, 10.0f, 10.0f};
+  Layer first = test::layer_of({path_object("M 0 0 L 1 0")});
+  first.block_boundary = BBox{0.0f, 0.0f, 10.0f, 10.0f};
+  Layer second = test::layer_of({path_object("M 0 0 L 1 0")});
+  second.block_boundary = BBox{20.0f, 20.0f, 10.0f, 10.0f};
 
   const DisplayList list = layout_layers({first, second});
   REQUIRE(list.items.size() == std::size_t{6});
@@ -599,12 +608,12 @@ TEST(layout_text_ctm_residual_rotation_recorded) {
 TEST(layout_objects_keep_source_order) {
   TextObject text = text_object("A", 1.0f, 2.0f);
   PathObject first_path = path_object("M 0 0 L 5 5");
-  first_path.line_width_mm = 3.0f;
+  first_path.line_width = 3.0f;
   ImageObject image;
   image.resource_id = "20";
   image.boundary = BBox{1.0f, 2.0f, 3.0f, 4.0f};
   PathObject second_path = path_object("M 5 5 L 9 9");
-  second_path.line_width_mm = 4.0f;
+  second_path.line_width = 4.0f;
 
   const DisplayList list = layout_objects({text, first_path, image, second_path});
   REQUIRE(list.items.size() == std::size_t{4});
@@ -678,7 +687,7 @@ TEST(layout_object_clip_keeps_the_path_as_written) {
   // plain rectangle.
   PathObject object = path_object("M 0 0 L 80 0 L 80 34 L 0 34 C");
   object.boundary = BBox{15.0f, 162.0f, 80.0f, 34.0f};
-  object.clips.push_back(clip_area_of(
+  object.clips.push_back(clip_of(
       "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C",
       BBox{0.0f, 0.0f, 80.0f, 34.0f}));
 
@@ -698,7 +707,7 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
   // a clip pair around the object it was written on, or the object paints whole.
   PathObject object = path_object("M 0 0 L 80 0 L 80 34 L 0 34 C");
   object.boundary = BBox{15.0f, 162.0f, 80.0f, 34.0f};
-  object.clips.push_back(clip_area_of(
+  object.clips.push_back(clip_of(
       "M 40 3 B 51.8 3 61.6 10.5 61.6 17 B 61.6 23.5 51.8 31 40 31 C",
       BBox{0.0f, 0.0f, 80.0f, 34.0f}));
 
@@ -715,12 +724,12 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
 // and none of them advances to the right. The row offsets are what the font provider folds into
 // per-glyph offsets, so the run stays a single item.
 TEST(layout_vertical_text_stacks_one_character_per_row) {
-  TextObject text;
-  text.font_id = "10";
+  TextObject text = test::text_of();
+  text.font = "10";
   text.boundary = BBox{14.0f, 80.0f, 4.2f, 22.0f};
-  text.size_mm = 3.6f;
+  text.size = 3.6f;
   text.read_direction = 90;
-  TextCode code;
+  ofd::schema::CT_TextCode code;
   code.text = "竖排文字";
   code.x = 0.0f;
   code.y = 3.1f;
@@ -747,12 +756,12 @@ TEST(layout_vertical_text_stacks_one_character_per_row) {
 // `ReadDirection="270"` is 表 47's other vertical direction: one character a row, a size apart,
 // but each row sits above the one before it, so the column reads from the bottom up.
 TEST(layout_vertical_text_read_upwards_stacks_rows_up) {
-  TextObject text;
-  text.font_id = "10";
+  TextObject text = test::text_of();
+  text.font = "10";
   text.boundary = BBox{14.0f, 80.0f, 4.2f, 22.0f};
-  text.size_mm = 3.6f;
+  text.size = 3.6f;
   text.read_direction = 270;
-  TextCode code;
+  ofd::schema::CT_TextCode code;
   code.text = "竖排文字";
   code.x = 0.0f;
   code.y = 30.0f;
@@ -774,11 +783,11 @@ TEST(layout_vertical_text_read_upwards_stacks_rows_up) {
 // what changes is that the pen walks leftwards, which is what the document's own DeltaX says when
 // it writes one and what the em supplies when it leaves the advances to the reader.
 TEST(layout_read_direction_180_advances_leftwards) {
-  TextObject text;
-  text.font_id = "10";
-  text.size_mm = 3.6f;
+  TextObject text = test::text_of();
+  text.font = "10";
+  text.size = 3.6f;
   text.read_direction = 180;
-  text.codes.push_back(TextCode{"\xE5\x8F\xB3\xE5\x90\x91", 30.0f, 3.1f});
+  text.codes.push_back(ofd::schema::CT_TextCode{"\xE5\x8F\xB3\xE5\x90\x91", 30.0f, 3.1f});
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -796,13 +805,13 @@ TEST(layout_read_direction_180_advances_leftwards) {
 // right. A run carries one transform for all of its glyphs, so each turned character is a run of
 // its own, placed where its row put it.
 TEST(layout_char_direction_turns_each_character_on_its_row) {
-  TextObject text;
-  text.font_id = "10";
+  TextObject text = test::text_of();
+  text.font = "10";
   text.boundary = BBox{40.0f, 80.0f, 4.2f, 22.0f};
-  text.size_mm = 3.6f;
+  text.size = 3.6f;
   text.read_direction = 90;
   text.char_direction = 90;
-  TextCode code;
+  ofd::schema::CT_TextCode code;
   code.text = "竖排文字";
   code.x = 0.0f;
   code.y = 3.1f;
@@ -852,21 +861,21 @@ TEST(layout_hollow_text_carries_its_pen_through) {
   // The run says how it is painted as well as what it says: the pen's colour and width travel with
   // it, and `Fill="false"` keeps the fill from painting on top of the hollow letters.
   TextObject text = text_object("HOLLOW", 0.0f, 2.0f);
-  text.size_mm = 9.0f;
+  text.size = 9.0f;
   text.boundary = BBox{14.0f, 116.0f, 129.0f, 12.0f};
   text.has_boundary = true;
-  text.fill_on = false;
-  text.stroke_on = true;
-  text.line_width_mm = 0.35f;
-  text.stroke = ofd::Paint{rgb(0.0f, 0.0f, 0.0f)};
+  text.fill = false;
+  text.stroke = true;
+  text.line_width = 0.35f;
+  text.stroke_color = rgb(0.0f, 0.0f, 0.0f);
   // 表 34's pen, which a text object strokes with exactly as a path does: a dashed outline in
   // round-capped, beveled segments. The lengths travel in the run's own page DIP, so the CTM that
   // scaled the width scaled them too.
   text.cap = ofd::CapStyle::Round;
   text.join = ofd::JoinStyle::Bevel;
   text.miter_limit = 2.5f;
-  text.dash_pattern = "1 2";
-  text.dash_offset_mm = 0.5f;
+  text.dash_pattern = std::vector<float>{1.0f, 2.0f};
+  text.dash_offset = 0.5f;
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -889,17 +898,14 @@ TEST(layout_image_mask_becomes_a_request_of_its_own) {
   // picture -- a second request -- and the renderer decides where each pixel of the picture goes.
   ImageObject image;
   image.resource_id = "301";
-  image.mask_id = "302";
+  image.image_mask = "302";
   image.boundary = BBox{10.0f, 20.0f, 30.0f, 40.0f};
 
   ofd::ResourceSet resources;
   resources.multimedias.emplace("301", ofd::MultimediaRes{"301", "Pages/Images/color.png"});
   resources.multimedias.emplace("302", ofd::MultimediaRes{"302", "Pages/Images/mask.png"});
 
-  PageContent page;
-  page.width_mm = 210.0f;
-  page.height_mm = 297.0f;
-  page.layers.push_back(Layer{std::vector<ContentObject>{image}, std::nullopt});
+  const ofd::schema::Page page = test::page_of({image});
 
   LayoutInput in;
   in.content = &page;
@@ -951,14 +957,13 @@ TEST(layout_image_ctm_draws_unit_square) {
 }
 
 // One composite holding `objects`, with `boundary` and the CTM written over it when given.
-std::shared_ptr<ofd::CompositeObject> composite_object(BBox boundary,
-                                                       std::vector<ContentObject> objects,
-                                                       std::optional<Matrix> ctm = std::nullopt) {
-  auto composite = std::make_shared<ofd::CompositeObject>();
+std::shared_ptr<ofd::schema::CompositeObject> composite_object(
+    BBox boundary, std::vector<PageObject> objects, std::optional<Matrix> ctm = std::nullopt) {
+  auto composite = std::make_shared<ofd::schema::CompositeObject>();
   composite->boundary = boundary;
   composite->has_boundary = true;
   composite->ctm = ctm;
-  composite->objects = std::move(objects);
+  composite->inline_objects = std::move(objects);
   return composite;
 }
 
@@ -967,8 +972,8 @@ TEST(layout_composite_places_its_children_in_its_own_space) {
   // Boundary starts at (41, 47) lands at (41, 47) on the page, and the group paints its children in
   // document order between nothing at all -- a group is a unit like any other.
   PathObject child = path_object("M 0 0 L 10 0");
-  const DisplayList list = layout_objects(
-      {ContentObject{composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child})}});
+  const DisplayList list =
+      layout_objects({composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child})});
 
   REQUIRE(list.items.size() == std::size_t{1});
   const PathItem* path = std::get_if<PathItem>(&list.items[0]);
@@ -991,8 +996,8 @@ TEST(layout_composite_ctm_turns_its_children_about_its_own_origin) {
   turn.e = 49.6865f;
   turn.f = 13.3135f;
 
-  const DisplayList list =
-      layout_objects({ContentObject{composite_object(BBox{157.0f, 47.0f, 42.0f, 42.0f}, {child}, turn)}});
+  const DisplayList list = layout_objects(
+      {composite_object(BBox{157.0f, 47.0f, 42.0f, 42.0f}, {child}, turn)});
   REQUIRE(list.items.size() == std::size_t{1});
   const PathItem* path = std::get_if<PathItem>(&list.items[0]);
   REQUIRE(path != nullptr);
@@ -1024,15 +1029,12 @@ TEST(layout_nested_composites_compose_their_frames) {
 
   PathObject child = path_object("M 0 0 L 1 0");
   const auto inner = composite_object(BBox{0.0f, 0.0f, 42.0f, 42.0f}, {child}, turn);
-  const auto middle =
-      composite_object(BBox{0.0f, 0.0f, 42.0f, 42.0f}, {ContentObject{inner}}, turn);
-  const auto outer = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f},
-                                     {ContentObject{middle}}, turn);
+  const auto middle = composite_object(BBox{0.0f, 0.0f, 42.0f, 42.0f}, {inner}, turn);
+  const auto outer = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {middle}, turn);
   // The same figure, placed by a group that is not turned at all.
   const auto straight = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child});
 
-  const DisplayList list =
-      layout_objects({ContentObject{outer}, ContentObject{straight}});
+  const DisplayList list = layout_objects({outer, straight});
   REQUIRE(list.items.size() == std::size_t{2});
   const PathItem* nested = std::get_if<PathItem>(&list.items[0]);
   const PathItem* direct = std::get_if<PathItem>(&list.items[1]);
@@ -1058,11 +1060,11 @@ TEST(layout_composite_clip_turns_with_its_group) {
   turn.d = 0.0f;
   turn.e = 100.0f;
   turn.f = 0.0f;
-  ofd::ClipArea area = clip_area_of("M 0 0 L 10 0 L 10 10 C");
+  const ofd::schema::CT_Clip group_clip = clip_of("M 0 0 L 10 0 L 10 10 C");
   const auto group = composite_object(BBox{20.0f, 30.0f, 50.0f, 50.0f}, {child}, turn);
-  group->clips.push_back(area);
+  group->clips.push_back(group_clip);
 
-  const DisplayList list = layout_objects({ContentObject{group}});
+  const DisplayList list = layout_objects({group});
   REQUIRE(list.items.size() == std::size_t{3});  // the clip, the child, the pop
   const ClipItem* clip = std::get_if<ClipItem>(&list.items[0]);
   REQUIRE(clip != nullptr);
@@ -1166,10 +1168,10 @@ TEST(layout_paints_the_three_slots_in_the_standard_order) {
   // GB/T 33190-2016 图16, bottom to top: background template, background layers, body template,
   // body layers, foreground template, foreground layers. The page's layers are written in the
   // opposite order here, so document order alone cannot pass this test.
-  const auto layer_at = [](float x, std::optional<ofd::PaintOrder> order) {
+  const auto layer_at = [](float x, std::optional<ofd::schema::LayerType> type) {
     Layer layer;
-    if (order) {
-      layer.order = *order;
+    if (type) {
+      layer.type = *type;
     }
     PathObject path = path_object("M 0 0 L 1 0");
     path.boundary.x = x;
@@ -1177,22 +1179,18 @@ TEST(layout_paints_the_three_slots_in_the_standard_order) {
     return layer;
   };
 
-  PageContent page;
-  page.width_mm = 210.0f;
-  page.height_mm = 297.0f;
-  page.layers.push_back(layer_at(1.0f, ofd::PaintOrder::Foreground));
-  page.layers.push_back(layer_at(2.0f, ofd::PaintOrder::Body));
-  page.layers.push_back(layer_at(3.0f, ofd::PaintOrder::Background));
-
-  PageContent body_template;
-  body_template.layers.push_back(layer_at(4.0f, std::nullopt));
-  PageContent foreground_template;
-  foreground_template.layers.push_back(layer_at(5.0f, std::nullopt));
+  const ofd::schema::Page page = test::page_of({layer_at(1.0f, ofd::schema::LayerType::Foreground),
+                                                layer_at(2.0f, ofd::schema::LayerType::Body),
+                                                layer_at(3.0f, ofd::schema::LayerType::Background)});
+  const ofd::schema::Page body_template =
+      test::page_of({layer_at(4.0f, std::nullopt)}, std::nullopt);
+  const ofd::schema::Page foreground_template =
+      test::page_of({layer_at(5.0f, std::nullopt)}, std::nullopt);
 
   LayoutInput in;
   in.content = &page;
-  in.body_template = &body_template;
-  in.foreground_template = &foreground_template;
+  in.templates.push_back(ofd::TemplatePage{&body_template, ofd::PaintOrder::Body});
+  in.templates.push_back(ofd::TemplatePage{&foreground_template, ofd::PaintOrder::Foreground});
 
   const DisplayList list = ofd::layout_page(in);
   REQUIRE(list.items.size() == std::size_t{5});
@@ -1206,13 +1204,14 @@ TEST(layout_paints_the_three_slots_in_the_standard_order) {
 
 TEST(layout_alpha_and_pen_style_reach_the_display_list) {
   PathObject path = path_object("M 0 0 L 10 0");
-  path.stroke = ofd::Paint{rgb(1.0f, 0.0f, 0.0f), std::nullopt};
+  path.stroke = true;
+  path.stroke_color = rgb(1.0f, 0.0f, 0.0f);
   path.alpha = 128;
   path.cap = ofd::CapStyle::Square;
   path.join = ofd::JoinStyle::Bevel;
   path.miter_limit = 2.5f;
-  path.dash_pattern = "2 2";
-  path.dash_offset_mm = 0.5f;
+  path.dash_pattern = std::vector<float>{2.0f, 2.0f};
+  path.dash_offset = 0.5f;
 
   const DisplayList list = layout_objects({path});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -1245,8 +1244,8 @@ TEST(layout_carries_the_glyphs_a_cgtransform_names) {
   // renderer can draw the file's own outlines instead of mapping characters through a table the
   // subset may not have.
   TextObject text = text_object("abcde", 0.0f, 0.0f);
-  text.glyph_maps.push_back(ofd::GlyphMap{0, 3, {9757, 1516, 3}});
-  text.glyph_maps.push_back(ofd::GlyphMap{3, 2, {42, 7}});
+  text.transforms.push_back(test::glyphs_of(0, 3, {9757, 1516, 3}));
+  text.transforms.push_back(test::glyphs_of(3, 2, {42, 7}));
 
   const DisplayList list = layout_objects({text});
   const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
@@ -1262,7 +1261,7 @@ TEST(layout_uses_glyphs_only_where_they_cover_a_whole_code) {
   // A code covered only in part cannot mix named glyphs with mapped characters in one run -- one
   // advance list, one face -- so it is drawn through the character map instead.
   TextObject text = text_object("ab", 0.0f, 0.0f);
-  text.glyph_maps.push_back(ofd::GlyphMap{1, 1, {12}});
+  text.transforms.push_back(test::glyphs_of(1, 1, {12}));
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -1276,9 +1275,9 @@ TEST(layout_gives_each_textcode_the_glyphs_its_own_transforms_name) {
   // that code's first character. Read as offsets into the whole object, the second code's entries
   // fell past its own text and its glyph indices were dropped.
   TextObject text = text_object("ab", 0.0f, 0.0f);
-  text.codes.push_back(TextCode{"cd", 20.0f, 0.0f});
-  text.glyph_maps.push_back(ofd::GlyphMap{0, 2, {11, 12}, 0});
-  text.glyph_maps.push_back(ofd::GlyphMap{0, 2, {21, 22}, 1});
+  text.codes.push_back(ofd::schema::CT_TextCode{"cd", 20.0f, 0.0f});
+  text.transforms.push_back(test::glyphs_of(0, 2, {11, 12}, 0));
+  text.transforms.push_back(test::glyphs_of(0, 2, {21, 22}, 1));
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{2});
@@ -1301,7 +1300,7 @@ TEST(layout_draws_a_ligature_as_the_one_glyph_it_is) {
   // character it starts at, and keep the advance of both characters on it -- otherwise the ligature
   // is a zero-width mark and the rest of the line slides over it.
   TextObject text = text_object("fl", 0.0f, 0.0f);
-  text.glyph_maps.push_back(ofd::GlyphMap{0, 2, {192}});
+  text.transforms.push_back(test::glyphs_of(0, 2, {192}));
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -1317,7 +1316,7 @@ TEST(layout_draws_one_character_as_the_glyphs_it_is_made_of) {
   // 11.4.4: one character, two glyphs -- a Thai vowel drawn as a base and its mark. Both glyphs
   // belong to the same character, so both start at it.
   TextObject text = text_object("\xE0\xB8\xB3", 0.0f, 0.0f);
-  text.glyph_maps.push_back(ofd::GlyphMap{0, 1, {124, 181}});
+  text.transforms.push_back(test::glyphs_of(0, 1, {124, 181}));
 
   const DisplayList list = layout_objects({text});
   REQUIRE(list.items.size() == std::size_t{1});
@@ -1392,7 +1391,7 @@ TEST(layout_splits_a_range_over_the_glyphs_it_names) {
   // the first half of the range and the second the second half, and every character keeps its
   // advance instead of the run coming out half as wide as it was laid out.
   TextObject text = text_object("abcd", 0.0f, 0.0f);
-  text.glyph_maps.push_back(ofd::GlyphMap{0, 4, {9, 8}});
+  text.transforms.push_back(test::glyphs_of(0, 4, {9, 8}));
 
   const DisplayList list = layout_objects({text});
   const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);

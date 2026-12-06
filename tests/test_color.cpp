@@ -1,7 +1,6 @@
 #include <cstdint>
 
 #include "ofd/color.hpp"
-#include "ofd/content.hpp"
 #include "ofd/paint.hpp"
 #include "ofd/schema/page.hpp"
 #include "test_framework.hpp"

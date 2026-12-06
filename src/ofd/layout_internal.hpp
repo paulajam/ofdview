@@ -5,8 +5,8 @@
 // image file read once per page -- and the same display list to append to. Held on one object,
 // an object painter can move into a file of its own and still reach them; layout.hpp describes
 // what the pass as a whole reads and produces. The helpers both layout files call -- the frame
-// arithmetic and the paint word an object fills or strokes with -- are here for the same reason:
-// one spelling of each, whichever file reaches for it.
+// arithmetic, the paint word an object fills or strokes with, the pen it strokes with -- are here
+// for the same reason: one spelling of each, whichever file reaches for it.
 
 #include <cmath>
 #include <cstddef>
@@ -18,9 +18,10 @@
 #include <utility>
 #include <vector>
 
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/resources.hpp"
+#include "ofd/schema/page.hpp"
 
 namespace ofd {
 
@@ -81,9 +82,10 @@ class FontStore {
  public:
   FontStore(const LayoutInput& in, DisplayList& list) : in_(in), list_(list) {}
 
-  ResolvedFont resolve(const TextObject& text) {
+  ResolvedFont resolve(const schema::CT_Text& text) {
     ResolvedFont resolved;
-    const FontRes* font = in_.res == nullptr ? nullptr : in_.res->font(text.font_id);
+    const FontRes* font =
+        in_.res == nullptr || !text.font ? nullptr : in_.res->font(*text.font);
     if (font == nullptr) {
       ++list_.degraded_font_count;
       return resolved;
@@ -182,19 +184,52 @@ class ImageStore {
   std::map<std::string, int> index_by_id_;
 };
 
-// How deep composites may nest. A composite holds objects, and a hostile document could nest them
-// without bound; 32 is far past any real group, where one composite holding another is already
-// unusual.
-inline constexpr int kMaxCompositeDepth = 32;
+// How deep a container may nest: a page block inside a layer, a composite inside a composite, and
+// the objects a composite reaches through its resource. pugixml's parser has no depth limit of its
+// own, and a unit that names itself would nest without end, so the one walk bounds itself. 64 is
+// far past any page a generator writes.
+inline constexpr int kMaxContainerDepth = 64;
 
-// What a ContentObject holds, read off the variant: its clips, its Boundary, its CTM and
-// whether the Boundary is stated at all. A composite answers them like any other graphic unit
-// -- 表 34 gives every unit those three attributes -- so a painter that brackets an object
-// with its clips and its box does not have to switch on the type first.
-const std::vector<ClipArea>& object_clips(const ContentObject& object);
-const BBox& object_boundary(const ContentObject& object);
-std::optional<Matrix> object_ctm(const ContentObject& object);
-bool object_has_boundary(const ContentObject& object);
+// Whether a container at `depth` may still be walked.
+inline bool before_limit(int depth) { return depth < kMaxContainerDepth; }
+
+// One unit's pen: 表 34's width, cap, join, miter limit, dash pattern and where it starts, each
+// from the object's own attribute, then from the draw parameter it names (along that parameter's
+// `Relative` chain), then from the OFD default -- which is what a default-constructed ResolvedPen
+// holds.
+//
+// `stroke` and `fill` are the colours only: the object's own, else the draw parameter's, and
+// unset when neither names one. Whether an object paints with them at all is its own switch
+// (`CT_Text::fill`/`stroke`, `CT_Path::fill`/`stroke`), and the default ink of a unit that names
+// no colour is the painter's rule, because it differs between a text object and a path.
+struct ResolvedPen {
+  std::optional<Paint> stroke;
+  std::optional<Paint> fill;
+  float line_width_mm{0.353f};
+  CapStyle cap{CapStyle::Butt};
+  JoinStyle join{JoinStyle::Miter};
+  float miter_limit{4.234f};
+  float dash_offset_mm{0};
+  std::vector<float> dash_mm;
+};
+
+// The draw parameter a unit takes its style from: its own `DrawParam` when it names one, and
+// otherwise the one its container declares. A reference the tables cannot resolve answers nothing
+// rather than the inherited one: the document named a parameter, and standing in another one for
+// it would paint a colour its author did not write. `resources` may be null, and then only
+// `inherited` can answer.
+const DrawParamRes* object_draw_param(const std::optional<std::string>& id,
+                                      const ResourceSet* resources,
+                                      const DrawParamRes* inherited);
+
+// The pen one graphic unit strokes with, resolved as ResolvedPen describes. The unit's own two
+// colours are passed alongside it because CT_GraphicUnit carries the pen but not the colours: they
+// sit on CT_Text and CT_Path, which are the units that paint with them. `resources` may be null,
+// and then neither the parameter chain nor a colour space can be followed.
+ResolvedPen resolved_pen(const schema::CT_GraphicUnit& unit,
+                         const std::optional<schema::CT_Color>& stroke_color,
+                         const std::optional<schema::CT_Color>& fill_color,
+                         const DrawParamRes* inherited, const ResourceSet* resources);
 
 // A unit's `Alpha` attribute (表 34) multiplied into a paint's own opacity, in BGRA: what a path
 // fills or strokes with, what an image's opacity reads, and what a text object's outline is
@@ -203,9 +238,9 @@ std::uint32_t paint_word(const Paint& paint, int alpha);
 // The same `Alpha` as the 0..1 opacity an item carries.
 float object_opacity(int alpha);
 
-// One `DashPattern` string as dash and gap lengths in DIP: a text object's outline is dashed with
-// the same pen a path is, so both read it here.
-std::vector<float> dash_lengths(std::string_view pattern);
+// A pen's dash lengths in DIP: a text object's outline is dashed with the same pen a path is, so
+// both read it here.
+std::vector<float> dash_lengths(const std::vector<float>& dash_mm);
 
 // The region a Boundary clips to, as segments in DIP: a rectangle in the container's own space,
 // placed on the page by `frame`; the identity is what a page block's box asks for.
@@ -216,9 +251,22 @@ ClipItem clip_item(const BBox& box, const Frame& frame = Frame{});
 int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha,
                  const Frame& frame);
 
-// Appends one glyph run per TextCode of `text`. It takes the list it writes to because a clip
-// area's text is laid out into a list of its own, so its glyph outlines never reach the page's.
-void add_text_runs(const TextObject& text, FontStore& fonts, DisplayList& list, const Frame& frame);
+// The size and the pen of a text object as the layout draws it, which a clip area's text does not
+// share: `size` is the OFD default when the document wrote none, `hscale` the clamped form, and
+// the two directions the normalised ones. A clip area's text is drawn with its own raw values --
+// see clip_area_item.
+struct TextNorm {
+  float size;
+  float hscale;
+  int read_direction;
+  int char_direction;
+};
+
+// Appends one glyph run per TextCode of `text`, drawn at `norm`'s size and direction and painted
+// with `pen`. It takes the list it writes to because a clip area's text is laid out into a list of
+// its own, so its glyph outlines never reach the page's.
+void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const ResolvedPen& pen,
+                   FontStore& fonts, DisplayList& list, const Frame& frame);
 
 // One page's layout pass. What every object on the page shares -- the fonts resolved so far, the
 // images collected so far, the display list being written -- it keeps on itself, so that object
@@ -226,17 +274,29 @@ void add_text_runs(const TextObject& text, FontStore& fonts, DisplayList& list, 
 class PagePainter {
  public:
   PagePainter(const LayoutInput& in, DisplayList& list);
-  // Paints every layer of one slot. `slot` unset paints all layers in document order:
-  // what a template page's own content asks for.
-  void paint_layers(const PageContent& content, std::optional<PaintOrder> slot);
+
+  // Paints every layer of one slot. `slot` unset paints all layers in document order: what a
+  // template page's own content asks for.
+  void paint_page(const schema::Page& page, std::optional<PaintOrder> slot);
 
  private:
-  void paint_object(const ContentObject& object, const Frame& frame, int depth);
-  void paint_text(const TextObject& text, const Frame& frame);
-  void paint_path(const PathObject& path, const Frame& frame);
-  void paint_image(const ImageObject& image, const Frame& frame);
+  // The objects one container holds, in document order, drawn in the frame that places that
+  // container's own space on the page. `inherited` is the draw parameter the container declares.
+  void paint_objects(const std::vector<schema::PageObject>& objects, const Frame& frame,
+                     const DrawParamRes* inherited, int depth);
+  void paint_object(const schema::PageObject& object, const Frame& frame,
+                    const DrawParamRes* inherited, int depth);
+  void paint_text(const schema::TextObject& text, const Frame& frame,
+                  const DrawParamRes* inherited);
+  void paint_path(const schema::PathObject& path, const Frame& frame,
+                  const DrawParamRes* inherited);
+  void paint_image(const schema::ImageObject& image, const Frame& frame);
+  void paint_composite(const schema::CompositeObject& composite, const Frame& frame,
+                       const DrawParamRes* inherited, int depth);
 
-  std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame);
+  // One area of one `ofd:Clip` (8.4): the region it adds, in page DIP, or nothing when it has no
+  // geometry. `paint_object` pushes one per area around the object it cuts.
+  std::optional<ClipItem> clip_area_item(const schema::ClipArea& area, const Frame& frame);
 
   FontStore fonts_;
   ImageStore images_;

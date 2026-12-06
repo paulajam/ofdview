@@ -18,8 +18,8 @@
 
 #include <objbase.h>
 
-#include "ofd/content.hpp"
 #include "ofd/package.hpp"
+#include "ofd/schema/read.hpp"
 #include "render/backend.hpp"
 #include "render/d2d_renderer.hpp"  // RenderError
 #include "view/view_internal.hpp"
@@ -114,7 +114,7 @@ ofd_status open_view(ViewCore* core, const wchar_t* utf16_path) {
     // It was read, and it is not an OFD package.
     core->last_error = error.what();
     return OFD_E_PARSE_FAILED;
-  } catch (const ofd::ContentError& error) {
+  } catch (const ofd::schema::SchemaError& error) {
     core->last_error = error.what();
     return OFD_E_PARSE_FAILED;
   } catch (const std::bad_alloc&) {

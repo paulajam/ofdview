@@ -36,7 +36,7 @@ add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
                              src/ofd/schema/extended.cpp
                              src/ofd/inflate.cpp src/ofd/zip.cpp
                              src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
-                             src/ofd/content.cpp src/ofd/color.cpp src/ofd/paint.cpp
+                             src/ofd/color.cpp src/ofd/paint.cpp
                              src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/ofd/layout_text.cpp
                              src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
@@ -86,7 +86,7 @@ endif()
 add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_inflate.cpp
                            tests/ofd_fixture.cpp tests/test_zip.cpp tests/test_xml.cpp
                            tests/test_package.cpp tests/test_resources.cpp
-                           tests/test_content.cpp tests/test_color.cpp
+                           tests/test_color.cpp
                            tests/test_schema_read.cpp tests/test_schema_page.cpp
                            tests/test_schema_res.cpp tests/test_schema_document.cpp tests/test_schema_signature.cpp tests/test_schema_extended.cpp
                            tests/test_layout_text.cpp tests/test_path_data.cpp

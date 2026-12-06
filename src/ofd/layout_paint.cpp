@@ -4,18 +4,152 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "ofd/color.hpp"
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
+#include "ofd/numbers.hpp"
 #include "ofd/paint.hpp"
 #include "ofd/path_data.hpp"
+#include "ofd/resources.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
 
 namespace ofd {
+namespace {
+
+// The chain a document can write is short; the bound is what keeps two parameters that name each
+// other from spinning.
+constexpr int kMaxDrawParamHops = 32;
+
+// One field along a draw parameter's `Relative` chain: the parameter's own value, then the one it
+// stands on, and so on.
+template <typename T>
+std::optional<T> inherited_pen(const DrawParamRes* param, const ResourceSet* resources,
+                               const std::optional<T> DrawParamRes::*field) {
+  for (int hop = 0; param != nullptr && hop < kMaxDrawParamHops; ++hop) {
+    if (const std::optional<T>& value = param->*field; value) {
+      return value;
+    }
+    if (param->relative.empty() || resources == nullptr) {
+      return std::nullopt;
+    }
+    const auto found = resources->draw_params.find(param->relative);
+    param = found == resources->draw_params.end() ? nullptr : &found->second;
+  }
+  return std::nullopt;
+}
+
+// One of the two colours a paint parameter carries, following `Relative` to the parameter it
+// stands on: a document that shares one colour between several pens writes the colour once, in
+// the base.
+std::optional<Paint> draw_param_paint(const DrawParamRes* param, const ResourceSet* resources,
+                                      bool fill) {
+  for (int hop = 0; param != nullptr && hop < kMaxDrawParamHops; ++hop) {
+    const std::optional<Paint>& color = fill ? param->fill_color : param->stroke_color;
+    if (color) {
+      return color;
+    }
+    if (param->relative.empty() || resources == nullptr) {
+      return std::nullopt;
+    }
+    const auto found = resources->draw_params.find(param->relative);
+    param = found == resources->draw_params.end() ? nullptr : &found->second;
+  }
+  return std::nullopt;
+}
+
+// One CT_Color as a paint, in the colour space its `ColorSpace` names (表 26, 表 27). A colour
+// space the tables do not hold is the colour's own scale, which is what a document that names
+// none gets.
+std::optional<Paint> paint_of(const std::optional<schema::CT_Color>& color,
+                              const ResourceSet* resources) {
+  if (!color) {
+    return std::nullopt;
+  }
+  const ColorSpaceRes* const space =
+      resources != nullptr && color->color_space ? resources->color_space(*color->color_space)
+                                                 : nullptr;
+  return paint_from_color(*color, space);
+}
+
+// A `DashPattern` a draw parameter carries, as the lengths it names in millimetres: the model
+// keeps that one as the text of 表 34's attribute, while a unit's own pattern is already a list.
+// A token that is not a number is skipped, so a damaged list still dashes the stroke with the
+// lengths that parsed.
+std::vector<float> dash_pattern_mm(std::string_view pattern) {
+  std::vector<float> lengths;
+  std::size_t index = 0;
+  while (index < pattern.size()) {
+    if (numbers::is_space(pattern[index]) || pattern[index] == ',') {
+      ++index;
+      continue;
+    }
+    std::size_t end = index;
+    while (end < pattern.size() && !numbers::is_space(pattern[end]) && pattern[end] != ',') {
+      ++end;
+    }
+    float value = 0.0f;
+    if (parse_real(pattern.substr(index, end - index), value)) {
+      lengths.push_back(value);
+    }
+    index = end;
+  }
+  return lengths;
+}
+
+}  // namespace
+
+const DrawParamRes* object_draw_param(const std::optional<std::string>& id,
+                                      const ResourceSet* resources,
+                                      const DrawParamRes* inherited) {
+  if (!id) {
+    return inherited;
+  }
+  if (resources == nullptr) {
+    return nullptr;
+  }
+  const auto found = resources->draw_params.find(*id);
+  return found == resources->draw_params.end() ? nullptr : &found->second;
+}
+
+// 表 34's pen: the width, cap, join, miter limit, dash pattern and where it starts -- each from the
+// object's own attribute, then from the draw parameter it names (along that parameter's `Relative`
+// chain), then from the OFD default. The two colours are the object's own, else the parameter's,
+// and unset when neither names one: whether the object paints with them at all is the object's own
+// `Fill`/`Stroke`, and the ink of a unit that names no colour is the painter's own rule.
+ResolvedPen resolved_pen(const schema::CT_GraphicUnit& unit,
+                         const std::optional<schema::CT_Color>& stroke_color,
+                         const std::optional<schema::CT_Color>& fill_color,
+                         const DrawParamRes* inherited, const ResourceSet* resources) {
+  const DrawParamRes* const param = object_draw_param(unit.draw_param, resources, inherited);
+  ResolvedPen pen;
+  pen.line_width_mm = unit.line_width.value_or(
+      inherited_pen(param, resources, &DrawParamRes::line_width_mm).value_or(0.353f));
+  pen.cap = unit.cap.value_or(
+      inherited_pen(param, resources, &DrawParamRes::cap).value_or(CapStyle::Butt));
+  pen.join = unit.join.value_or(
+      inherited_pen(param, resources, &DrawParamRes::join).value_or(JoinStyle::Miter));
+  pen.miter_limit = unit.miter_limit.value_or(
+      inherited_pen(param, resources, &DrawParamRes::miter_limit).value_or(4.234f));
+  pen.dash_offset_mm = unit.dash_offset.value_or(
+      inherited_pen(param, resources, &DrawParamRes::dash_offset_mm).value_or(0.0f));
+  if (unit.dash_pattern) {
+    pen.dash_mm = *unit.dash_pattern;
+  } else if (const std::optional<std::string> inherited_pattern =
+                 inherited_pen(param, resources, &DrawParamRes::dash_pattern)) {
+    pen.dash_mm = dash_pattern_mm(*inherited_pattern);
+  }
+  const std::optional<Paint> own_stroke = paint_of(stroke_color, resources);
+  const std::optional<Paint> own_fill = paint_of(fill_color, resources);
+  pen.stroke = own_stroke ? own_stroke : draw_param_paint(param, resources, false);
+  pen.fill = own_fill ? own_fill : draw_param_paint(param, resources, true);
+  return pen;
+}
 
 // The same product for a paint an object strokes or fills with, and for an image's opacity.
 // `Alpha` belongs to the graphic unit, not to the colour: 表34 gives every unit the attribute.
@@ -86,9 +220,8 @@ int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, fl
 // them, which is why it is built as four corners rather than as two ranges. A page block's box is
 // written in the page's own space, so the default frame -- the identity -- is what it asks for.
 ClipItem clip_item(const BBox& box, const Frame& frame) {
-  // The boundary is not normalised by content.cpp, so an inverted rectangle (negative width or
-  // height) is folded the right way round here -- as the image placement does -- instead of
-  // clipping everything away.
+  // A box is not normalised, so an inverted rectangle (negative width or height) is folded the
+  // right way round here -- as the image placement does -- instead of clipping everything away.
   const float left = std::min(box.x, box.x + box.w);
   const float top = std::min(box.y, box.y + box.h);
   const float right = std::max(box.x, box.x + box.w);
@@ -105,62 +238,52 @@ ClipItem clip_item(const BBox& box, const Frame& frame) {
   return clip;
 }
 
-// The clip one `ofd:Clip` region describes, in page DIP. 8.4 makes the region the union of its
-// areas, so every path becomes one more contour of a single geometry and every text area one more
-// run of glyph outlines; wrapping each area in a clip of its own would intersect them instead.
-std::optional<ClipItem> PagePainter::clip_area_item(const ClipArea& area, const Frame& frame) {
+// The clip one area of an `ofd:Clip` describes, in page DIP. 8.4 makes a clip's region the union of
+// its areas: the contours of a path area and the glyph outlines of a text area go into one
+// geometry, which a winding rule fills as their union.
+std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area,
+                                                    const Frame& frame) {
   ClipItem clip;
   bool all_even_odd = true;
-  for (const ClipArea::Area& path : area.paths) {
-    std::vector<PathSeg> segs = parse_path_data(path.data);
-    if (segs.empty()) {
-      continue;
-    }
-    // The path is drawn where its own numbers put it: a clip is authored inside the object it cuts,
-    // in the area's own millimetres, and its Boundary is the extent those numbers describe -- not a
-    // box to stretch them into. Scaling the geometry into the Boundary turned a 43 mm ellipse
-    // written across an 80 mm area into the whole area, which is what a clipped picture looked like
-    // next to a reader that draws it as written.
-    const Matrix area_ctm = path.area_ctm.value_or(Matrix{});
-    all_even_odd = all_even_odd && path.even_odd;
-    for (PathSeg seg : segs) {
-      // Close carries no coordinates; the other segments carry one point or, for a cubic, its two
-      // control points and its end point.
-      const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
-                                 : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
-                                                                    : std::size_t{2};
-      for (std::size_t index = 0; index + 1 < values; index += 2) {
-        const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
-        const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
-        // The area's coordinates are in the space the object's own numbers are written in, which is
-        // what `frame` carries from there to the page: the object's Boundary origin and CTM, and the
-        // frame of whatever container holds it. A turned group turns its clip with it.
-        seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
-        seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
+  if (const auto* path = std::get_if<schema::PathObject>(&area.content)) {
+    std::vector<PathSeg> segs = parse_path_data(path->abbreviated_data);
+    if (!segs.empty()) {
+      // The path is drawn where its own numbers put it: a clip is authored inside the object it
+      // cuts, in the area's own millimetres, and its Boundary is the extent those numbers
+      // describe -- not a box to stretch them into. Scaling the geometry into the Boundary turned
+      // a 43 mm ellipse written across an 80 mm area into the whole area, which is what a clipped
+      // picture looked like next to a reader that draws it as written.
+      const Matrix area_ctm = area.ctm.value_or(Matrix{});
+      all_even_odd = all_even_odd && path->rule == schema::FillRule::EvenOdd;
+      for (PathSeg seg : segs) {
+        // Close carries no coordinates; the other segments carry one point or, for a cubic, its
+        // two control points and its end point.
+        const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
+                                   : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
+                                                                      : std::size_t{2};
+        for (std::size_t index = 0; index + 1 < values; index += 2) {
+          const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
+          const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
+          // The area's coordinates are in the space the object's own numbers are written in,
+          // which is what `frame` carries from there to the page: the object's Boundary origin and
+          // CTM, and the frame of whatever container holds it. A turned group turns its clip with
+          // it.
+          seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
+          seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
+        }
+        clip.segs.push_back(seg);
       }
-      clip.segs.push_back(seg);
     }
-  }
-  // A text area is a text object whose glyph outlines are the region: it is laid out exactly as the
-  // painted text is, so the outline cuts where the letters are.
-  for (const ClipText& text : area.texts) {
-    TextObject object;
-    object.font_id = text.font_id;
-    object.boundary = text.boundary;
-    // A clip area's text always states its region: the glyphs are the region, and a box of no size
-    // has no glyphs to contribute -- the same rule the painted text follows.
-    object.has_boundary = true;
-    object.size_mm = text.size_mm;
-    object.weight = text.weight;
-    object.italic = text.italic;
-    object.hscale = text.hscale;
-    object.read_direction = text.read_direction;
-    object.char_direction = text.char_direction;
-    object.ctm = text.ctm;
-    object.codes = text.codes;
-    object.glyph_maps = text.glyph_maps;
+  } else if (const auto* text = std::get_if<schema::CT_Text>(&area.content)) {
+    // A text area is a text object whose glyph outlines are the region: it is laid out exactly as
+    // painted text is, so the outline cuts where the letters are. Its size, scale and directions
+    // are the raw values the document wrote -- a text clip with no `Size` is a zero-size region --
+    // where painted text takes the standard's defaults, and it strokes and fills with nothing: a
+    // region is never painted, and the pen a clip area declares is not the one that cuts it.
     DisplayList runs;
-    add_text_runs(object, fonts_, runs, frame);
+    add_text_runs(*text,
+                  TextNorm{text->size, text->hscale, text->read_direction, text->char_direction},
+                  ResolvedPen{}, fonts_, runs, frame);
     for (auto& item : runs.items) {
       if (auto* run = std::get_if<GlyphRunItem>(&item)) {
         clip.texts.push_back(std::move(*run));

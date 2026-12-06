@@ -11,14 +11,134 @@
 #include <vector>
 
 #include "ofd/color.hpp"
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/paint.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
 
 namespace ofd {
 namespace {
+
+// One `ofd:TextCode` as the layout draws it: the text with 表 45's escapes decoded, the origin the
+// code carries -- or the one the code before it left, which is what an absent `X` or `Y` means --
+// and the advances as written. Both lists may be shorter than the text or empty; the run pads them
+// from font metrics.
+struct DecodedCode {
+  std::string text;
+  float x{0};
+  float y{0};
+  std::vector<float> delta_x_mm;
+  std::vector<float> delta_y_mm;
+};
+
+// Decodes 表 45's escapes: `\` and four hexadecimal digits name a character outside the XML
+// encoding's range -- and a space, which its own rule asks to be escaped. A backslash that is not
+// followed by four hexadecimal digits is a character of the run, as it always was.
+std::uint32_t hex_value(char c) {
+  if (c >= '0' && c <= '9') {
+    return static_cast<std::uint32_t>(c - '0');
+  }
+  if (c >= 'a' && c <= 'f') {
+    return static_cast<std::uint32_t>(c - 'a') + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return static_cast<std::uint32_t>(c - 'A') + 10;
+  }
+  return 0xFFFFFFFFu;
+}
+
+void append_utf8(std::uint32_t code_point, std::string& out) {
+  if (code_point < 0x80) {
+    out.push_back(static_cast<char>(code_point));
+  } else if (code_point < 0x800) {
+    out.push_back(static_cast<char>(0xC0 | (code_point >> 6)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  } else if (code_point >= 0xD800 && code_point <= 0xDFFF) {
+    // A lone surrogate has no UTF-8 form; nothing here can pair it, so it is dropped.
+  } else {
+    out.push_back(static_cast<char>(0xE0 | (code_point >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  }
+}
+
+std::string decode_text_escapes(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  std::size_t index = 0;
+  while (index < text.size()) {
+    if (text[index] == '\\' && index + 4 < text.size()) {
+      std::uint32_t value = 0;
+      bool usable = true;
+      for (std::size_t digit = 1; digit <= 4; ++digit) {
+        const std::uint32_t nibble = hex_value(text[index + digit]);
+        if (nibble == 0xFFFFFFFFu) {
+          usable = false;
+          break;
+        }
+        value = (value << 4) | nibble;
+      }
+      if (usable) {
+        append_utf8(value, out);
+        index += 5;
+        continue;
+      }
+    }
+    out.push_back(text[index]);
+    ++index;
+  }
+  return out;
+}
+
+// 表 46: an X or a Y a code leaves out is the one the code before it carried.
+std::vector<DecodedCode> decoded_codes(const schema::CT_Text& text) {
+  std::vector<DecodedCode> codes;
+  codes.reserve(text.codes.size());
+  float x = 0.0f;
+  float y = 0.0f;
+  for (const schema::CT_TextCode& code : text.codes) {
+    if (code.x) {
+      x = *code.x;
+    }
+    if (code.y) {
+      y = *code.y;
+    }
+    DecodedCode out;
+    out.text = decode_text_escapes(code.text);
+    out.x = x;
+    out.y = y;
+    if (code.delta_x) {
+      out.delta_x_mm = *code.delta_x;
+    }
+    if (code.delta_y) {
+      out.delta_y_mm = *code.delta_y;
+    }
+    codes.push_back(std::move(out));
+  }
+  return codes;
+}
+
+// `ReadDirection` as the clockwise angle 表 47 states; `1` is read as the 90 a generator means.
+int read_direction_of(int value) {
+  if (value == 1 || value == 90) {
+    return 90;
+  }
+  if (value == 180) {
+    return 180;
+  }
+  if (value == 270) {
+    return 270;
+  }
+  return 0;
+}
+
+// A quarter of a turn and its multiples are what `CharDirection` means; anything else leaves the
+// characters upright rather than turning them by an angle no reader agrees on.
+int char_direction_of(int value) {
+  const int turned = value % 360;
+  return turned == 90 ? 90 : turned == 180 ? 180 : turned == 270 ? 270 : 0;
+}
 
 // Counts UTF-8 characters: every byte that is not a continuation byte (10xxxxxx) starts
 // one. The byte count would be wrong by the width of the script -- three for a CJK page,
@@ -79,9 +199,9 @@ void write_residual_transform(const Matrix& m, float scale, float out[6]) {
 
 // The object's colour with OFD's 0-255 Alpha attribute multiplied into the colour's own
 // opacity; to_bgra() clamps the product once it is known.
-std::uint32_t text_color(const TextObject& text) {
-  Color color = text.fill.color;
-  color.alpha *= static_cast<float>(text.alpha) / 255.0f;
+std::uint32_t text_color(const Paint& fill, int alpha) {
+  Color color = fill.color;
+  color.alpha *= static_cast<float>(alpha) / 255.0f;
   return to_bgra(color);
 }
 
@@ -93,7 +213,7 @@ std::uint32_t text_color(const TextObject& text) {
 // is the character count, never the byte count. DeltaX is measured in the text object's own
 // millimetre space, so the same `scale` that sizes the em scales the advances; leaving it out
 // would draw a scaled run at its original spacing.
-std::vector<float> advances(const TextCode& code, float scale) {
+std::vector<float> advances(const DecodedCode& code, float scale) {
   if (code.delta_x_mm.empty()) {
     return {};
   }
@@ -111,7 +231,7 @@ std::vector<float> advances(const TextCode& code, float scale) {
 // characters after it keep the last row that was reached; a list longer than the text is
 // cut to the characters it can apply to. Like DeltaX it is measured in the object's own
 // millimetre space, so the same `scale` converts it.
-std::vector<float> rises(const TextCode& code, float scale) {
+std::vector<float> rises(const DecodedCode& code, float scale) {
   if (code.delta_y_mm.empty()) {
     return {};
   }
@@ -133,12 +253,12 @@ struct GlyphRunMap {
   std::vector<std::size_t> at;
 };
 
-// The glyphs `maps` give the `length` characters of TextCode `code_index`, or nothing when the
-// entries do not cover those characters exactly once. 表 48 counts `CodePosition` from the code's
+// The glyphs `transforms` give the `length` characters of TextCode `code_index`, or nothing when
+// the entries do not cover those characters exactly once. 表 48 counts `CodePosition` from the code's
 // own first character, and a code drawn by index needs one glyph for every character it has: a
 // range that stops in the middle of the code, or one that starts past it, cannot be mixed with
 // characters the font has to map, because the two would have to share one advance list and one face.
-GlyphRunMap glyph_ids_for(const std::vector<GlyphMap>& maps, int code_index,
+GlyphRunMap glyph_ids_for(const std::vector<schema::CT_CGTransform>& transforms, int code_index,
                           std::size_t length) {
   GlyphRunMap result;
   if (length == 0) {
@@ -147,19 +267,20 @@ GlyphRunMap glyph_ids_for(const std::vector<GlyphMap>& maps, int code_index,
   struct Entry {
     std::size_t position;
     std::size_t count;
-    const GlyphMap* map;
+    const schema::CT_CGTransform* transform;
   };
   std::vector<Entry> entries;
-  for (const GlyphMap& map : maps) {
-    if (map.code_index != code_index || map.code_count <= 0 || map.glyphs.empty()) {
+  for (const schema::CT_CGTransform& transform : transforms) {
+    if (transform.code_index != code_index || transform.code_count <= 0 ||
+        transform.glyphs.empty()) {
       continue;
     }
-    const std::size_t position = static_cast<std::size_t>(map.code_position);
-    const std::size_t count = static_cast<std::size_t>(map.code_count);
+    const std::size_t position = static_cast<std::size_t>(transform.code_position);
+    const std::size_t count = static_cast<std::size_t>(transform.code_count);
     if (position >= length || count > length - position) {
       continue;
     }
-    entries.push_back(Entry{position, count, &map});
+    entries.push_back(Entry{position, count, &transform});
   }
   std::sort(entries.begin(), entries.end(),
             [](const Entry& a, const Entry& b) { return a.position < b.position; });
@@ -176,9 +297,9 @@ GlyphRunMap glyph_ids_for(const std::vector<GlyphMap>& maps, int code_index,
     return result;
   }
   for (const Entry& entry : entries) {
-    const std::size_t glyph_count = entry.map->glyphs.size();
+    const std::size_t glyph_count = entry.transform->glyphs.size();
     for (std::size_t glyph = 0; glyph < glyph_count; ++glyph) {
-      result.glyphs.push_back(entry.map->glyphs[glyph]);
+      result.glyphs.push_back(entry.transform->glyphs[glyph]);
       // 11.4.2-11.4.5 in one rule: glyph g draws the character its share of the range starts at.
       // One character made of two glyphs puts both at that character, four characters drawn as two
       // glyphs split the range in two, and the groups are monotone -- so every character keeps its
@@ -276,8 +397,9 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
 // paints, the size and pen the object is drawn at, how its pen moves, and the object and frame the
 // per-code body reads its own coordinates, weight and glyph map from.
 struct TextShared {
-  const TextObject& text;
+  const schema::CT_Text& text;
   const Frame& frame;
+  const ResolvedPen& pen;
   ResolvedFont font;
   std::uint32_t color;
   int gradient;
@@ -286,18 +408,22 @@ struct TextShared {
   Matrix ctm;
   float scale;
   float size_dip;
+  float hscale;
   float row_step;
   bool vertical;
   int turn;
   int read_direction;
+  bool fill_on;
+  bool stroke_on;
 };
 
 // One TextCode as the run(s) it paints, appended to `list`. The names the body below uses are read
 // back off `shared` first, so that the per-code body is the one the object-wide loop held, unchanged.
-void paint_code(const TextCode& code, const TextShared& shared, int code_index,
+void paint_code(const DecodedCode& code, const TextShared& shared, int code_index,
                 DisplayList& list) {
-  const TextObject& text = shared.text;
+  const schema::CT_Text& text = shared.text;
   const Frame& frame = shared.frame;
+  const ResolvedPen& pen = shared.pen;
   const ResolvedFont& font = shared.font;
   const std::uint32_t color = shared.color;
   const int gradient = shared.gradient;
@@ -326,9 +452,9 @@ void paint_code(const TextCode& code, const TextShared& shared, int code_index,
   // itself the bold face asks for at least the bold weight.
   run.weight = font.bold ? (std::max)(text.weight, 700) : text.weight;
   run.size_dip = size_dip;
-  run.hscale = text.hscale;
+  run.hscale = shared.hscale;
   run.utf8 = code.text;
-  const GlyphRunMap glyphs = glyph_ids_for(text.glyph_maps, code_index, code_length);
+  const GlyphRunMap glyphs = glyph_ids_for(text.transforms, code_index, code_length);
   run.glyph_ids = glyphs.glyphs;
   // Where a glyph draws a character of its own -- the common case -- there is nothing to say;
   // only a ligature or a decomposed character needs the glyph-to-character map.
@@ -372,21 +498,21 @@ void paint_code(const TextCode& code, const TextShared& shared, int code_index,
   run.origin_y = mm_to_dip(transform_y(frame, local_x, local_y));
   run.color_bgra = color;
   run.gradient = gradient;
-  run.fill_text = text.fill_on;
-  run.stroke_text = text.stroke_on;
+  run.fill_text = shared.fill_on;
+  run.stroke_text = shared.stroke_on;
   run.stroke_bgra = stroke_color;
   run.stroke_gradient = stroke_gradient;
-  run.stroke_width_dip = mm_to_dip(text.line_width_mm * scale);
+  run.stroke_width_dip = mm_to_dip(pen.line_width_mm * scale);
   // 表 34's pen, in the run's own page DIP: the dash lengths follow the same `scale` the width
   // did, so the dashes stay as long relative to the outline as the document wrote them.
-  run.dash = dash_lengths(text.dash_pattern);
+  run.dash = dash_lengths(pen.dash_mm);
   for (float& length : run.dash) {
     length *= scale;
   }
-  run.dash_offset_dip = mm_to_dip(text.dash_offset_mm * scale);
-  run.cap = text.cap;
-  run.join = text.join;
-  run.miter_limit = text.miter_limit;
+  run.dash_offset_dip = mm_to_dip(pen.dash_offset_mm * scale);
+  run.cap = pen.cap;
+  run.join = pen.join;
+  run.miter_limit = pen.miter_limit;
   // What the origin and the size do not already express is the turn the run is drawn under: its
   // own CTM's, composed with the container's, over the one scale both were applied at.
   write_residual_transform(compose(frame, ctm), scale, run.transform);
@@ -399,27 +525,29 @@ void paint_code(const TextCode& code, const TextShared& shared, int code_index,
 
 }  // namespace
 
-// Appends one glyph run per TextCode of `text`.
-void add_text_runs(const TextObject& text, FontStore& fonts, DisplayList& list,
-                   const Frame& frame) {
+void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const ResolvedPen& pen,
+                   FontStore& fonts, DisplayList& list, const Frame& frame) {
   const ResolvedFont font = fonts.resolve(text);
-  const std::uint32_t color = text_color(text);
+  // 表 45: text is filled and not stroked unless the document says otherwise. A colour the object
+  // writes is the paint; failing that the draw parameter's; failing that the black ink of the
+  // standard's default -- and for the stroke, the same black at no opacity, which is what a
+  // `Stroke="true"` object whose pen names no colour has always been handed.
+  const bool fill_on = text.fill.value_or(true);
+  const bool stroke_on = text.stroke.value_or(false);
+  const Paint fill = pen.fill.value_or(Paint{});
+  const Paint stroke = pen.stroke.value_or(Paint{Color{Color::Kind::Rgb, {0, 0, 0, 0}, 0.0f}});
+  const std::uint32_t color = text_color(fill, text.alpha);
   // One ramp per object, however many codes it sets: every run of the object paints the same
   // gradient.
   const int gradient =
-      append_paint(list, text.fill, text.boundary, static_cast<float>(text.alpha) / 255.0f,
-                   frame);
+      append_paint(list, fill, text.boundary, static_cast<float>(text.alpha) / 255.0f, frame);
   // The pen is a paint of its own: a hollow title's outline is one more ramp in the same list, and
   // its colour stands in for it when it is solid.
   const int stroke_gradient =
-      text.stroke_on
-          ? append_paint(list, text.stroke, text.boundary,
-                         static_cast<float>(text.alpha) / 255.0f, frame)
-          : -1;
-  const std::uint32_t stroke_color =
-      text.stroke_on
-          ? paint_word(text.stroke, text.alpha)
-          : 0xFF000000u;
+      stroke_on ? append_paint(list, stroke, text.boundary,
+                               static_cast<float>(text.alpha) / 255.0f, frame)
+                : -1;
+  const std::uint32_t stroke_color = stroke_on ? paint_word(stroke, text.alpha) : 0xFF000000u;
 
   Matrix ctm;  // identity unless the object carries one
   if (text.ctm) {
@@ -428,40 +556,49 @@ void add_text_runs(const TextObject& text, FontStore& fonts, DisplayList& list,
   // The uniform scale the run's own millimetre space is drawn at -- its own CTM's, times whatever
   // the container it sits in applies -- is what the em size and every DeltaX advance follow.
   const float scale = ctm_scale(ctm) * ctm_scale(frame);
-  const float size_dip = mm_to_dip(text.size_mm * scale);
+  const float size_dip = mm_to_dip(norm.size * scale);
 
   // `ReadDirection` (表 47): 90 and 270 run the characters down and up the page, one a row;
   // 180 walks the pen leftwards. `CharDirection` then turns each character on its row.
-  const int read_direction = text.read_direction;
+  const int read_direction = norm.read_direction;
   const bool vertical = read_direction == 90 || read_direction == 270;
   // A row of a 270 column sits above the one before it, so its step is upwards.
   const float row_step = read_direction == 270 ? -size_dip : size_dip;
-  const int turn = text.char_direction;
+  const int turn = norm.char_direction;
 
   const TextShared shared{
-      text,
-      frame,
-      font,
-      color,
-      gradient,
-      stroke_gradient,
-      stroke_color,
-      ctm,
-      scale,
-      size_dip,
-      row_step,
-      vertical,
-      turn,
-      read_direction,
+      text,     frame,      pen,        font,           color,          gradient,
+      stroke_gradient,     stroke_color,            ctm,            scale,
+      size_dip, norm.hscale,           row_step,   vertical,       turn,
+      read_direction,      fill_on,    stroke_on,
   };
 
   // Each code answers to the `CGTransform` entries the schema groups before it, whose positions
   // count from that code's own first character (表 48).
+  const std::vector<DecodedCode> codes = decoded_codes(text);
   int code_index = 0;
-  for (const TextCode& code : text.codes) {
+  for (const DecodedCode& code : codes) {
     paint_code(code, shared, code_index, list);
     ++code_index;
   }
+}
+
+// One text object as the page draws it: the standard's own size, scale and directions, and the pen
+// it strokes with, resolved against the draw parameter the object or its layer names.
+void PagePainter::paint_text(const schema::TextObject& text, const Frame& frame,
+                             const DrawParamRes* inherited) {
+  const ResolvedPen pen =
+      resolved_pen(text, text.stroke_color, text.fill_color, inherited, in_.res);
+  // 表 45: a text object that names no `Size` is drawn at the standard's 3.5 mm; `HScale` is a
+  // horizontal squeeze in (0, 8], anything else no squeeze at all; and the two directions are the
+  // quarters of a turn 表 47 defines.
+  const TextNorm norm{
+      text.size > 0.0f ? text.size : 3.5f,
+      text.hscale > 0.0f && text.hscale <= 8.0f ? text.hscale : 1.0f,
+      read_direction_of(text.read_direction),
+      char_direction_of(text.char_direction),
+  };
+  add_text_runs(text, norm, pen, fonts_, list_, frame);
 }
 
 }  // namespace ofd

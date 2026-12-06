@@ -9,25 +9,22 @@
 #include <variant>
 #include <vector>
 
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
 #include "ofd/resources.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
+#include "schema_objects.hpp"
 #include "test_framework.hpp"
 
-using ofd::ContentObject;
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
-using ofd::Layer;
 using ofd::LayoutInput;
-using ofd::PageContent;
 using ofd::PathItem;
-using ofd::PathObject;
 using ofd::ResourceSet;
-using ofd::TextCode;
-using ofd::TextObject;
+using ofd::schema::PathObject;
+using ofd::schema::TextObject;
 
 namespace {
 
@@ -39,8 +36,8 @@ using Fetch = std::function<std::vector<std::byte>(std::string_view)>;
 // whose advances were counted in bytes would come out twice as long.
 const std::string kTwoByteChars = "\xC3\xA4\xC3\xB6\xC3\xBC";
 
-TextCode code(std::string text, float x = 0.0f, float y = 0.0f) {
-  TextCode text_code;
+ofd::schema::CT_TextCode code(std::string text, float x = 0.0f, float y = 0.0f) {
+  ofd::schema::CT_TextCode text_code;
   text_code.text = std::move(text);
   text_code.x = x;
   text_code.y = y;
@@ -48,21 +45,18 @@ TextCode code(std::string text, float x = 0.0f, float y = 0.0f) {
 }
 
 // A text object with the given codes, on font ID "10" at 4 mm.
-TextObject text_object(std::vector<TextCode> codes) {
-  TextObject text;
-  text.font_id = "10";
-  text.size_mm = 4.0f;
+TextObject text_object(std::vector<ofd::schema::CT_TextCode> codes) {
+  TextObject text = test::text_of();
+  text.font = "10";
+  text.size = 4.0f;
   text.codes = std::move(codes);
   return text;
 }
 
 DisplayList layout_texts(const std::vector<TextObject>& texts, const ResourceSet* res = nullptr,
                          Fetch fetch = {}) {
-  std::vector<ContentObject> objects(texts.begin(), texts.end());
-  PageContent page;
-  page.width_mm = 210.0f;
-  page.height_mm = 297.0f;
-  page.layers.push_back(Layer{std::move(objects), std::nullopt});
+  std::vector<ofd::schema::PageObject> objects(texts.begin(), texts.end());
+  const ofd::schema::Page page = test::page_of(std::move(objects));
 
   LayoutInput in;
   in.content = &page;
@@ -103,19 +97,13 @@ TEST(layout_gradient_is_placed_from_the_boundary) {
   TextObject text = text_object({code("ab"), code("cd")});
   text.boundary = ofd::BBox{100.0f, 50.0f, 40.0f, 10.0f};
   text.alpha = 128;
-  ofd::Gradient gradient;
-  gradient.kind = ofd::Gradient::Kind::Axial;
-  gradient.start_x = 2.0f;
-  gradient.start_y = 3.0f;
-  gradient.end_x = 32.0f;
-  gradient.end_y = 3.0f;
-  ofd::Color red;
-  red.c[0] = 1.0f;
-  ofd::Color blue;
-  blue.c[2] = 1.0f;
-  gradient.stops.push_back(ofd::GradientStop{0.0f, red});
-  gradient.stops.push_back(ofd::GradientStop{1.0f, blue});
-  text.fill = ofd::Paint{gradient.stops.front().color, gradient};
+  ofd::schema::CT_AxialShd ramp;
+  ramp.start_point = ofd::Pos{2.0f, 3.0f};
+  ramp.end_point = ofd::Pos{32.0f, 3.0f};
+  ramp.stops.push_back(ofd::schema::GradientStop{0.0f, test::color_of("255 0 0")});
+  ramp.stops.push_back(ofd::schema::GradientStop{1.0f, test::color_of("0 0 255")});
+  text.fill_color = test::color_of("255 0 0");
+  text.fill_color->axial = ramp;
 
   const DisplayList list = layout_text(text);
   REQUIRE(list.gradients.size() == std::size_t{1});
@@ -219,8 +207,8 @@ TEST(layout_text_single_code_origin_and_size) {
 }
 
 TEST(layout_text_deltax_produces_advances) {
-  TextCode text_code = code("Hi", 0.0f, 0.0f);
-  text_code.delta_x_mm = {2.0f, 3.0f};
+  ofd::schema::CT_TextCode text_code = code("Hi", 0.0f, 0.0f);
+  text_code.delta_x = std::vector<float>{2.0f, 3.0f};
   const DisplayList list = layout_text(text_object({text_code}));
 
   const GlyphRunItem* run = only_run(list);
@@ -234,8 +222,8 @@ TEST(layout_text_ctm_scales_advances) {
   // DeltaX is in the text object's own millimetre space, so the CTM factor that halves
   // the em has to halve the advance too: otherwise the run draws at half size with
   // full-size spacing.
-  TextCode text_code = code("Hi", 0.0f, 0.0f);
-  text_code.delta_x_mm = {2.0f, 3.0f};
+  ofd::schema::CT_TextCode text_code = code("Hi", 0.0f, 0.0f);
+  text_code.delta_x = std::vector<float>{2.0f, 3.0f};
   TextObject text = text_object({text_code});
   ofd::Matrix ctm;
   ctm.a = 0.5f;
@@ -263,8 +251,8 @@ TEST(layout_text_short_deltax_padded) {
   // Three characters, one advance: the rest are marked unknown -- a value no rasteriser can draw
   // -- so the font measures them. The length is the character count, not the six bytes these
   // three letters occupy.
-  TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
-  text_code.delta_x_mm = {2.0f};
+  ofd::schema::CT_TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
+  text_code.delta_x = std::vector<float>{2.0f};
   const DisplayList list = layout_text(text_object({text_code}));
 
   const GlyphRunItem* run = only_run(list);
@@ -279,8 +267,8 @@ TEST(layout_text_a_written_zero_advance_stays_zero) {
   // 表 46's DeltaX is an offset the document wrote, so a 0 is the offset it wrote: two characters
   // drawn on top of one another (a stamp's overprint, a combining mark over its base). Read as
   // "let the font measure this", the second character marches a whole glyph away from the first.
-  TextCode text_code = code("Hi", 0.0f, 0.0f);
-  text_code.delta_x_mm = {0.0f, 3.0f};
+  ofd::schema::CT_TextCode text_code = code("Hi", 0.0f, 0.0f);
+  text_code.delta_x = std::vector<float>{0.0f, 3.0f};
   const DisplayList list = layout_text(text_object({text_code}));
 
   const GlyphRunItem* run = only_run(list);
@@ -341,13 +329,10 @@ TEST(layout_text_multiple_codes_concatenate) {
 }
 
 TEST(layout_color_clamped_in_item) {
-  // Out-of-range CMYK from a damaged document still yields a legal opaque colour.
+  // A CMYK colour written the way a document writes one -- four components -- is the red it
+  // names. A component out of range is to_bgra's own clamp, which test_color.cpp pins.
   TextObject text = text_object({code("x", 0.0f, 0.0f)});
-  text.fill.color.kind = ofd::Color::Kind::Cmyk;
-  text.fill.color.c[0] = -1e9f;
-  text.fill.color.c[1] = 5.0f;
-  text.fill.color.c[2] = 2.0f;
-  text.fill.color.c[3] = 0.0f;
+  text.fill_color = test::color_of("0 255 255 0");
 
   const DisplayList list = layout_text(text);
   const GlyphRunItem* run = only_run(list);
@@ -360,10 +345,7 @@ TEST(layout_text_alpha_attribute_multiplies) {
   // OFD's 0-255 Alpha multiplies the colour's own opacity: white at 128 is half
   // transparent.
   TextObject text = text_object({code("A", 0.0f, 0.0f)});
-  text.fill.color.kind = ofd::Color::Kind::Rgb;
-  text.fill.color.c[0] = 1.0f;
-  text.fill.color.c[1] = 1.0f;
-  text.fill.color.c[2] = 1.0f;
+  text.fill_color = test::color_of("255 255 255");
   text.alpha = 128;
 
   const DisplayList list = layout_text(text);
@@ -374,8 +356,7 @@ TEST(layout_text_alpha_attribute_multiplies) {
 
 TEST(layout_page_uses_page_size_when_content_has_none) {
   // A Content.xml without a usable PhysicalBox leaves the size to Document.xml.
-  PageContent content;
-  content.layers.push_back(Layer{{text_object({code("A")})}, std::nullopt});
+  const ofd::schema::Page content = test::page_of({text_object({code("A")})}, std::nullopt);
   ofd::PageInfo page;
   page.width_mm = 100.0f;
   page.height_mm = 50.0f;
@@ -474,8 +455,8 @@ TEST(layout_text_boundary_offsets_origin) {
 TEST(layout_text_deltay_offsets_glyphs) {
   // DeltaY is the advance between glyphs, so the offsets are cumulative: three advances of
   // 4.5 mm put the fourth character 13.5 mm below the first.
-  TextCode text_code = code("abcd", 0.0f, 10.0f);
-  text_code.delta_y_mm = {4.5f, 4.5f, 4.5f};
+  ofd::schema::CT_TextCode text_code = code("abcd", 0.0f, 10.0f);
+  text_code.delta_y = std::vector<float>{4.5f, 4.5f, 4.5f};
   const DisplayList list = layout_text(text_object({text_code}));
   const GlyphRunItem* run = only_run(list);
   REQUIRE(run != nullptr);
@@ -488,8 +469,8 @@ TEST(layout_text_deltay_offsets_glyphs) {
   CHECK_EQ(run->origin_y, ofd::mm_to_dip(10.0f));
 
   // A short list leaves the remaining characters on the last row that was reached.
-  TextCode short_code = code("abcd");
-  short_code.delta_y_mm = {4.5f};
+  ofd::schema::CT_TextCode short_code = code("abcd");
+  short_code.delta_y = std::vector<float>{4.5f};
   const DisplayList short_list = layout_text(text_object({short_code}));
   const GlyphRunItem* short_run = only_run(short_list);
   REQUIRE(short_run != nullptr);
@@ -503,8 +484,8 @@ TEST(layout_vertical_label_does_not_advance) {
   // A column label carries DeltaY and no DeltaX. Its characters each sit on their own row,
   // so the run must not march to the right with the font's metric -- the empty advance list
   // becomes an explicit all-zero one that the shaper honours literally.
-  TextCode label = code("buy", 0.25f, 3.15f);
-  label.delta_y_mm = {6.35f, 6.35f};
+  ofd::schema::CT_TextCode label = code("buy", 0.25f, 3.15f);
+  label.delta_y = std::vector<float>{6.35f, 6.35f};
   const DisplayList list = layout_text(text_object({label}));
   const GlyphRunItem* run = only_run(list);
   REQUIRE(run != nullptr);
@@ -517,8 +498,8 @@ TEST(layout_vertical_label_does_not_advance) {
   CHECK_EQ(run->offsets_y_dip[2], ofd::mm_to_dip(12.7f));
 
   // A horizontal run keeps the font-metric reading of a zero advance.
-  TextCode horizontal = code("Hi");
-  horizontal.delta_x_mm = {2.0f};
+  ofd::schema::CT_TextCode horizontal = code("Hi");
+  horizontal.delta_x = std::vector<float>{2.0f};
   const DisplayList horizontal_list = layout_text(text_object({horizontal}));
   const GlyphRunItem* horizontal_run = only_run(horizontal_list);
   REQUIRE(horizontal_run != nullptr);
@@ -528,23 +509,17 @@ TEST(layout_vertical_label_does_not_advance) {
 TEST(layout_background_template_paints_first) {
   // A Background template's layers paint before the page's own, so the page's content sits on
   // top of them. The page size still comes from the page's content, not the template's.
-  PathObject template_path;
-  template_path.data = "M 0 0 L 10 0";
-  template_path.line_width_mm = 1.0f;
-  template_path.stroke = ofd::Paint{ofd::Color{}, std::nullopt};
-  Layer template_layer;
-  template_layer.objects.emplace_back(template_path);
-  PageContent background;
-  background.layers.push_back(std::move(template_layer));
-
-  PageContent page;
-  page.width_mm = 210.0f;
-  page.height_mm = 140.0f;
-  page.layers.push_back(Layer{{text_object({code("page")})}, std::nullopt});
+  PathObject template_path = test::path_of("M 0 0 L 10 0");
+  template_path.line_width = 1.0f;
+  template_path.stroke = true;
+  const ofd::schema::Page background =
+      test::page_of({test::layer_of({template_path})}, std::nullopt);
+  const ofd::schema::Page page =
+      test::page_of({text_object({code("page")})}, ofd::BBox{0.0f, 0.0f, 210.0f, 140.0f});
 
   LayoutInput in;
   in.content = &page;
-  in.background_template = &background;
+  in.templates.push_back(ofd::TemplatePage{&background, ofd::PaintOrder::Background});
   const DisplayList list = ofd::layout_page(in);
 
   REQUIRE(list.items.size() == std::size_t{2});
@@ -558,8 +533,8 @@ TEST(layout_keeps_the_spaces_a_text_code_is_written_with) {
   // " AI " as a producer writes it: the leading space has its own advance in DeltaX, and the run
   // must lay out four characters so the Latin starts where the space ends. Trimming the text
   // would apply the space's advance to 'A' and put 'I' inside it.
-  TextCode text_code = code(" AI ");
-  text_code.delta_x_mm = {0.3f, 0.6f, 0.2f};
+  ofd::schema::CT_TextCode text_code = code(" AI ");
+  text_code.delta_x = std::vector<float>{0.3f, 0.6f, 0.2f};
   const DisplayList list = layout_text(text_object({text_code}));
   const GlyphRunItem* run = only_run(list);
   REQUIRE(run != nullptr);

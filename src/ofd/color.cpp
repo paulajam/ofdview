@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdint>
 
-#include "ofd/content.hpp"
+#include "ofd/paint.hpp"
 
 namespace ofd {
 namespace {

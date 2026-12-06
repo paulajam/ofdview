@@ -475,6 +475,6 @@ it is genuinely about what lies behind it.
 - Internal text encoding is UTF-8; Win32 boundaries are UTF-16.
 - Nothing under `src/ofd` may include Windows headers.
 - Schema types live in `namespace ofd::schema`, keep the XSD names (`CT_Text`, `Page`, `TextObject`),
-  and never include a render header. They say what the document wrote; `content.cpp`,
+  and never include a render header. They say what the document wrote; `layout*.cpp`,
   `resources.cpp`, `package.cpp` and `signature.cpp` say what the viewer draws.
 - Sources are ASCII.

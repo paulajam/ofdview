@@ -5,91 +5,120 @@
 #include <variant>
 #include <vector>
 
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
+#include "ofd/resources.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 
 namespace ofd {
+namespace {
 
 // One object's clips and its own box, whichever kind it is -- a composite included, since a group is
-// a graphic unit like any other and 表 34 gives it the same three attributes.
-const std::vector<ClipArea>& object_clips(const ContentObject& object) {
-  static const std::vector<ClipArea> kNone;
-  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+// a graphic unit like any other and 表 34 gives it the same three attributes. A page block is the
+// one object that is not a unit: it only groups, so it answers none of them.
+const std::vector<schema::CT_Clip>& object_clips(const schema::PageObject& object) {
+  static const std::vector<schema::CT_Clip> kNone;
+  if (const auto* text = std::get_if<schema::TextObject>(&object)) {
     return text->clips;
   }
-  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+  if (const auto* path = std::get_if<schema::PathObject>(&object)) {
     return path->clips;
   }
-  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+  if (const auto* image = std::get_if<schema::ImageObject>(&object)) {
     return image->clips;
   }
-  if (const std::shared_ptr<CompositeObject>* composite =
-          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
-    return (*composite)->clips;
+  if (const auto* composite = std::get_if<std::shared_ptr<schema::CompositeObject>>(&object)) {
+    return *composite == nullptr ? kNone : (*composite)->clips;
   }
   return kNone;
 }
 
-const BBox& object_boundary(const ContentObject& object) {
+const BBox& object_boundary(const schema::PageObject& object) {
   static const BBox kNone;
-  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+  if (const auto* text = std::get_if<schema::TextObject>(&object)) {
     return text->boundary;
   }
-  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+  if (const auto* path = std::get_if<schema::PathObject>(&object)) {
     return path->boundary;
   }
-  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+  if (const auto* image = std::get_if<schema::ImageObject>(&object)) {
     return image->boundary;
   }
-  if (const std::shared_ptr<CompositeObject>* composite =
-          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
-    return (*composite)->boundary;
+  if (const auto* composite = std::get_if<std::shared_ptr<schema::CompositeObject>>(&object)) {
+    return *composite == nullptr ? kNone : (*composite)->boundary;
   }
   return kNone;
 }
 
-std::optional<Matrix> object_ctm(const ContentObject& object) {
-  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+std::optional<Matrix> object_ctm(const schema::PageObject& object) {
+  if (const auto* text = std::get_if<schema::TextObject>(&object)) {
     return text->ctm;
   }
-  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+  if (const auto* path = std::get_if<schema::PathObject>(&object)) {
     return path->ctm;
   }
-  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+  if (const auto* image = std::get_if<schema::ImageObject>(&object)) {
     return image->ctm;
   }
-  if (const std::shared_ptr<CompositeObject>* composite =
-          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
-    return (*composite)->ctm;
+  if (const auto* composite = std::get_if<std::shared_ptr<schema::CompositeObject>>(&object)) {
+    return *composite == nullptr ? std::nullopt : (*composite)->ctm;
   }
   return std::nullopt;
 }
 
-bool object_has_boundary(const ContentObject& object) {
-  if (const TextObject* text = std::get_if<TextObject>(&object)) {
+bool object_has_boundary(const schema::PageObject& object) {
+  if (const auto* text = std::get_if<schema::TextObject>(&object)) {
     return text->has_boundary;
   }
-  if (const PathObject* path = std::get_if<PathObject>(&object)) {
+  if (const auto* path = std::get_if<schema::PathObject>(&object)) {
     return path->has_boundary;
   }
-  if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+  if (const auto* image = std::get_if<schema::ImageObject>(&object)) {
     return image->has_boundary;
   }
-  if (const std::shared_ptr<CompositeObject>* composite =
-          std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
-    return (*composite)->has_boundary;
+  if (const auto* composite = std::get_if<std::shared_ptr<schema::CompositeObject>>(&object)) {
+    return *composite != nullptr && (*composite)->has_boundary;
   }
   return false;
 }
 
+// `Visible` (表 34) is the document's own "do not show this": a unit that writes it false costs
+// nothing. A page block has no such attribute and always groups.
+bool object_visible(const schema::PageObject& object) {
+  if (const auto* text = std::get_if<schema::TextObject>(&object)) {
+    return text->visible;
+  }
+  if (const auto* path = std::get_if<schema::PathObject>(&object)) {
+    return path->visible;
+  }
+  if (const auto* image = std::get_if<schema::ImageObject>(&object)) {
+    return image->visible;
+  }
+  if (const auto* composite = std::get_if<std::shared_ptr<schema::CompositeObject>>(&object)) {
+    return *composite != nullptr && (*composite)->visible;
+  }
+  return true;
+}
+
+}  // namespace
+
+void PagePainter::paint_objects(const std::vector<schema::PageObject>& objects, const Frame& frame,
+                                const DrawParamRes* inherited, int depth) {
+  for (const schema::PageObject& object : objects) {
+    paint_object(object, frame, inherited, depth);
+  }
+}
+
 // Paints one object in the frame of the container that holds it: its own box and clips bracket it,
-// and its coordinates are read in that container's space. A composite then paints its children in
-// the frame its own Boundary and CTM make, which is how a group of groups composes.
-void PagePainter::paint_object(const ContentObject& object, const Frame& frame, int depth) {
-  const std::vector<ClipArea>& clips = object_clips(object);
+// and its coordinates are read in that container's space. A page block recurses into the objects it
+// groups, in the same frame; a composite paints its children in the frame its own Boundary and CTM
+// make, which is how a group of groups composes.
+void PagePainter::paint_object(const schema::PageObject& object, const Frame& frame,
+                               const DrawParamRes* inherited, int depth) {
+  if (!object_visible(object)) {
+    return;
+  }
   const BBox& boundary = object_boundary(object);
-  const bool has_boundary = object_has_boundary(object);
   // A Boundary places the unit and says how large it is; it does not cut the ink off at its edge.
   // Two documents say so. A sample's four groups are one figure turned 120 degrees about its own
   // centre, and they can only coincide if the corner markers that straddle the box survive -- a
@@ -101,33 +130,37 @@ void PagePainter::paint_object(const ContentObject& object, const Frame& frame, 
   // carries such a text object as a trap for readers that place it by its TextCode alone, and the
   // reference render of that page has no ink there. The attribute is optional, and a unit the file
   // left it off draws to its own edge.
-  if (has_boundary && (boundary.w <= 0.0f || boundary.h <= 0.0f)) {
+  if (object_has_boundary(object) && (boundary.w <= 0.0f || boundary.h <= 0.0f)) {
     return;
   }
   // An object's own `Clips` are written in its own space, so they are placed by the same frame its
   // content is: the Boundary origin and CTM inside, the container's frame outside.
   const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
   int pushed = 0;
-  for (const ClipArea& area : clips) {
-    if (const std::optional<ClipItem> clip = clip_area_item(area, own)) {
-      list_.items.push_back(*clip);
-      ++pushed;
+  for (const schema::CT_Clip& clip : object_clips(object)) {
+    for (const schema::ClipArea& area : clip.areas) {
+      if (const std::optional<ClipItem> item = clip_area_item(area, own)) {
+        list_.items.push_back(*item);
+        ++pushed;
+      }
     }
   }
-  if (const TextObject* text = std::get_if<TextObject>(&object)) {
-    paint_text(*text, frame);
-  } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
-    paint_path(*path, frame);
-  } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
+  if (const auto* text = std::get_if<schema::TextObject>(&object)) {
+    paint_text(*text, frame, inherited);
+  } else if (const auto* path = std::get_if<schema::PathObject>(&object)) {
+    paint_path(*path, frame, inherited);
+  } else if (const auto* image = std::get_if<schema::ImageObject>(&object)) {
     paint_image(*image, frame);
-  } else if (const std::shared_ptr<CompositeObject>* composite =
-                 std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
-    if (*composite != nullptr && depth < kMaxCompositeDepth) {
-      const Frame inner =
-          compose(frame, object_frame((*composite)->boundary, (*composite)->ctm));
-      for (const ContentObject& child : (*composite)->objects) {
-        paint_object(child, inner, depth + 1);
-      }
+  } else if (const auto* block = std::get_if<std::shared_ptr<schema::PageBlock>>(&object)) {
+    // CT_Layer extends CT_PageBlock: a block inside a layer holds the layer's own objects, in
+    // document order. A block only groups -- it clips nothing.
+    if (*block != nullptr && before_limit(depth)) {
+      paint_objects((*block)->objects, frame, inherited, depth + 1);
+    }
+  } else if (const auto* composite =
+                 std::get_if<std::shared_ptr<schema::CompositeObject>>(&object)) {
+    if (*composite != nullptr) {
+      paint_composite(**composite, frame, inherited, depth);
     }
   }
   for (; pushed > 0; --pushed) {
@@ -135,26 +168,23 @@ void PagePainter::paint_object(const ContentObject& object, const Frame& frame, 
   }
 }
 
-// Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
-// `slot` selects the layers of one `Type`; no slot paints every layer in document order, which
-// is what a template page's own content asks for (its layers keep their internal order).
-void PagePainter::paint_layers(const PageContent& content, std::optional<PaintOrder> slot) {
-  for (const Layer& layer : content.layers) {
-    if (slot && layer.order != *slot) {
-      continue;
-    }
-    // A layer whose PageBlock carried a Boundary is bracketed by a clip pair, so a page
-    // of several blocks nests them in paint order: the pop always follows the items the
-    // push covers. A page block's box is written in the page's own space, so its frame is the
-    // identity however deep the layers nest.
-    if (layer.clip) {
-      list_.items.push_back(clip_item(*layer.clip));
-    }
-    for (const ContentObject& object : layer.objects) {
-      paint_object(object, Frame{}, 0);
-    }
-    if (layer.clip) {
-      list_.items.push_back(ClipPopItem{});
+// A group's content: the objects it holds inline when the document wrote them, and otherwise the
+// objects of the `CompositeGraphicUnit` its `ResourceID` names (表 49). The children's coordinates
+// are the group's own, so they are painted in the frame its Boundary and CTM make; the group's own
+// `DrawParam` is what they stroke and fill with when they name no pen field.
+void PagePainter::paint_composite(const schema::CompositeObject& composite, const Frame& frame,
+                                  const DrawParamRes* inherited, int depth) {
+  if (!before_limit(depth)) {
+    return;
+  }
+  const Frame inner = compose(frame, object_frame(composite.boundary, composite.ctm));
+  const DrawParamRes* const child_inherited =
+      object_draw_param(composite.draw_param, in_.res, inherited);
+  if (!composite.inline_objects.empty()) {
+    paint_objects(composite.inline_objects, inner, child_inherited, depth + 1);
+  } else if (composite.resource_id && in_.res != nullptr) {
+    if (const CompositeUnitRes* const unit = in_.res->composite_unit(*composite.resource_id)) {
+      paint_objects(unit->objects, inner, child_inherited, depth + 1);
     }
   }
 }

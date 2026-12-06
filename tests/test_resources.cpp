@@ -237,7 +237,7 @@ TEST(resources_parse_drawparam_and_multimedia) {
   REQUIRE(dashed->second.dash_pattern.has_value());
   CHECK_EQ(*dashed->second.dash_pattern, std::string("1 2"));
 
-  // A DrawParam that leaves a pen field out carries none, so content.cpp can take the value from
+  // A DrawParam that leaves a pen field out carries none, so the layout can take the value from
   // the parameter its Relative names and only then from the OFD default.
   const auto plain = resources.draw_params.find(std::string("11"));
   REQUIRE(plain != resources.draw_params.end());

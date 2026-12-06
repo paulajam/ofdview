@@ -10,9 +10,9 @@
 
 #include <wrl/client.h>
 
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/d2d_factory.hpp"
@@ -371,7 +371,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_one_component_fill_is_gray) {
       "</ofd:Layer>");
   REQUIRE(root);
 
-  const ofd::PageContent content = ofd::parse_content(root);
+  const ofd::schema::Page content = ofd::schema::parse_page(root);
   ofd::LayoutInput in;
   in.content = &content;
   const DisplayList list = ofd::layout_page(in);

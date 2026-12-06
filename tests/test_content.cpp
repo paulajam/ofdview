@@ -1,3 +1,4 @@
+// Not built: ported to tests/test_layout_resolution.cpp by tasks 6-9 (see the plan).
 #include "ofd_fixture.hpp"
 
 #include <cstddef>

@@ -1,9 +1,10 @@
 #include "ofd/layout_internal.hpp"
 
 #include <cmath>
+#include <string>
 
-#include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
 
@@ -23,17 +24,17 @@ namespace ofd {
 // written by generators write the size, files written to test a reader write the turn.
 //
 // An image object with no ResourceID names nothing the renderer could decode, so it adds
-// neither an item nor a request.
-void PagePainter::paint_image(const ImageObject& image, const Frame& frame) {
-  if (image.resource_id.empty()) {
+// neither an item nor a request. `Border` is modelled and not drawn.
+void PagePainter::paint_image(const schema::ImageObject& image, const Frame& frame) {
+  if (!image.resource_id || image.resource_id->empty()) {
     return;
   }
   ImageItem item;
-  item.image_index = images_.index_for(image.resource_id);
+  item.image_index = images_.index_for(*image.resource_id);
   // A mask is a picture file too: the same store reads it, and the renderer cuts the picture
   // with it after decoding both.
-  if (!image.mask_id.empty()) {
-    item.mask_index = images_.index_for(image.mask_id);
+  if (image.image_mask && !image.image_mask->empty()) {
+    item.mask_index = images_.index_for(*image.image_mask);
   }
   item.opacity = object_opacity(image.alpha);
   Matrix ctm;

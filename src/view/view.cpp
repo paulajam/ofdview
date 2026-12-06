@@ -4,14 +4,16 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
-#include "ofd/content.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/schema/page.hpp"
 #include "ofd/schema/read.hpp"
 #include "ofd/signature.hpp"
 #include "ofd/path.hpp"
@@ -633,8 +635,8 @@ void ViewCore::load_seals() {
         continue;
       }
       const ofd::ResourceSet stamp_resources = ofd::load_resources(stamp);
-      const ofd::PageContent stamp_content =
-          ofd::parse_content(stamp.page_content_xml(0), stamp_resources);
+      const ofd::schema::Page stamp_content =
+          ofd::schema::parse_page(stamp.page_content_xml(0));
       ofd::Package* const source = &stamp;
       ofd::LayoutInput seal_input;
       seal_input.content = &stamp_content;
@@ -699,45 +701,36 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   // spelling (a comma in an array, `DrawParamID`) is not a problem and is not reported; a value
   // that fell back to a default, or a required attribute the document left out, is.
   ofd::schema::Diagnostics diagnostics;
-  ofd::PageContent content =
-      ofd::parse_content(package->page_content_xml(page0), resources, &diagnostics);
+  ofd::schema::Page content =
+      ofd::schema::parse_page(package->page_content_xml(page0), &diagnostics);
 
-  // The page's templates, sorted into the slot their ZOrder names. Each slot's template paints
-  // under the page's own layers of that slot (GB/T 33190-2016 图16), so a Background template is
-  // the paper, a Body one sits with the body, and a Foreground one -- a stamp, typically -- stays
-  // over everything. Every reference of one slot contributes its layers in document order. A
-  // template the package names but does not ship costs that template and nothing else.
-  ofd::PageContent templates[3];
-  for (const ofd::TemplateRef& reference : content.templates) {
+  // The page's template pages, in the document order the `Template` references appear. Each paints
+  // in the slot its `ZOrder` names, under the page's own layers of that slot (GB/T 33190-2016
+  // 图16), so a Background template is the paper, a Body one sits with the body, and a Foreground
+  // one -- a stamp, typically -- stays over everything. A template the package names but does not
+  // ship costs that template and nothing else. The parsed pages live in a deque for the duration
+  // of the layout: the input points at them, and a vector would move them out from under it.
+  std::deque<ofd::schema::Page> template_pages;
+  std::vector<ofd::TemplatePage> templates;
+  for (const ofd::schema::PageTemplateRef& reference : content.templates) {
     pugi::xml_node template_root;
     try {
-      template_root = package->template_page_xml(reference.id);
+      template_root = package->template_page_xml(reference.template_id);
     } catch (const ofd::PackageError&) {
       continue;
     }
     if (!template_root) {
       continue;
     }
-    ofd::PageContent template_content = ofd::parse_content(template_root, resources, &diagnostics);
-    // 表 12: a page that writes no Area of its own takes its template's, and only then the
-    // document's PageArea answers -- which layout_page() already does when the page is still 0.
-    ofd::inherit_page_area(content, template_content);
-    ofd::PageContent& slot = templates[static_cast<std::size_t>(reference.order)];
-    if (!(slot.width_mm > 0.0f)) {
-      slot.width_mm = template_content.width_mm;
-      slot.height_mm = template_content.height_mm;
-    }
-    for (ofd::Layer& layer : template_content.layers) {
-      slot.layers.push_back(std::move(layer));
-    }
+    template_pages.push_back(ofd::schema::parse_page(template_root, &diagnostics));
+    templates.push_back(
+        ofd::TemplatePage{&template_pages.back(), ofd::paint_order_of(reference.z_order)});
   }
 
   ofd::Package* const document = &*package;
   ofd::LayoutInput input;
   input.content = &content;
-  input.background_template = templates[0].layers.empty() ? nullptr : &templates[0];
-  input.body_template = templates[1].layers.empty() ? nullptr : &templates[1];
-  input.foreground_template = templates[2].layers.empty() ? nullptr : &templates[2];
+  input.templates = std::move(templates);
   input.page = &pages[page0];
   input.res = &resources;
   input.fetch_entry = [document](std::string_view entry) {

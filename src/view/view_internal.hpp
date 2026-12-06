@@ -163,7 +163,7 @@ struct ViewCore {
   }
 
   // Opens `path` as the document. Throws OpenError when the file cannot be read at all, and
-  // the OFD layer's PackageError or ContentError when it was read and is not a valid package.
+  // the OFD layer's PackageError or SchemaError when it was read and is not a valid package.
   void open(const std::wstring& path);
   void close();
   void go_to_page(int index);
