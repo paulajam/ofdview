@@ -140,12 +140,13 @@ void PagePainter::paint_object(const schema::PageObject& object, const Frame& fr
   if (object_has_boundary(object)) {
     list_.items.push_back(clip_item(boundary, frame));
   }
-  // An object's own `Clips` are written in its own space, so they are placed by the same frame its
-  // content is: the Boundary origin and CTM inside, the container's frame outside. Each clip is one
-  // region (8.4), so it reaches the list as one push, and every push is popped after the object.
-  const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
+  // An object's own `Clips` are written in its own space, and each area's own CTM turns the numbers
+  // that area holds -- the object's CTM is no part of that, so the two are handed down separately
+  // (8.1.4, 表 33). Each clip is one region (8.4), so it reaches the list as one push, and every
+  // push is popped after the object.
+  const std::optional<Matrix> ctm = object_ctm(object);
   for (const schema::CT_Clip& clip : object_clips(object)) {
-    paint_clip(clip, own);
+    paint_clip(clip, frame, boundary, ctm);
   }
   const std::size_t pushed = list_.items.size() - first_item;
   if (const auto* text = std::get_if<schema::TextObject>(&object)) {

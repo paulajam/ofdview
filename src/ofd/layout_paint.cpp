@@ -267,7 +267,11 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
       // describe -- not a box to stretch them into. Scaling the geometry into the Boundary turned
       // a 43 mm ellipse written across an 80 mm area into the whole area, which is what a clipped
       // picture looked like next to a reader that draws it as written.
-      const Matrix area_ctm = area.ctm.value_or(Matrix{});
+      //
+      // The `Path` an area holds is a graphic unit like any other (表 35 extends 表 34), so its own
+      // CTM turns its numbers inside the area. The area's own CTM then places the area, which is
+      // the frame `paint_clip` hands down -- one turn each, not two of the same one.
+      const Matrix area_ctm = path->ctm.value_or(Matrix{});
       even_odd = even_odd && path->rule == schema::FillRule::EvenOdd;
       for (PathSeg seg : segs) {
         // Close carries no coordinates; the other segments carry one point or, for a cubic, its
@@ -278,10 +282,9 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
         for (std::size_t index = 0; index + 1 < values; index += 2) {
           const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
           const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
-          // The area's coordinates are in the space the object's own numbers are written in,
-          // which is what `frame` carries from there to the page: the object's Boundary origin and
-          // CTM, and the frame of whatever container holds it. A turned group turns its clip with
-          // it.
+          // What is left is the area's place: its own CTM (the one `paint_clip` chose for it) and
+          // the Boundary that put it in the object's space, carried by `frame`. A turned group
+          // turns its clip with it.
           seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
           seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
         }
@@ -319,9 +322,21 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
 // rule fills all the contours as their union, except that an even-odd area keeps its rule only when
 // every area agrees -- what the deleted `clips_of` computed. A page block's Boundary is a
 // `ClipItem` of its own, pushed by `paint_page`.
-void PagePainter::paint_clip(const schema::CT_Clip& clip, const Frame& frame) {
+void PagePainter::paint_clip(const schema::CT_Clip& clip, const Frame& container,
+                             const BBox& boundary, const std::optional<Matrix>& object_ctm) {
   std::optional<ClipItem> region;
   for (const schema::ClipArea& area : clip.areas) {
+    // 8.1.4 and 表 33: the clip's data is in the object's space already, and an area's CTM is a
+    // further turn of the numbers the area holds -- the object's CTM turns the object's own content
+    // and has no business with the region it is cut to. Stacked, a document whose area CTM carries
+    // the same points-to-millimetres factor its objects do gets its region shrunk by that factor
+    // twice over, and moved off what it cuts.
+    //
+    // A generator that writes no area CTM is one whose area numbers live in the same space as the
+    // object's own numbers -- the reading those clips were authored under, which the object's CTM
+    // is what places. That fallback is compatibility, not the standard's own reading.
+    const Frame frame =
+        compose(container, object_frame(boundary, area.ctm ? area.ctm : object_ctm));
     std::optional<ClipItem> item = clip_area_item(area, frame);
     if (!item) {
       continue;

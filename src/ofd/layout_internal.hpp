@@ -299,8 +299,12 @@ class PagePainter {
 
   // The region one `ofd:Clip` is (8.4), pushed as one item around the object it cuts: every area of
   // the clip is part of the same region, so their contours are filled by one winding rule -- the
-  // union, unless the areas agreed on `Rule="Even-Odd"`.
-  void paint_clip(const schema::CT_Clip& clip, const Frame& frame);
+  // union, unless the areas agreed on `Rule="Even-Odd"`. `container` is the frame the object is
+  // painted in, `boundary` the box that puts it in that frame: together they place the region, and
+  // each area's own CTM -- or the object's CTM when the area wrote none -- turns the numbers it
+  // holds (8.1.4, 表 33).
+  void paint_clip(const schema::CT_Clip& clip, const Frame& container, const BBox& boundary,
+                  const std::optional<Matrix>& object_ctm);
 
   FontStore fonts_;
   ImageStore images_;

@@ -1712,22 +1712,26 @@ TEST(resolution_parses_object_clips) {
 
   const ClipItem* clip = clip_at(list, 0);
   REQUIRE(clip != nullptr);
-  // The area's own CTM scales the path's numbers into page DIP; `C` is OFD's close, so the data is
-  // a move, two lines and the close, in that order.
+  // Two turns and a placement, each on its own step (8.1.4, 表 33, 表 34): the `Path` an area holds
+  // is a unit like any other, so its own CTM turns its numbers inside the area (2x + 1 here); the
+  // area's CTM then takes the area into the object's space (0.3528), which is the region's own
+  // millimetres. `C` is OFD's close, so the data is a move, two lines and the close, in that order.
+  const auto area_x = [](float number) { return 0.3528f * (2.0f * number + 1.0f); };
   REQUIRE(clip->segs.size() == std::size_t{4});
   CHECK(clip->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
-  CHECK_EQ(clip->segs[0].x[0], 0.0f);
-  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(0.3528f * 7.803f));
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(area_x(0.0f)));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(area_x(7.803f)));
   CHECK(clip->segs[1].kind == ofd::PathSeg::Kind::LineTo);
-  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(0.3528f * 10.722f));
-  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(0.3528f * 3.902f));
+  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(area_x(10.722f)));
+  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(area_x(3.902f)));
   CHECK(clip->segs[2].kind == ofd::PathSeg::Kind::LineTo);
-  CHECK_EQ(clip->segs[2].x[0], 0.0f);
-  CHECK_EQ(clip->segs[2].x[1], 0.0f);
+  CHECK_EQ(clip->segs[2].x[0], ofd::mm_to_dip(area_x(0.0f)));
+  CHECK_EQ(clip->segs[2].x[1], ofd::mm_to_dip(area_x(0.0f)));
   CHECK(clip->segs[3].kind == ofd::PathSeg::Kind::Close);
 
   // The area written as text joins the path area's contours in the same region: the run of glyphs
-  // it names, laid out where the document put it.
+  // it names, laid out where the document put it. This is a second `Area`, and it declares no CTM
+  // of its own -- each area is turned by its own, so the run keeps the size the document wrote.
   REQUIRE(clip->texts.size() == std::size_t{1});
   CHECK_EQ(clip->texts[0].utf8, std::string("A"));
   CHECK_EQ(clip->texts[0].size_dip, ofd::mm_to_dip(1.0f));
@@ -1746,6 +1750,75 @@ TEST(resolution_parses_object_clips) {
   CHECK_EQ(*path->fill, 0xFF008CCFu);
 
   CHECK(clip_pop_at(list, 2));
+}
+
+// 8.1.4 and 表 33: the clip's data is already in the object's space, and an `Area`'s own CTM is a
+// further transform of the numbers the area holds -- not one applied on top of the object's CTM,
+// which belongs to the object's own content. A 数科-made deck writes a page-box worth of numbers
+// under an area CTM of the same 0.3528 its objects carry; stacking the two shrank the region eight
+// times over and moved it off the thing it cuts.
+TEST(resolution_a_clip_area_ctm_places_the_numbers_it_holds) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" CTM=\"0.3528 0 0 0.3528 10 20\" "
+      "Boundary=\"19.8 95.4 320 1.4\" Fill=\"true\" "
+      "LineWidth=\"2\" Data=\"M -56.1929 -405.9685 L 1636.1703 -405.9685\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:Clips><ofd:Clip>"
+      "<ofd:Area CTM=\"0.3528 0 0 0.3528 0 0\">"
+      "<ofd:Path Boundary=\"-56.1929 -270.3465 907.087 680.315\">"
+      "<ofd:AbbreviatedData>M 0 680.315 L 907.087 680.315 L 907.087 0 L 0 0 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area></ofd:Clip></ofd:Clips>"
+      "</ofd:PathObject></ofd:Layer>");
+
+  // The object's Boundary is a clip of its own, pushed before the `Clips` it declares, so the
+  // region those areas make is the second push.
+  const ClipItem* clip = clip_at(list, 1);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  // The area's numbers, turned by the area's own CTM and moved by the object's Boundary -- the
+  // object's CTM is the object's business, so the region lands 320 x 240 mm from the seal corner.
+  const auto near = [](float a, float b) { return std::abs(a - b) < 0.05f; };
+  CHECK(near(clip->segs[0].x[0], ofd::mm_to_dip(19.8f + 0.3528f * 0.0f)));
+  CHECK(near(clip->segs[0].x[1], ofd::mm_to_dip(95.4f + 0.3528f * 680.315f)));
+  CHECK(near(clip->segs[1].x[0], ofd::mm_to_dip(19.8f + 0.3528f * 907.087f)));
+  CHECK(near(clip->segs[2].x[1], ofd::mm_to_dip(95.4f + 0.3528f * 0.0f)));
+}
+
+// 表 35's graphic object is a unit like any other, so a `Path` an area holds may carry its own CTM,
+// and 表 33 keeps that inside the area. A converter whose area numbers are the page in millimetres
+// writes that CTM as the inverse of the object's scale, which only lands on the page box when the
+// area's numbers are turned by it first and the object's CTM then places them.
+TEST(resolution_a_clip_path_ctm_turns_the_numbers_inside_the_area) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" CTM=\"136.144 0 0 105.83334 0 0\" "
+      "Boundary=\"36.91467 27.51667 136.144 105.83334\" Fill=\"true\" "
+      "Data=\"M 0 0 L 1 0 L 1 1 L 0 1\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:Clips><ofd:Clip>"
+      "<ofd:Area>"
+      "<ofd:Path CTM=\"0.00735 0 0 0.00945 0 0\" Boundary=\"0 0 136.144 105.83334\">"
+      "<ofd:AbbreviatedData>M 0 0 L 0 296.92599 L 209.97333 296.92599 L 209.97333 0 C"
+      "</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area></ofd:Clip></ofd:Clips>"
+      "</ofd:PathObject></ofd:Layer>");
+
+  const ClipItem* clip = clip_at(list, 1);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  // 0.00735 x 209.97333 x 136.144 is the 210 mm page width (to the bit); 0.00945 x 296.92599 x
+  // 105.83334 the 297 mm of its height. The area carries no CTM of its own, so the object's is what
+  // places it -- the region is the page box, which is the no-op clip the converter meant.
+  const float across = 0.00735f * 209.97333f * 136.144f;
+  const float down = 0.00945f * 296.92599f * 105.83334f;
+  CHECK(std::abs(across - 210.0f) < 0.2f);
+  CHECK(std::abs(down - 297.0f) < 0.2f);
+  const auto near = [](float a, float b) { return std::abs(a - b) < 0.05f; };
+  CHECK(near(clip->segs[0].x[0], ofd::mm_to_dip(36.91467f)));
+  CHECK(near(clip->segs[0].x[1], ofd::mm_to_dip(27.51667f)));
+  CHECK(near(clip->segs[2].x[0], ofd::mm_to_dip(36.91467f + across)));
+  CHECK(near(clip->segs[2].x[1], ofd::mm_to_dip(27.51667f + down)));
 }
 
 // 8.4: the areas of one `Clip` are one region. Two path areas therefore reach the list as one
