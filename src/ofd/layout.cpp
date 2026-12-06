@@ -1,4 +1,5 @@
 #include "ofd/layout.hpp"
+#include "ofd/layout_internal.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -6,7 +7,6 @@
 #include <limits>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -95,13 +95,6 @@ void write_residual_transform(const Matrix& m, float scale, float out[6]) {
 // without bound; 32 is far past any real group, where one composite holding another is already
 // unusual.
 constexpr int kMaxCompositeDepth = 32;
-
-// Where a container's own space sits on the page, in millimetres: page = linear . p + translation.
-// A page's content is drawn in the page's own space, so the frame starts as the identity; a
-// composite hands its children the frame its own Boundary and CTM make, and a nested composite
-// composes again -- three nested turns of 120 degrees come back to the identity, which is exactly
-// what a sample checks.
-using Frame = Matrix;
 
 // `outer` applied to what `inner` produces, both in millimetres.
 Frame compose(const Frame& outer, const Frame& inner) {
@@ -236,81 +229,6 @@ std::vector<float> rises(const TextCode& code, float scale) {
   }
   return result;
 }
-
-// What a text object's Font reference resolved to: the family the renderer may find
-// system-wide, and the index of the loaded embedded file (-1 when there is none).
-struct ResolvedFont {
-  std::string family;
-  int embedded_font{-1};
-  // 表 44's shape hints, which a system stand-in for a missing family is matched against.
-  bool serif{false};
-  bool fixed_width{false};
-  // The face the resource names is itself bold or slanted: `Bold`/`Italic` on CT_Font.
-  bool bold{false};
-  bool italic{false};
-};
-
-// Resolves the fonts one page's text objects reference. Each embedded file is read once
-// per package entry however many objects ask for it, and a failed read is remembered so
-// the archive is not reopened for every run that shares it.
-class FontStore {
- public:
-  FontStore(const LayoutInput& in, DisplayList& list) : in_(in), list_(list) {}
-
-  ResolvedFont resolve(const TextObject& text) {
-    ResolvedFont resolved;
-    const FontRes* font = in_.res == nullptr ? nullptr : in_.res->font(text.font_id);
-    if (font == nullptr) {
-      ++list_.degraded_font_count;
-      return resolved;
-    }
-    // A family name is what a system font is chosen by; FontName is the full name of the
-    // face and only stands in when the document leaves FamilyName out.
-    resolved.family = font->family_name.empty() ? font->font_name : font->family_name;
-    resolved.bold = font->bold;
-    resolved.italic = font->italic;
-    resolved.serif = font->serif;
-    resolved.fixed_width = font->fixed_width;
-    if (font->base_loc.empty()) {
-      return resolved;
-    }
-    resolved.embedded_font = embedded_index(font->base_loc, resolved.family);
-    if (resolved.embedded_font < 0) {
-      ++list_.degraded_font_count;
-    }
-    return resolved;
-  }
-
- private:
-  // Index of `entry`'s file in DisplayList::embedded_fonts, or -1 when it cannot be read.
-  int embedded_index(const std::string& entry, const std::string& family) {
-    const auto cached = embedded_by_entry_.find(entry);
-    if (cached != embedded_by_entry_.end()) {
-      return cached->second;
-    }
-    int index = -1;
-    if (in_.fetch_entry) {
-      std::vector<std::byte> bytes;
-      try {
-        bytes = in_.fetch_entry(entry);
-      } catch (...) {
-        // A font the package names but does not ship is a degraded page, not a failed
-        // one: the run falls back to the system font of the same family. Everything is
-        // caught, not just std::exception, so layout_page() can promise never to throw.
-      }
-      if (!bytes.empty()) {
-        index = static_cast<int>(list_.embedded_fonts.size());
-        list_.embedded_fonts.push_back(EmbeddedFont{family, std::move(bytes)});
-      }
-    }
-    embedded_by_entry_.emplace(entry, index);
-    return index;
-  }
-
-  const LayoutInput& in_;
-  DisplayList& list_;
-  std::map<std::string, int> embedded_by_entry_;
-};
 
 // What one TextCode's `CGTransform` entries name: the glyphs to draw, and per glyph the character
 // it draws.
@@ -624,155 +542,6 @@ std::vector<float> dash_lengths(std::string_view pattern) {
   return lengths;
 }
 
-// One path: its segments parsed from the OFD `Data` string and converted to DIP, its paint
-// and stroke parameters, and the object CTM for the renderer to apply on top. A path whose
-// data yields no segment draws nothing and adds no item.
-void add_path(const PathObject& path, DisplayList& list, const Frame& frame) {
-  std::vector<PathSeg> segs = parse_path_data(path.data);
-  if (segs.empty()) {
-    return;
-  }
-  for (PathSeg& seg : segs) {
-    // The path's points stay in the object's own space and are converted to DIP only; the
-    // Boundary and the CTM travel in the item's transform, which maps them onto the page.
-    const int coordinates =
-        seg.kind == PathSeg::Kind::Close ? 0 : (seg.kind == PathSeg::Kind::CubicTo ? 6 : 2);
-    for (int index = 0; index < coordinates; ++index) {
-      seg.x[index] = mm_to_dip(seg.x[index]);
-    }
-  }
-
-  PathItem item;
-  item.segs = std::move(segs);
-  // `Alpha` on the unit multiplies both the colour and the ramp, which is what makes a
-  // translucent watermark path translucent instead of opaque black.
-  const float alpha = object_opacity(path.alpha);
-  if (path.fill) {
-    item.fill = paint_word(*path.fill, path.alpha);
-    item.fill_gradient = append_paint(list, *path.fill, path.boundary, alpha, frame);
-  }
-  if (path.stroke) {
-    item.stroke = paint_word(*path.stroke, path.alpha);
-    item.stroke_gradient = append_paint(list, *path.stroke, path.boundary, alpha, frame);
-  }
-  item.even_odd = path.even_odd;
-  item.stroke_width_dip = mm_to_dip(path.line_width_mm);
-  item.dash = dash_lengths(path.dash_pattern);
-  item.dash_offset_dip = mm_to_dip(path.dash_offset_mm);
-  item.cap = path.cap;
-  item.join = path.join;
-  item.miter_limit = path.miter_limit;
-  // page = container frame o (Boundary + CTM(local)), the same composition a text code uses: the
-  // CTM's linear part rotates or scales the points, the Boundary origin is added after it, and the
-  // frame of whatever holds the object places the result -- the identity at the top of a page.
-  const Frame page = compose(frame, object_frame(path.boundary, path.ctm));
-  item.transform[0] = page.a;
-  item.transform[1] = page.b;
-  item.transform[2] = page.c;
-  item.transform[3] = page.d;
-  item.transform[4] = mm_to_dip(page.e);
-  item.transform[5] = mm_to_dip(page.f);
-  list.items.push_back(std::move(item));
-}
-
-// One ImageRequest per distinct MultiMedia resource: several ImageObjects may place the
-// same image, and the renderer should decode it once. Each request carries the file itself,
-// read here so that painting a page never reopens the package.
-class ImageStore {
- public:
-  ImageStore(const LayoutInput& in, DisplayList& list) : in_(in), list_(list) {}
-
-  int index_for(const std::string& resource_id) {
-    const auto cached = index_by_id_.find(resource_id);
-    if (cached != index_by_id_.end()) {
-      return cached->second;
-    }
-    const int index = static_cast<int>(list_.images.size());
-    ImageRequest request;
-    request.resource_id = resource_id;
-    request.bytes = read_resource(resource_id);
-    list_.images.push_back(std::move(request));
-    index_by_id_.emplace(resource_id, index);
-    return index;
-  }
-
- private:
-  // The encoded bytes of `resource_id`'s file, or empty when the tables do not hold the
-  // resource, when the package does not ship the entry, or when reading it fails. Nothing
-  // here may throw: a page whose image is missing still lays out, and the renderer leaves
-  // that one picture out.
-  std::vector<std::byte> read_resource(const std::string& resource_id) {
-    const MultimediaRes* const media =
-        in_.res == nullptr ? nullptr : in_.res->multimedia(resource_id);
-    if (media == nullptr || media->media_file.empty() || !in_.fetch_entry) {
-      return {};
-    }
-    try {
-      return in_.fetch_entry(media->media_file);
-    } catch (...) {
-      // Everything is caught, not just std::exception, so layout_page() can promise never
-      // to throw.
-      return {};
-    }
-  }
-
-  const LayoutInput& in_;
-  DisplayList& list_;
-  std::map<std::string, int> index_by_id_;
-};
-
-// One image in its destination rectangle. An OFD image is drawn into the unit square and
-// transformed by the object CTM; the Boundary then places it on the page. So a CTM with a
-// scale draws that much of the page -- a 20x CTM is a 20 mm picture, and that is how the
-// e-invoice's 20 mm QR code is written: the scale *is* the size, and the Boundary agrees with
-// it.
-//
-// A CTM that changes no area is not that. It cannot be the size, because there is nothing to
-// size with, so it is a turn of the object's own box -- how a sample writes a mirrored or
-// rotated picture into a box it has already sized: `-1 0 0 1 58 0` over a 58 mm wide Boundary
-// mirrors the box, translation and all. Reading such a one as the size of the unit square
-// leaves a 1 mm speck in the corner, which is what the two documents disagree about: files
-// written by generators write the size, files written to test a reader write the turn.
-//
-// An image object with no ResourceID names nothing the renderer could decode, so it adds
-// neither an item nor a request.
-void add_image(const ImageObject& image, ImageStore& images, DisplayList& list,
-               const Frame& frame) {
-  if (image.resource_id.empty()) {
-    return;
-  }
-  ImageItem item;
-  item.image_index = images.index_for(image.resource_id);
-  // A mask is a picture file too: the same store reads it, and the renderer cuts the picture
-  // with it after decoding both.
-  if (!image.mask_id.empty()) {
-    item.mask_index = images.index_for(image.mask_id);
-  }
-  item.opacity = object_opacity(image.alpha);
-  Matrix ctm;
-  if (image.ctm) {
-    ctm = *image.ctm;
-  }
-  // The linear part's determinant is the area it multiplies: one means the image's own box is
-  // what is being turned, anything else means the CTM is the picture's size.
-  const float area = ctm.a * ctm.d - ctm.b * ctm.c;
-  const bool turns_the_box = std::fabs(std::fabs(area) - 1.0f) <= 1e-4f;
-  // What the picture is drawn into, in its own space: its box, or the unit square the CTM
-  // scales. Either way the matrix then places it on the page, the Boundary's origin added to the
-  // CTM's own translation -- one composition for both readings, so a turn of the box is drawn by
-  // the same code that sizes a picture.
-  item.dest_w = mm_to_dip(turns_the_box ? image.boundary.w : 1.0f);
-  item.dest_h = mm_to_dip(turns_the_box ? image.boundary.h : 1.0f);
-  const Frame page = compose(frame, object_frame(image.boundary, image.ctm));
-  item.transform[0] = page.a;
-  item.transform[1] = page.b;
-  item.transform[2] = page.c;
-  item.transform[3] = page.d;
-  item.transform[4] = mm_to_dip(page.e);
-  item.transform[5] = mm_to_dip(page.f);
-  list.items.push_back(item);
-}
-
 // The region a Boundary clips to, as segments in DIP: a rectangle in the container's own space, put
 // on the page by `frame`. Inside a composite that turns its children the rectangle turns with
 // them, which is why it is built as four corners rather than as two ranges. A page block's box is
@@ -797,11 +566,124 @@ ClipItem clip_item(const BBox& box, const Frame& frame = Frame{}) {
   return clip;
 }
 
+}  // namespace
+
+PagePainter::PagePainter(const LayoutInput& in, DisplayList& list)
+    : fonts_(in, list), images_(in, list), list_(list), in_(in) {}
+
+// A clip area's text is laid out into a list of its own -- see clip_area_item -- so the glyph
+// runs are still built by a function that takes the list it appends to; painting the page's
+// text is that function writing to this painter's store and list.
+void PagePainter::paint_text(const TextObject& text, const Frame& frame) {
+  add_text(text, fonts_, list_, frame);
+}
+
+// One path: its segments parsed from the OFD `Data` string and converted to DIP, its paint
+// and stroke parameters, and the object CTM for the renderer to apply on top. A path whose
+// data yields no segment draws nothing and adds no item.
+void PagePainter::paint_path(const PathObject& path, const Frame& frame) {
+  std::vector<PathSeg> segs = parse_path_data(path.data);
+  if (segs.empty()) {
+    return;
+  }
+  for (PathSeg& seg : segs) {
+    // The path's points stay in the object's own space and are converted to DIP only; the
+    // Boundary and the CTM travel in the item's transform, which maps them onto the page.
+    const int coordinates =
+        seg.kind == PathSeg::Kind::Close ? 0 : (seg.kind == PathSeg::Kind::CubicTo ? 6 : 2);
+    for (int index = 0; index < coordinates; ++index) {
+      seg.x[index] = mm_to_dip(seg.x[index]);
+    }
+  }
+
+  PathItem item;
+  item.segs = std::move(segs);
+  // `Alpha` on the unit multiplies both the colour and the ramp, which is what makes a
+  // translucent watermark path translucent instead of opaque black.
+  const float alpha = object_opacity(path.alpha);
+  if (path.fill) {
+    item.fill = paint_word(*path.fill, path.alpha);
+    item.fill_gradient = append_paint(list_, *path.fill, path.boundary, alpha, frame);
+  }
+  if (path.stroke) {
+    item.stroke = paint_word(*path.stroke, path.alpha);
+    item.stroke_gradient = append_paint(list_, *path.stroke, path.boundary, alpha, frame);
+  }
+  item.even_odd = path.even_odd;
+  item.stroke_width_dip = mm_to_dip(path.line_width_mm);
+  item.dash = dash_lengths(path.dash_pattern);
+  item.dash_offset_dip = mm_to_dip(path.dash_offset_mm);
+  item.cap = path.cap;
+  item.join = path.join;
+  item.miter_limit = path.miter_limit;
+  // page = container frame o (Boundary + CTM(local)), the same composition a text code uses: the
+  // CTM's linear part rotates or scales the points, the Boundary origin is added after it, and the
+  // frame of whatever holds the object places the result -- the identity at the top of a page.
+  const Frame page = compose(frame, object_frame(path.boundary, path.ctm));
+  item.transform[0] = page.a;
+  item.transform[1] = page.b;
+  item.transform[2] = page.c;
+  item.transform[3] = page.d;
+  item.transform[4] = mm_to_dip(page.e);
+  item.transform[5] = mm_to_dip(page.f);
+  list_.items.push_back(std::move(item));
+}
+
+// One image in its destination rectangle. An OFD image is drawn into the unit square and
+// transformed by the object CTM; the Boundary then places it on the page. So a CTM with a
+// scale draws that much of the page -- a 20x CTM is a 20 mm picture, and that is how the
+// e-invoice's 20 mm QR code is written: the scale *is* the size, and the Boundary agrees with
+// it.
+//
+// A CTM that changes no area is not that. It cannot be the size, because there is nothing to
+// size with, so it is a turn of the object's own box -- how a sample writes a mirrored or
+// rotated picture into a box it has already sized: `-1 0 0 1 58 0` over a 58 mm wide Boundary
+// mirrors the box, translation and all. Reading such a one as the size of the unit square
+// leaves a 1 mm speck in the corner, which is what the two documents disagree about: files
+// written by generators write the size, files written to test a reader write the turn.
+//
+// An image object with no ResourceID names nothing the renderer could decode, so it adds
+// neither an item nor a request.
+void PagePainter::paint_image(const ImageObject& image, const Frame& frame) {
+  if (image.resource_id.empty()) {
+    return;
+  }
+  ImageItem item;
+  item.image_index = images_.index_for(image.resource_id);
+  // A mask is a picture file too: the same store reads it, and the renderer cuts the picture
+  // with it after decoding both.
+  if (!image.mask_id.empty()) {
+    item.mask_index = images_.index_for(image.mask_id);
+  }
+  item.opacity = object_opacity(image.alpha);
+  Matrix ctm;
+  if (image.ctm) {
+    ctm = *image.ctm;
+  }
+  // The linear part's determinant is the area it multiplies: one means the image's own box is
+  // what is being turned, anything else means the CTM is the picture's size.
+  const float area = ctm.a * ctm.d - ctm.b * ctm.c;
+  const bool turns_the_box = std::fabs(std::fabs(area) - 1.0f) <= 1e-4f;
+  // What the picture is drawn into, in its own space: its box, or the unit square the CTM
+  // scales. Either way the matrix then places it on the page, the Boundary's origin added to the
+  // CTM's own translation -- one composition for both readings, so a turn of the box is drawn by
+  // the same code that sizes a picture.
+  item.dest_w = mm_to_dip(turns_the_box ? image.boundary.w : 1.0f);
+  item.dest_h = mm_to_dip(turns_the_box ? image.boundary.h : 1.0f);
+  const Frame page = compose(frame, object_frame(image.boundary, image.ctm));
+  item.transform[0] = page.a;
+  item.transform[1] = page.b;
+  item.transform[2] = page.c;
+  item.transform[3] = page.d;
+  item.transform[4] = mm_to_dip(page.e);
+  item.transform[5] = mm_to_dip(page.f);
+  list_.items.push_back(item);
+}
 
 // The clip one `ofd:Clip` region describes, in page DIP. 8.4 makes the region the union of its
 // areas, so every path becomes one more contour of a single geometry and every text area one more
 // run of glyph outlines; wrapping each area in a clip of its own would intersect them instead.
-std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame, FontStore& fonts) {
+std::optional<ClipItem> PagePainter::clip_area_item(const ClipArea& area, const Frame& frame) {
   ClipItem clip;
   bool all_even_odd = true;
   for (const ClipArea::Area& path : area.paths) {
@@ -853,7 +735,7 @@ std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame,
     object.codes = text.codes;
     object.glyph_maps = text.glyph_maps;
     DisplayList runs;
-    add_text(object, fonts, runs, frame);
+    add_text(object, fonts_, runs, frame);
     for (auto& item : runs.items) {
       if (auto* run = std::get_if<GlyphRunItem>(&item)) {
         clip.texts.push_back(std::move(*run));
@@ -870,9 +752,6 @@ std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame,
   return clip;
 }
 
-// Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
-// `slot` selects the layers of one `Type`; no slot paints every layer in document order, which
-// is what a template page's own content asks for (its layers keep their internal order).
 // One object's clips and its own box, whichever kind it is -- a composite included, since a group is
 // a graphic unit like any other and 表 34 gives it the same three attributes.
 const std::vector<ClipArea>& object_clips(const ContentObject& object) {
@@ -948,8 +827,7 @@ bool object_has_boundary(const ContentObject& object) {
 // Paints one object in the frame of the container that holds it: its own box and clips bracket it,
 // and its coordinates are read in that container's space. A composite then paints its children in
 // the frame its own Boundary and CTM make, which is how a group of groups composes.
-void paint_object(const ContentObject& object, FontStore& fonts, ImageStore& images,
-                  DisplayList& list, const Frame& frame, int depth) {
+void PagePainter::paint_object(const ContentObject& object, const Frame& frame, int depth) {
   const std::vector<ClipArea>& clips = object_clips(object);
   const BBox& boundary = object_boundary(object);
   const bool has_boundary = object_has_boundary(object);
@@ -972,37 +850,36 @@ void paint_object(const ContentObject& object, FontStore& fonts, ImageStore& ima
   const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
   int pushed = 0;
   for (const ClipArea& area : clips) {
-    if (const std::optional<ClipItem> clip = clip_area_item(area, own, fonts)) {
-      list.items.push_back(*clip);
+    if (const std::optional<ClipItem> clip = clip_area_item(area, own)) {
+      list_.items.push_back(*clip);
       ++pushed;
     }
   }
   if (const TextObject* text = std::get_if<TextObject>(&object)) {
-    add_text(*text, fonts, list, frame);
+    paint_text(*text, frame);
   } else if (const PathObject* path = std::get_if<PathObject>(&object)) {
-    add_path(*path, list, frame);
+    paint_path(*path, frame);
   } else if (const ImageObject* image = std::get_if<ImageObject>(&object)) {
-    add_image(*image, images, list, frame);
+    paint_image(*image, frame);
   } else if (const std::shared_ptr<CompositeObject>* composite =
                  std::get_if<std::shared_ptr<CompositeObject>>(&object)) {
     if (*composite != nullptr && depth < kMaxCompositeDepth) {
       const Frame inner =
           compose(frame, object_frame((*composite)->boundary, (*composite)->ctm));
       for (const ContentObject& child : (*composite)->objects) {
-        paint_object(child, fonts, images, list, inner, depth + 1);
+        paint_object(child, inner, depth + 1);
       }
     }
   }
   for (; pushed > 0; --pushed) {
-    list.items.push_back(ClipPopItem{});
+    list_.items.push_back(ClipPopItem{});
   }
 }
 
 // Appends one layer's items in paint order, bracketing a clipped layer with its clip pair.
 // `slot` selects the layers of one `Type`; no slot paints every layer in document order, which
 // is what a template page's own content asks for (its layers keep their internal order).
-void paint_layers(const PageContent& content, std::optional<PaintOrder> slot, FontStore& fonts,
-                  ImageStore& images, DisplayList& list) {
+void PagePainter::paint_layers(const PageContent& content, std::optional<PaintOrder> slot) {
   for (const Layer& layer : content.layers) {
     if (slot && layer.order != *slot) {
       continue;
@@ -1012,18 +889,16 @@ void paint_layers(const PageContent& content, std::optional<PaintOrder> slot, Fo
     // push covers. A page block's box is written in the page's own space, so its frame is the
     // identity however deep the layers nest.
     if (layer.clip) {
-      list.items.push_back(clip_item(*layer.clip));
+      list_.items.push_back(clip_item(*layer.clip));
     }
     for (const ContentObject& object : layer.objects) {
-      paint_object(object, fonts, images, list, Frame{}, 0);
+      paint_object(object, Frame{}, 0);
     }
     if (layer.clip) {
-      list.items.push_back(ClipPopItem{});
+      list_.items.push_back(ClipPopItem{});
     }
   }
 }
-
-}  // namespace
 
 DisplayList layout_page(const LayoutInput& in) {
   DisplayList list;
@@ -1041,8 +916,7 @@ DisplayList layout_page(const LayoutInput& in) {
   list.width_dip = mm_to_dip(width_mm);
   list.height_dip = mm_to_dip(height_mm);
 
-  FontStore fonts(in, list);
-  ImageStore images(in, list);
+  PagePainter painter(in, list);
   // GB/T 33190-2016 图16: each slot is painted bottom to top -- the template of the slot, then
   // the page's own layers of it. Background first, Foreground last, so a foreground template (a
   // stamp) or a foreground layer stays over the body however the document orders it.
@@ -1053,9 +927,9 @@ DisplayList layout_page(const LayoutInput& in) {
   };
   for (const auto& [slot, template_content] : slots) {
     if (template_content != nullptr) {
-      paint_layers(*template_content, std::nullopt, fonts, images, list);
+      painter.paint_layers(*template_content, std::nullopt);
     }
-    paint_layers(content, slot, fonts, images, list);
+    painter.paint_layers(content, slot);
   }
   return list;
 }
