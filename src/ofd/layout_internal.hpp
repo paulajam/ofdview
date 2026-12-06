@@ -202,6 +202,10 @@ float object_opacity(int alpha);
 // the same pen a path is, so both read it here.
 std::vector<float> dash_lengths(std::string_view pattern);
 
+// The region a Boundary clips to, as segments in DIP: a rectangle in the container's own space,
+// placed on the page by `frame`; the identity is what a page block's box asks for.
+ClipItem clip_item(const BBox& box, const Frame& frame = Frame{});
+
 // The ramp one paint carries, appended to the list as a GradientItem; -1 when the paint is only a
 // colour.
 int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha,

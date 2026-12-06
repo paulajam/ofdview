@@ -1,14 +1,12 @@
 #include "ofd/layout_internal.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -274,10 +272,6 @@ void append_turned_runs(const GlyphRunItem& run, int turn, DisplayList& list) {
   }
 }
 
-bool is_space(char c) {
-  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
-}
-
 // What every TextCode of one object shares, computed once before the loop: the resolved font, the
 // paints, the size and pen the object is drawn at, how its pen moves, and the object and frame the
 // per-code body reads its own coordinates, weight and glyph map from.
@@ -404,46 +398,6 @@ void paint_code(const TextCode& code, const TextShared& shared, int code_index,
 }
 
 }  // namespace
-
-// The same product for a paint an object strokes or fills with, and for an image's opacity.
-// `Alpha` belongs to the graphic unit, not to the colour: 表34 gives every unit the attribute.
-std::uint32_t paint_word(const Paint& paint, int alpha) {
-  Color color = paint.color;
-  color.alpha *= static_cast<float>(alpha) / 255.0f;
-  return to_bgra(color);
-}
-
-float object_opacity(int alpha) {
-  return std::clamp(static_cast<float>(alpha) / 255.0f, 0.0f, 1.0f);
-}
-
-// `DashPattern` is a whitespace-separated list of dash and gap lengths in millimetres; the
-// display list holds DIP. A token that is not a number is skipped, so a damaged list still
-// dashes the stroke with the lengths that parsed, and an empty result means a solid
-// stroke.
-std::vector<float> dash_lengths(std::string_view pattern) {
-  std::vector<float> lengths;
-  std::size_t index = 0;
-  while (index < pattern.size()) {
-    if (is_space(pattern[index]) || pattern[index] == ',') {
-      ++index;
-      continue;
-    }
-    std::size_t end = index;
-    while (end < pattern.size() && !is_space(pattern[end]) && pattern[end] != ',') {
-      ++end;
-    }
-    const char* const first = pattern.data() + index;
-    const char* const last = pattern.data() + end;
-    float value = 0.0f;
-    const std::from_chars_result result = std::from_chars(first, last, value);
-    if (result.ec == std::errc{} && result.ptr == last && std::isfinite(value)) {
-      lengths.push_back(mm_to_dip(value));
-    }
-    index = end;
-  }
-  return lengths;
-}
 
 // Appends one glyph run per TextCode of `text`.
 void add_text_runs(const TextObject& text, FontStore& fonts, DisplayList& list,

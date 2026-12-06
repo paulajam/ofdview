@@ -1,18 +1,14 @@
 #include "ofd/layout.hpp"
 #include "ofd/layout_internal.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "ofd/color.hpp"
 #include "ofd/content.hpp"
 #include "ofd/display_list.hpp"
-#include "ofd/path_data.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
@@ -25,83 +21,7 @@ namespace {
 // unusual.
 constexpr int kMaxCompositeDepth = 32;
 
-// The region a Boundary clips to, as segments in DIP: a rectangle in the container's own space, put
-// on the page by `frame`. Inside a composite that turns its children the rectangle turns with
-// them, which is why it is built as four corners rather than as two ranges. A page block's box is
-// written in the page's own space, so the default frame -- the identity -- is what it asks for.
-ClipItem clip_item(const BBox& box, const Frame& frame = Frame{}) {
-  // The boundary is not normalised by content.cpp, so an inverted rectangle (negative width or
-  // height) is folded the right way round here -- as the image placement does -- instead of
-  // clipping everything away.
-  const float left = std::min(box.x, box.x + box.w);
-  const float top = std::min(box.y, box.y + box.h);
-  const float right = std::max(box.x, box.x + box.w);
-  const float bottom = std::max(box.y, box.y + box.h);
-  ClipItem clip;
-  const float corners[4][2] = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
-  for (int index = 0; index < 4; ++index) {
-    const float x = transform_x(frame, corners[index][0], corners[index][1]);
-    const float y = transform_y(frame, corners[index][0], corners[index][1]);
-    clip.segs.push_back(PathSeg{index == 0 ? PathSeg::Kind::MoveTo : PathSeg::Kind::LineTo,
-                                {mm_to_dip(x), mm_to_dip(y)}});
-  }
-  clip.segs.push_back(PathSeg{PathSeg::Kind::Close, {}});
-  return clip;
-}
-
 }  // namespace
-
-// One paint as the display list stores it: a solid colour, plus the index of the ramp it also
-// carries in DisplayList::gradients (-1 when it is only the colour). The gradient's geometry
-// is the object's own frame -- page millimetres from the object's Boundary origin -- so the
-// Boundary is added and the CTM is not: a document writes a ramp that sweeps across the page,
-// and every object painted with it takes its own slice of that one ramp.
-//
-// `alpha` is the object's own 0..1 `Alpha`, multiplied into the colour and into every stop of
-// the ramp: a foreground watermark is the same paint, laid down this transparent.
-int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, float alpha,
-                 const Frame& frame) {
-  if (!paint.gradient) {
-    return -1;
-  }
-  const Gradient& source = *paint.gradient;
-  GradientItem item;
-  item.kind = source.kind == Gradient::Kind::Radial ? GradientItem::Kind::Radial
-                                                   : GradientItem::Kind::Axial;
-  // The ramp is written in the object's own millimetres, so the container's frame places it: a
-  // composite that turns its children turns their ramps with them, and a scaled frame scales the
-  // radii the same way it scales the picture.
-  item.x0 = mm_to_dip(transform_x(frame, boundary.x + source.start_x, boundary.y + source.start_y));
-  item.y0 = mm_to_dip(transform_y(frame, boundary.x + source.start_x, boundary.y + source.start_y));
-  item.x1 = mm_to_dip(transform_x(frame, boundary.x + source.end_x, boundary.y + source.end_y));
-  item.y1 = mm_to_dip(transform_y(frame, boundary.x + source.end_x, boundary.y + source.end_y));
-  const float radius_scale = ctm_scale(frame);
-  item.r0 = mm_to_dip(source.start_radius * radius_scale);
-  item.r1 = mm_to_dip(source.end_radius * radius_scale);
-  item.extend = source.extend;
-  for (const GradientStop& stop : source.stops) {
-    Color color = stop.color;
-    color.alpha *= alpha;
-    item.stops.push_back(GradientStopItem{stop.position, to_bgra(color)});
-  }
-  // Both rasterisers want the stops in order, and neither takes the same position twice: the
-  // last stop written at a position wins, which keeps the reading a document's own order gives.
-  std::stable_sort(item.stops.begin(), item.stops.end(),
-                   [](const GradientStopItem& a, const GradientStopItem& b) {
-                     return a.position < b.position;
-                   });
-  std::vector<GradientStopItem> collapsed;
-  for (const GradientStopItem& stop : item.stops) {
-    if (!collapsed.empty() && collapsed.back().position == stop.position) {
-      collapsed.back() = stop;
-      continue;
-    }
-    collapsed.push_back(stop);
-  }
-  item.stops = std::move(collapsed);
-  list.gradients.push_back(std::move(item));
-  return static_cast<int>(list.gradients.size()) - 1;
-}
 
 PagePainter::PagePainter(const LayoutInput& in, DisplayList& list)
     : fonts_(in, list), images_(in, list), list_(list), in_(in) {}
@@ -111,57 +31,6 @@ PagePainter::PagePainter(const LayoutInput& in, DisplayList& list)
 // text is that function writing to this painter's store and list.
 void PagePainter::paint_text(const TextObject& text, const Frame& frame) {
   add_text_runs(text, fonts_, list_, frame);
-}
-
-// One path: its segments parsed from the OFD `Data` string and converted to DIP, its paint
-// and stroke parameters, and the object CTM for the renderer to apply on top. A path whose
-// data yields no segment draws nothing and adds no item.
-void PagePainter::paint_path(const PathObject& path, const Frame& frame) {
-  std::vector<PathSeg> segs = parse_path_data(path.data);
-  if (segs.empty()) {
-    return;
-  }
-  for (PathSeg& seg : segs) {
-    // The path's points stay in the object's own space and are converted to DIP only; the
-    // Boundary and the CTM travel in the item's transform, which maps them onto the page.
-    const int coordinates =
-        seg.kind == PathSeg::Kind::Close ? 0 : (seg.kind == PathSeg::Kind::CubicTo ? 6 : 2);
-    for (int index = 0; index < coordinates; ++index) {
-      seg.x[index] = mm_to_dip(seg.x[index]);
-    }
-  }
-
-  PathItem item;
-  item.segs = std::move(segs);
-  // `Alpha` on the unit multiplies both the colour and the ramp, which is what makes a
-  // translucent watermark path translucent instead of opaque black.
-  const float alpha = object_opacity(path.alpha);
-  if (path.fill) {
-    item.fill = paint_word(*path.fill, path.alpha);
-    item.fill_gradient = append_paint(list_, *path.fill, path.boundary, alpha, frame);
-  }
-  if (path.stroke) {
-    item.stroke = paint_word(*path.stroke, path.alpha);
-    item.stroke_gradient = append_paint(list_, *path.stroke, path.boundary, alpha, frame);
-  }
-  item.even_odd = path.even_odd;
-  item.stroke_width_dip = mm_to_dip(path.line_width_mm);
-  item.dash = dash_lengths(path.dash_pattern);
-  item.dash_offset_dip = mm_to_dip(path.dash_offset_mm);
-  item.cap = path.cap;
-  item.join = path.join;
-  item.miter_limit = path.miter_limit;
-  // page = container frame o (Boundary + CTM(local)), the same composition a text code uses: the
-  // CTM's linear part rotates or scales the points, the Boundary origin is added after it, and the
-  // frame of whatever holds the object places the result -- the identity at the top of a page.
-  const Frame page = compose(frame, object_frame(path.boundary, path.ctm));
-  item.transform[0] = page.a;
-  item.transform[1] = page.b;
-  item.transform[2] = page.c;
-  item.transform[3] = page.d;
-  item.transform[4] = mm_to_dip(page.e);
-  item.transform[5] = mm_to_dip(page.f);
-  list_.items.push_back(std::move(item));
 }
 
 // One image in its destination rectangle. An OFD image is drawn into the unit square and
@@ -213,78 +82,6 @@ void PagePainter::paint_image(const ImageObject& image, const Frame& frame) {
   item.transform[4] = mm_to_dip(page.e);
   item.transform[5] = mm_to_dip(page.f);
   list_.items.push_back(item);
-}
-
-// The clip one `ofd:Clip` region describes, in page DIP. 8.4 makes the region the union of its
-// areas, so every path becomes one more contour of a single geometry and every text area one more
-// run of glyph outlines; wrapping each area in a clip of its own would intersect them instead.
-std::optional<ClipItem> PagePainter::clip_area_item(const ClipArea& area, const Frame& frame) {
-  ClipItem clip;
-  bool all_even_odd = true;
-  for (const ClipArea::Area& path : area.paths) {
-    std::vector<PathSeg> segs = parse_path_data(path.data);
-    if (segs.empty()) {
-      continue;
-    }
-    // The path is drawn where its own numbers put it: a clip is authored inside the object it cuts,
-    // in the area's own millimetres, and its Boundary is the extent those numbers describe -- not a
-    // box to stretch them into. Scaling the geometry into the Boundary turned a 43 mm ellipse
-    // written across an 80 mm area into the whole area, which is what a clipped picture looked like
-    // next to a reader that draws it as written.
-    const Matrix area_ctm = path.area_ctm.value_or(Matrix{});
-    all_even_odd = all_even_odd && path.even_odd;
-    for (PathSeg seg : segs) {
-      // Close carries no coordinates; the other segments carry one point or, for a cubic, its two
-      // control points and its end point.
-      const std::size_t values = seg.kind == PathSeg::Kind::CubicTo  ? std::size_t{6}
-                                 : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
-                                                                    : std::size_t{2};
-      for (std::size_t index = 0; index + 1 < values; index += 2) {
-        const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
-        const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
-        // The area's coordinates are in the space the object's own numbers are written in, which is
-        // what `frame` carries from there to the page: the object's Boundary origin and CTM, and the
-        // frame of whatever container holds it. A turned group turns its clip with it.
-        seg.x[index] = mm_to_dip(transform_x(frame, placed_x, placed_y));
-        seg.x[index + 1] = mm_to_dip(transform_y(frame, placed_x, placed_y));
-      }
-      clip.segs.push_back(seg);
-    }
-  }
-  // A text area is a text object whose glyph outlines are the region: it is laid out exactly as the
-  // painted text is, so the outline cuts where the letters are.
-  for (const ClipText& text : area.texts) {
-    TextObject object;
-    object.font_id = text.font_id;
-    object.boundary = text.boundary;
-    // A clip area's text always states its region: the glyphs are the region, and a box of no size
-    // has no glyphs to contribute -- the same rule the painted text follows.
-    object.has_boundary = true;
-    object.size_mm = text.size_mm;
-    object.weight = text.weight;
-    object.italic = text.italic;
-    object.hscale = text.hscale;
-    object.read_direction = text.read_direction;
-    object.char_direction = text.char_direction;
-    object.ctm = text.ctm;
-    object.codes = text.codes;
-    object.glyph_maps = text.glyph_maps;
-    DisplayList runs;
-    add_text_runs(object, fonts_, runs, frame);
-    for (auto& item : runs.items) {
-      if (auto* run = std::get_if<GlyphRunItem>(&item)) {
-        clip.texts.push_back(std::move(*run));
-      }
-    }
-  }
-  if (clip.segs.empty() && clip.texts.empty()) {
-    return std::nullopt;
-  }
-  // The areas of one clip are unioned, and a union of overlapping contours is what a winding rule
-  // fills; even-odd would punch the overlap out. It is kept for the single area that asks for it,
-  // which is the shape a document writes for a ring.
-  clip.even_odd = all_even_odd && clip.texts.empty() && clip.segs.size() > 0;
-  return clip;
 }
 
 // One object's clips and its own box, whichever kind it is -- a composite included, since a group is
