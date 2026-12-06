@@ -182,6 +182,11 @@ class ImageStore {
   std::map<std::string, int> index_by_id_;
 };
 
+// How deep composites may nest. A composite holds objects, and a hostile document could nest them
+// without bound; 32 is far past any real group, where one composite holding another is already
+// unusual.
+inline constexpr int kMaxCompositeDepth = 32;
+
 // What a ContentObject holds, read off the variant: its clips, its Boundary, its CTM and
 // whether the Boundary is stated at all. A composite answers them like any other graphic unit
 // -- 表 34 gives every unit those three attributes -- so a painter that brackets an object

@@ -40,6 +40,7 @@ add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
                              src/ofd/path_data.cpp
                              src/ofd/layout.cpp src/ofd/layout_text.cpp
                              src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
+                             src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
                              src/ofd/display_list.cpp
                              src/ofd/signature.cpp src/render/backend.cpp
                              src/render/d2d_factory.cpp
