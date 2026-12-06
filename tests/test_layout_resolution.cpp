@@ -771,6 +771,55 @@ TEST(resolution_cgtransform_defaults_and_glyph_counts) {
   CHECK(inconsistent->glyph_at.empty());
 }
 
+// 表 48 read the way 数科 reads it, and the way a protected document needs: a `CGTransform` that
+// covers only the beginning of a code draws those characters and stops there. Such a document writes
+// a decoy text layer -- scrambled, or masked with `*` -- longer than the glyphs it names, because the
+// glyphs are what the page shows; the embedded font has no `cmap` at all, so indices are the only
+// reading there is. The run is as long as the range, which keeps its glyphs, its advances and its
+// width to the object's own Boundary.
+TEST(resolution_draws_the_characters_a_transform_covers_and_stops_there) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"6\" GlyphCount=\"6\">"
+      "<ofd:Glyphs>11 12 13 14 15 16</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:TextCode DeltaX=\"1 1 1 1 1\">abcdefghij</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  // The six characters the range covers, not the ten the code spells.
+  CHECK_EQ(run->utf8, std::string("abcdef"));
+  REQUIRE(run->advances_dip.size() == std::size_t{6});
+  CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(run->advances_dip[5], ofd::mm_to_dip(1.0f));
+  REQUIRE(run->glyph_ids.size() == std::size_t{6});
+  CHECK_EQ(run->glyph_ids[5], std::uint16_t{16});
+  CHECK(run->glyph_at.empty());
+}
+
+// A range that starts past the code's first character names nothing for the characters before it, so
+// there is no length to stop at: the code is drawn as it is spelled, by the font's character map.
+TEST(resolution_a_transform_that_starts_late_draws_the_whole_code) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"4\">"
+      "<ofd:CGTransform CodePosition=\"2\" CodeCount=\"3\" GlyphCount=\"3\">"
+      "<ofd:Glyphs>11 12 13</ofd:Glyphs>"
+      "</ofd:CGTransform>"
+      "<ofd:TextCode>abcdef</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK_EQ(run->utf8, std::string("abcdef"));
+  CHECK(run->glyph_ids.empty());
+  CHECK(run->glyph_at.empty());
+}
+
 // 表 48 counts `CodePosition` "TextCode 中字符编码的起始位置", and the schema groups each code's
 // transforms immediately before it. Read as offsets into the object's whole text, the second code's
 // entries landed past their own characters and every glyph index was thrown away.

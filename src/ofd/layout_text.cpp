@@ -155,6 +155,18 @@ std::vector<std::pair<std::size_t, std::size_t>> utf8_spans(std::string_view tex
   return spans;
 }
 
+// The first `count` characters of `text`, as the bytes that spell them.
+std::string first_characters(std::string_view text, std::size_t count) {
+  if (count == 0) {
+    return std::string{};
+  }
+  const std::vector<std::pair<std::size_t, std::size_t>> spans = utf8_spans(text);
+  if (count >= spans.size()) {
+    return std::string(text);
+  }
+  return std::string(text.substr(0, spans[count - 1].second));
+}
+
 std::size_t utf8_length(std::string_view text) {
   std::size_t characters = 0;
   for (const char byte : text) {
@@ -202,8 +214,8 @@ std::uint32_t text_color(const Paint& fill, int alpha) {
 // 表 46 gives `DeltaX` no default: the list is the only thing that moves the pen. A character the
 // document wrote no advance for does not move it, so the run carries one explicit value per
 // character -- the written ones as written, the rest zero -- and nothing is measured in.
-std::vector<float> advances(const DecodedCode& code, float scale) {
-  std::vector<float> result(utf8_length(code.text), 0.0f);
+std::vector<float> advances(const DecodedCode& code, float scale, std::size_t length) {
+  std::vector<float> result(length, 0.0f);
   if (code.delta_x_mm.empty()) {
     return result;
   }
@@ -222,11 +234,11 @@ std::vector<float> advances(const DecodedCode& code, float scale) {
 // characters after it keep the last row that was reached; a list longer than the text is
 // cut to the characters it can apply to. Like DeltaX it is measured in the object's own
 // millimetre space, so the same `scale` converts it.
-std::vector<float> rises(const DecodedCode& code, float scale) {
+std::vector<float> rises(const DecodedCode& code, float scale, std::size_t length) {
   if (code.delta_y_mm.empty()) {
     return {};
   }
-  std::vector<float> result(utf8_length(code.text), 0.0f);
+  std::vector<float> result(length, 0.0f);
   // 表 46, as for `DeltaX`: one step per row, and the last written one carries the rows past the
   // end of the list.
   const std::size_t last = code.delta_y_mm.size() - 1;
@@ -243,13 +255,21 @@ std::vector<float> rises(const DecodedCode& code, float scale) {
 struct GlyphRunMap {
   std::vector<std::uint16_t> glyphs;
   std::vector<std::size_t> at;
+  // How many of the code's characters the entries cover, counted from its first: the run draws those
+  // and stops there. 0 when no entry could be read, which leaves the whole code to the font.
+  std::size_t characters{0};
 };
 
-// The glyphs `transforms` give the `length` characters of TextCode `code_index`, or nothing when
-// the entries do not cover those characters exactly once. 表 48 counts `CodePosition` from the code's
-// own first character, and a code drawn by index needs one glyph for every character it has: a
-// range that stops in the middle of the code, or one that starts past it, cannot be mixed with
-// characters the font has to map, because the two would have to share one advance list and one face.
+// The glyphs `transforms` give the leading characters of TextCode `code_index`, or nothing when the
+// entries do not start at the code's first character or do not meet each other there. 表 48 counts
+// `CodePosition` from the code's own first character.
+//
+// The entries need not reach the end of the code. A protected document writes its text layer longer
+// than the glyphs it names -- scrambled, or masked with `*` -- and the glyphs are what the page
+// shows, drawn by index out of a font whose `cmap` is gone. So a range that covers the beginning of
+// the code is the run's whole length, and the characters past it are not drawn; a range that starts
+// past the first character names nothing for the characters before it and is no length at all, so
+// that code goes to the font's character map as it is spelled.
 GlyphRunMap glyph_ids_for(const std::vector<schema::CT_CGTransform>& transforms, int code_index,
                           std::size_t length) {
   GlyphRunMap result;
@@ -285,9 +305,10 @@ GlyphRunMap glyph_ids_for(const std::vector<schema::CT_CGTransform>& transforms,
     }
     covered += entry.count;
   }
-  if (covered != length) {
+  if (covered == 0) {
     return result;
   }
+  result.characters = covered;
   for (const Entry& entry : entries) {
     const std::size_t glyph_count = entry.transform->glyphs.size();
     for (std::size_t glyph = 0; glyph < glyph_count; ++glyph) {
@@ -424,6 +445,10 @@ void paint_code(const DecodedCode& code, const TextShared& shared, int code_inde
   const int turn = shared.turn;
 
   const std::size_t code_length = utf8_length(code.text);
+  // 表 48's range decides how much of the code is drawn: a document can write a text layer longer
+  // than the glyphs it names, and the run is as long as the range.
+  const GlyphRunMap glyphs = glyph_ids_for(text.transforms, code_index, code_length);
+  const std::size_t drawn = glyphs.characters > 0 ? glyphs.characters : code_length;
   GlyphRunItem run;
   run.font_family = font.family;
   run.embedded_font = font.embedded_font;
@@ -439,23 +464,22 @@ void paint_code(const DecodedCode& code, const TextShared& shared, int code_inde
   run.weight = font.bold ? (std::max)(text.weight, 700) : text.weight;
   run.size_dip = size_dip;
   run.hscale = shared.hscale;
-  run.utf8 = code.text;
-  const GlyphRunMap glyphs = glyph_ids_for(text.transforms, code_index, code_length);
+  run.utf8 = drawn == code_length ? code.text : first_characters(code.text, drawn);
   run.glyph_ids = glyphs.glyphs;
   // Where a glyph draws a character of its own -- the common case -- there is nothing to say;
   // only a ligature or a decomposed character needs the glyph-to-character map.
-  bool one_to_one = glyphs.glyphs.size() == code_length;
+  bool one_to_one = glyphs.glyphs.size() == drawn;
   for (std::size_t glyph = 0; one_to_one && glyph < glyphs.at.size(); ++glyph) {
     one_to_one = glyphs.at[glyph] == glyph;
   }
   if (!one_to_one) {
     run.glyph_at = glyphs.at;
   }
-  run.advances_dip = advances(code, scale);
+  run.advances_dip = advances(code, scale, drawn);
   // Every advance in the list is the document's own, so the run can be placed character by
   // character without asking the face where each glyph starts.
   run.advances_are_absolute = true;
-  run.offsets_y_dip = rises(code, scale);
+  run.offsets_y_dip = rises(code, scale, drawn);
   // A text code's X/Y are the object's own coordinates, so the CTM maps them into the page's
   // and the Boundary origin then places the object: page = Boundary + CTM(code). Applying the
   // CTM to the Boundary as well would rotate the placement and throw a seal's curved text off
