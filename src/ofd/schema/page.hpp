@@ -363,6 +363,12 @@ struct CT_Clip {
 
 // CT_Pattern (8.3.3): a cell of page content repeated across the shape. The viewer models it and
 // does not draw it yet; `cell_content` is shared because a colour may be copied.
+// `CT_CellContent` is the inline complex type `Page.xsd` gives the `CellContent` element: a page
+// block that adds `Thumbnail`, which is where the schema puts that attribute -- not on `Pattern`.
+struct CT_CellContent : CT_PageBlock {
+  std::optional<std::string> thumbnail;
+};
+
 struct CT_Pattern {
   float width{0};
   float height{0};
@@ -371,8 +377,7 @@ struct CT_Pattern {
   ReflectMethod reflect_method{ReflectMethod::Normal};
   RelativeTo relative_to{RelativeTo::Object};
   std::optional<Matrix> ctm;
-  std::optional<std::string> thumbnail;
-  std::shared_ptr<CT_PageBlock> cell_content;
+  std::shared_ptr<CT_CellContent> cell_content;
 };
 
 // CT_Layer (表 14) and the `ofd:Layer` element's required `ID`.

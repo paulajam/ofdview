@@ -408,3 +408,75 @@ TEST(schema_page_reads_every_enum_spelling_in_any_case) {
   REQUIRE(parsed.layers.size() == 1u);
   CHECK(parsed.layers[0].type == ofd::schema::LayerType::Background);
 }
+
+TEST(schema_page_reports_an_absent_required_radial_end_radius) {
+  // Page.xsd marks `EndRadius` required, so a document that leaves it out is not writing the
+  // standard. Filling in 0 silently would hide a broken gradient; the Error names the attribute.
+  Fixture f(std::string("<ofd:FillColor ") + std::string(kNs) +
+            "><ofd:RadialShd StartPoint=\"0 0\" EndPoint=\"10 10\">"
+            "<ofd:Segment Position=\"0\"><ofd:Color Value=\"255 0 0\"/></ofd:Segment>"
+            "<ofd:Segment Position=\"1\"><ofd:Color Value=\"0 0 255\"/></ofd:Segment>"
+            "</ofd:RadialShd></ofd:FillColor>");
+  const ofd::schema::CT_Color color = ofd::schema::read_color(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error) == 1u);
+  CHECK(f.diagnostics.entries().front().path.find("EndRadius") != std::string::npos);
+  REQUIRE(color.radial.has_value());
+  CHECK_EQ(color.radial->end_radius, 0.0f);
+}
+
+TEST(schema_page_reports_absent_gouraud_point_coordinates) {
+  // `Point@X` and `Point@Y` are required. One point that writes neither is two Errors, and the
+  // shading is still read with the coordinates at 0 rather than dropped.
+  Fixture f(std::string("<ofd:FillColor ") + std::string(kNs) + "><ofd:GouraudShd>"
+            "<ofd:Point X=\"0\" Y=\"0\"><ofd:Color Value=\"255 0 0\"/></ofd:Point>"
+            "<ofd:Point><ofd:Color Value=\"0 255 0\"/></ofd:Point>"
+            "<ofd:Point X=\"0\" Y=\"10\"><ofd:Color Value=\"0 0 255\"/></ofd:Point>"
+            "</ofd:GouraudShd></ofd:FillColor>");
+  const ofd::schema::CT_Color color = ofd::schema::read_color(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error) == 2u);
+  CHECK(f.diagnostics.entries()[0].path.find("@X") != std::string::npos);
+  CHECK(f.diagnostics.entries()[1].path.find("@Y") != std::string::npos);
+  REQUIRE(color.gouraud.has_value());
+  CHECK_EQ(color.gouraud->points.size(), 3u);
+}
+
+TEST(schema_page_reports_an_absent_required_vertices_per_row) {
+  // `LaGourandShd@VerticesPerRow` is required: without it the grid the rows divide into is
+  // undefined, so a document that leaves it out is reported rather than quietly read as 0.
+  Fixture f(std::string("<ofd:FillColor ") + std::string(kNs) + "><ofd:LaGourandShd>"
+            "<ofd:Point X=\"0\" Y=\"0\"><ofd:Color Value=\"255 0 0\"/></ofd:Point>"
+            "<ofd:Point X=\"10\" Y=\"0\"><ofd:Color Value=\"0 255 0\"/></ofd:Point>"
+            "<ofd:Point X=\"10\" Y=\"10\"><ofd:Color Value=\"0 0 255\"/></ofd:Point>"
+            "<ofd:Point X=\"0\" Y=\"10\"><ofd:Color Value=\"0 0 0\"/></ofd:Point>"
+            "</ofd:LaGourandShd></ofd:FillColor>");
+  const ofd::schema::CT_Color color = ofd::schema::read_color(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error) == 1u);
+  CHECK(f.diagnostics.entries().front().path.find("VerticesPerRow") != std::string::npos);
+  REQUIRE(color.la_gouraud.has_value());
+  CHECK_EQ(color.la_gouraud->vertices_per_row, 0);
+}
+
+TEST(schema_page_reads_the_cell_content_thumbnail) {
+  // Page.xsd puts `Thumbnail` on the `CellContent` element, not on `Pattern`. Reading it from the
+  // pattern's own attribute list would find nothing in a document that writes the standard.
+  Fixture f(std::string("<ofd:FillColor ") + std::string(kNs) +
+            "><ofd:Pattern Width=\"10\" Height=\"10\">"
+            "<ofd:CellContent Thumbnail=\"5\"/></ofd:Pattern></ofd:FillColor>");
+  const ofd::schema::CT_Color color = ofd::schema::read_color(f.ctx, f.node);
+  REQUIRE(color.pattern.has_value());
+  REQUIRE((*color.pattern) != nullptr);
+  REQUIRE((*color.pattern)->cell_content != nullptr);
+  CHECK((*color.pattern)->cell_content->thumbnail == std::optional<std::string>("5"));
+}
+
+TEST(schema_page_does_not_read_a_thumbnail_on_the_pattern_element) {
+  // The same attribute written where the schema does not define it is not this viewer's to use;
+  // it stays unread, which the empty optional says.
+  Fixture f(std::string("<ofd:FillColor ") + std::string(kNs) +
+            "><ofd:Pattern Width=\"10\" Height=\"10\" Thumbnail=\"9\">"
+            "<ofd:CellContent/></ofd:Pattern></ofd:FillColor>");
+  const ofd::schema::CT_Color color = ofd::schema::read_color(f.ctx, f.node);
+  REQUIRE(color.pattern.has_value());
+  REQUIRE((*color.pattern)->cell_content != nullptr);
+  CHECK(!(*color.pattern)->cell_content->thumbnail.has_value());
+}

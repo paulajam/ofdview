@@ -968,3 +968,37 @@ TEST(view_reports_a_page_it_read_with_defaults) {
   CHECK(message.find("page 1:") != std::string::npos);
   CHECK(message.find("Cap") != std::string::npos);
 }
+
+TEST(view_reports_the_unread_attribute_and_not_the_alias_before_it) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  EventLog log;
+  log.install(view.get());
+
+  // The document writes a compatibility spelling first (`DrawParamID`, read as `DrawParam` and
+  // reported only as Legacy) and an unreadable attribute after it (`Cap`). The page's one report
+  // must name the attribute that was not read, not the alias that is acceptable.
+  const TemporaryPackage package(ofd::test::make_page_ofd(
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\""
+      " FillColor=\"#FF0000\" DrawParamID=\"10\" Cap=\"Triangle\""
+      " Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
+      "</ofd:Layer>"));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(400, 400);
+  ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
+
+  int errors = 0;
+  std::string message;
+  for (const EventLog::Entry& entry : log.entries) {
+    if (entry.type == OFD_EVENT_ERROR) {
+      ++errors;
+      message = entry.message;
+    }
+  }
+  CHECK_EQ(errors, 1);
+  CHECK(message.find("page 1:") != std::string::npos);
+  CHECK(message.find("Cap") != std::string::npos);
+  CHECK(message.find("DrawParamID") == std::string::npos);
+}

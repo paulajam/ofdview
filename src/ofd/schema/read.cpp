@@ -449,6 +449,13 @@ std::optional<int> require_int(const Ctx& ctx, pugi::xml_node node, std::string_
   return attr_int(ctx, node, name);
 }
 
+std::optional<BBox> require_box(const Ctx& ctx, pugi::xml_node node, std::string_view name) {
+  if (!required_raw(ctx, node, name)) {
+    return std::nullopt;
+  }
+  return attr_box(ctx, node, name);
+}
+
 std::string element_text(const Ctx&, pugi::xml_node node) { return xml::text(node); }
 
 std::string element_text_exact(const Ctx&, pugi::xml_node node) { return xml::text_exact(node); }

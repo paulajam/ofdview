@@ -752,19 +752,24 @@ const ofd::DisplayList& ViewCore::lay_out_page(int index) {
   ofd::DisplayList laid_out = ofd::layout_page(input);
   append_seals(laid_out, index);
   // One report for the page, not one per attribute: the host asks what is wrong with a page, and a
-  // page can be wrong in forty places. The first diagnostic is named, so the message points at an
-  // element the document can be searched for.
+  // page can be wrong in forty places. The first diagnostic that is a problem is named, so the
+  // message points at an element the document can be searched for; a `Legacy` entry before it is a
+  // compatibility spelling and is not what the count is about.
   const std::size_t unread = diagnostics.count(ofd::schema::Diagnostic::Severity::Warning) +
                              diagnostics.count(ofd::schema::Diagnostic::Severity::Error);
   if (unread > 0) {
     std::string message = "page " + std::to_string(index + 1) + ": " + std::to_string(unread) +
                           " element(s) were not read as the standard writes them";
-    if (!diagnostics.entries().empty()) {
-      const ofd::schema::Diagnostic& first = diagnostics.entries().front();
+    for (const ofd::schema::Diagnostic& entry : diagnostics.entries()) {
+      if (entry.severity != ofd::schema::Diagnostic::Severity::Warning &&
+          entry.severity != ofd::schema::Diagnostic::Severity::Error) {
+        continue;
+      }
       message += ": ";
-      message += first.path;
+      message += entry.path;
       message += ": ";
-      message += first.message;
+      message += entry.message;
+      break;
     }
     report_error(std::move(message));
   }

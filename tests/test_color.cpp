@@ -2,6 +2,8 @@
 
 #include "ofd/color.hpp"
 #include "ofd/content.hpp"
+#include "ofd/paint.hpp"
+#include "ofd/schema/page.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -73,4 +75,28 @@ TEST(color_clamps_out_of_range) {
   CHECK_EQ(channel(packed, 8), 255u);
   CHECK_EQ(channel(packed, 0), 0u);
   CHECK_EQ(channel(packed, 24), 255u);
+}
+
+TEST(color_gradient_without_extend_pads) {
+  // `Extend` absent is not a written 0. Page.xsd defaults it to 0 (draw nothing beyond the ramp),
+  // while the reader these pages are compared against pads -- which is what a gradient with no
+  // `Extend` looks like in every document here. The ruling is in the design doc and the README;
+  // this pins it so a future edit to the default is a failing test, not a silent pixel change.
+  ofd::schema::CT_AxialShd axial;
+  axial.start_point = ofd::Pos{0.0f, 0.0f};
+  axial.end_point = ofd::Pos{10.0f, 0.0f};
+  ofd::schema::GradientStop first;
+  first.position = 0.0f;
+  first.color.value = std::vector<float>{255.0f, 0.0f, 0.0f};
+  ofd::schema::GradientStop last;
+  last.position = 1.0f;
+  last.color.value = std::vector<float>{0.0f, 0.0f, 255.0f};
+  axial.stops = {first, last};
+
+  ofd::schema::CT_Color color;
+  color.axial = axial;
+  const std::optional<ofd::Paint> paint = ofd::paint_from_color(color, nullptr);
+  REQUIRE(paint.has_value());
+  REQUIRE(paint->gradient.has_value());
+  CHECK_EQ(paint->gradient->extend, 1);
 }

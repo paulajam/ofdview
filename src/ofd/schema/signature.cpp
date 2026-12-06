@@ -16,12 +16,12 @@ StampAnnot read_stamp_annot(const Ctx& ctx, pugi::xml_node node) {
   StampAnnot annot;
   annot.id = attr_string(ctx, node, "ID");
   annot.page_ref = require_string(ctx, node, "PageRef").value_or("");
-  annot.boundary = attr_box(ctx, node, "Boundary").value_or(BBox{});
+  annot.boundary = require_box(ctx, node, "Boundary").value_or(BBox{});
   annot.clip = attr_box(ctx, node, "Clip");
   return annot;
 }
 
-std::optional<SignedInfo> read_signed_info(const Ctx& ctx, pugi::xml_node node) {
+SignedInfo read_signed_info(const Ctx& ctx, pugi::xml_node node) {
   SignedInfo info;
   // `Provider` is required by the schema, and several real signatures leave it out; the stamps a
   // signature declares are still readable, so its absence is a Warning and the rest is read.
@@ -96,10 +96,7 @@ Signature parse_signature(const Ctx& ctx, pugi::xml_node root) {
   }
   Signature signature;
   if (const pugi::xml_node signed_info = child(ctx, root, "SignedInfo")) {
-    if (std::optional<SignedInfo> info = read_signed_info(child_ctx(ctx, "SignedInfo"),
-                                                         signed_info)) {
-      signature.signed_info = std::move(*info);
-    }
+    signature.signed_info = read_signed_info(child_ctx(ctx, "SignedInfo"), signed_info);
   } else if (ctx.diagnostics != nullptr) {
     ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
                          "a Signature needs a SignedInfo");

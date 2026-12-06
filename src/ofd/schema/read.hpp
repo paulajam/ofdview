@@ -136,6 +136,7 @@ std::optional<std::string> require_string(const Ctx& ctx, pugi::xml_node node,
                                           std::string_view name);
 std::optional<float> require_real(const Ctx& ctx, pugi::xml_node node, std::string_view name);
 std::optional<int> require_int(const Ctx& ctx, pugi::xml_node node, std::string_view name);
+std::optional<BBox> require_box(const Ctx& ctx, pugi::xml_node node, std::string_view name);
 
 // The character data of `node`: trimmed, and exactly as written.
 std::string element_text(const Ctx& ctx, pugi::xml_node node);

@@ -134,3 +134,46 @@ TEST(schema_document_rejects_wrong_root) {
   CHECK(ofd::test::throws<ofd::schema::SchemaError>(
       [&] { (void)ofd::schema::parse_document(f.ctx, f.node); }));
 }
+
+TEST(schema_document_reports_an_absent_page_id) {
+  // Document.xsd marks `Page@ID` required, and `BaseLoc` two lines over is already read that way.
+  // A page the viewer could not identify is reported instead of being skipped silently.
+  Fixture f(std::string("<ofd:Document ") + std::string(kNs) + "><ofd:CommonData>"
+            "<ofd:MaxUnitID>1</ofd:MaxUnitID>"
+            "<ofd:PageArea><ofd:PhysicalBox>0 0 1 1</ofd:PhysicalBox></ofd:PageArea>"
+            "</ofd:CommonData><ofd:Pages><ofd:Page BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+            "</ofd:Pages></ofd:Document>");
+  (void)ofd::schema::parse_document(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error) == 1u);
+  CHECK(f.diagnostics.entries().front().path.find("@ID") != std::string::npos);
+}
+
+TEST(schema_document_reports_a_template_page_body_slot) {
+  // A page's `Template@ZOrder="Body"` is a compatibility spelling and is reported as Legacy.
+  // A template page's own default slot is read the same way, by the same rule.
+  Fixture f(std::string("<ofd:Document ") + std::string(kNs) + "><ofd:CommonData>"
+            "<ofd:MaxUnitID>1</ofd:MaxUnitID>"
+            "<ofd:PageArea><ofd:PhysicalBox>0 0 1 1</ofd:PhysicalBox></ofd:PageArea>"
+            "<ofd:TemplatePage ID=\"2\" BaseLoc=\"TPLS/Tpl_0/Content.xml\" ZOrder=\"Body\"/>"
+            "</ofd:CommonData><ofd:Pages><ofd:Page ID=\"1\" BaseLoc=\"p\"/></ofd:Pages>"
+            "</ofd:Document>");
+  const ofd::schema::Document document = ofd::schema::parse_document(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy) == 1u);
+  REQUIRE(document.common_data.template_pages.size() == 1u);
+  CHECK(document.common_data.template_pages[0].z_order == ofd::schema::TemplateOrder::Body);
+}
+
+TEST(schema_document_reports_an_unknown_template_page_slot) {
+  // A slot the schema does not name is read as Background -- the schema's default -- and reported,
+  // exactly as the page's own `Template@ZOrder` is.
+  Fixture f(std::string("<ofd:Document ") + std::string(kNs) + "><ofd:CommonData>"
+            "<ofd:MaxUnitID>1</ofd:MaxUnitID>"
+            "<ofd:PageArea><ofd:PhysicalBox>0 0 1 1</ofd:PhysicalBox></ofd:PageArea>"
+            "<ofd:TemplatePage ID=\"2\" BaseLoc=\"TPLS/Tpl_0/Content.xml\" ZOrder=\"Sideways\"/>"
+            "</ofd:CommonData><ofd:Pages><ofd:Page ID=\"1\" BaseLoc=\"p\"/></ofd:Pages>"
+            "</ofd:Document>");
+  const ofd::schema::Document document = ofd::schema::parse_document(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy) == 1u);
+  REQUIRE(document.common_data.template_pages.size() == 1u);
+  CHECK(document.common_data.template_pages[0].z_order == ofd::schema::TemplateOrder::Background);
+}

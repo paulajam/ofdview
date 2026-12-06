@@ -188,8 +188,25 @@ Document parse_document(const Ctx& ctx, pugi::xml_node root) {
             } else if (ascii_iequals(*z_order, "Background")) {
               reference.z_order = TemplateOrder::Background;
             } else if (ascii_iequals(*z_order, "Body")) {
-              // 表 13 describes this the same way a layer's Type is described.
+              // 表 13 describes this the same way a layer's Type is described, and a page's own
+              // `Template@ZOrder` is read the same way: `Body` is the body slot, a compatibility
+              // spelling the schema does not enumerate.
+              if (node_ctx.diagnostics != nullptr) {
+                node_ctx.diagnostics->add(Diagnostic::Severity::Legacy,
+                                         node_ctx.path + "@ZOrder",
+                                         "Document.xsd gives ZOrder Background and Foreground; Body "
+                                         "is what a generator writes for the body slot");
+              }
               reference.z_order = TemplateOrder::Body;
+            } else {
+              // A slot the schema does not name is read as the default, and reported so a host
+              // can see the document is not writing the standard.
+              if (node_ctx.diagnostics != nullptr) {
+                node_ctx.diagnostics->add(Diagnostic::Severity::Legacy,
+                                         node_ctx.path + "@ZOrder",
+                                         "\"" + *z_order + "\" is read as Background");
+              }
+              reference.z_order = TemplateOrder::Background;
             }
           }
           reference.base_loc = require_string(node_ctx, node, "BaseLoc").value_or("");
@@ -208,7 +225,7 @@ Document parse_document(const Ctx& ctx, pugi::xml_node root) {
       for (std::size_t index = 0; index < nodes.size(); ++index) {
         const Ctx page_ctx = child_ctx(child_context, "Page", index + 1);
         PageRef reference;
-        reference.id = attr_string(page_ctx, nodes[index], "ID").value_or("");
+        reference.id = require_string(page_ctx, nodes[index], "ID").value_or("");
         reference.base_loc = require_string(page_ctx, nodes[index], "BaseLoc").value_or("");
         document.pages.push_back(std::move(reference));
       }

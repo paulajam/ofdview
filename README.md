@@ -419,19 +419,23 @@ These are deliberate for this version, not gaps to be discovered later:
   with no such colour paints nothing. A radial ramp is drawn as concentric circles at its
   end point, so a document that puts the two centres apart or asks for an inner radius gets
   the concentric approximation rather than the eccentric ramp it wrote.
-- A colour is decoded the way 表 26/27 describe: a `ColorSpace` reference selects the channel model
-  and `BitsPerComponent`, so a channel is an integer in `[0, 2^BPC-1]`; `Index` selects an entry
-  from that space's `Palette`; `Alpha` is the colour's opacity. A colour that names no colour space
-  falls back to what its components imply -- one is gray, three RGB, four CMYK, a value above 1 is
-  on the 8-bit scale, and a component may be written as hex (`#ee #20 #25`, `#0`). The document's
-  `DefaultCS` is not threaded into that fallback, and no ICC `Profile` is applied.
+- A colour is decoded the way 表 26/27 describe: the `ColorSpace` a colour names supplies
+  `BitsPerComponent`, so a channel is an integer in `[0, 2^BPC-1]`, and `Index` selects an entry
+  from that space's `Palette`; `Alpha` is the colour's opacity. Which model the channels are -- gray,
+  RGB or CMYK -- is decided by how many components the colour writes, not by the space's declared
+  `Type`: that string is modelled, but it does not overrule the component count. A colour that names
+  no colour space keeps the same rule and falls back to what its components imply -- one is gray,
+  three RGB, four CMYK, a value above 1 is on the 8-bit scale, and a component may be written as
+  hex (`#ee #20 #25`, `#0`). The document's `DefaultCS` is not threaded into that fallback, and no
+  ICC `Profile` is applied.
 
 - Annotations, attachments, custom tags, extensions, outlines, bookmarks, actions, patterns,
   Gouraud shading and the version list are modelled from the schema but not drawn by this viewer.
 - A page the parser had to fall back on -- a value it could not read, or a required attribute the
   document left out -- is reported once per page through `OFD_EVENT_ERROR`, naming the first
-  element. A compatibility spelling (a comma in an array, `DrawParamID`, `Data`, an attribute
-  colour) is not a problem and is not reported.
+  element that is a problem. A compatibility spelling (a comma in an array, `DrawParamID`, `Data`,
+  an attribute colour, `ZOrder="Body"`) is not a problem and is not reported that way: it carries a
+  `Legacy` diagnostic instead, which the page report does not count or name.
 
 ## Layout
 

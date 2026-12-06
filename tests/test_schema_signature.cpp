@@ -98,3 +98,18 @@ TEST(schema_signature_rejects_wrong_root) {
   CHECK(ofd::test::throws<ofd::schema::SchemaError>(
       [&] { (void)ofd::schema::parse_signature(f.ctx, f.node); }));
 }
+
+TEST(schema_signature_reports_an_absent_stamp_boundary) {
+  // Signature.xsd marks `StampAnnot@Boundary` required: it is where the seal is drawn, and a
+  // stamp without one has no place on the page. The missing attribute is an Error, not a silently
+  // empty box.
+  Fixture f(std::string("<ofd:Signature ") + std::string(kNs) + "><ofd:SignedInfo>"
+            "<ofd:Provider ProviderName=\"iOFD\"/>"
+            "<ofd:StampAnnot ID=\"1\" PageRef=\"7\"/>"
+            "</ofd:SignedInfo><ofd:SignedValue>SignedValue.dat</ofd:SignedValue></ofd:Signature>");
+  const ofd::schema::Signature signature = ofd::schema::parse_signature(f.ctx, f.node);
+  REQUIRE(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error) == 1u);
+  CHECK(f.diagnostics.entries().front().path.find("Boundary") != std::string::npos);
+  REQUIRE(signature.signed_info.stamp_annots.size() == 1u);
+  CHECK_EQ(signature.signed_info.stamp_annots[0].boundary.w, 0.0f);
+}

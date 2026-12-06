@@ -2240,3 +2240,26 @@ TEST(content_bounds_the_pattern_in_colour_cycle) {
   CHECK(!diagnostics.entries().empty());
   CHECK(diagnostics.entries().front().message.find("nest") != std::string::npos);
 }
+
+TEST(content_keeps_a_written_boundary_it_could_not_read) {
+  // A Boundary the document wrote says the unit has an area; a value this layer cannot read is
+  // reported as a Warning, and the box stays empty. The flag stays set, so the layout pass drops
+  // the unit -- a box with no size shows nothing -- instead of drawing it at the origin, which is
+  // what a Boundary the file never wrote means.
+  pugi::xml_document doc;
+  const pugi::xml_node root = parse_page_root(
+      doc,
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Boundary=\"garbage\" Data=\"M 0 0 L 10 10\"/>"
+      "</ofd:Layer>");
+  REQUIRE(root);
+
+  ofd::schema::Diagnostics diagnostics;
+  const ofd::PageContent page = ofd::parse_content(root, ofd::ResourceSet{}, &diagnostics);
+  const ofd::PathObject* path = object_at<ofd::PathObject>(page, 0, 0);
+  REQUIRE(path != nullptr);
+  CHECK(path->has_boundary);
+  CHECK_EQ(path->boundary.w, 0.0f);
+  CHECK_EQ(path->boundary.h, 0.0f);
+  CHECK_EQ(diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
+}

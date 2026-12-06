@@ -166,8 +166,8 @@ std::vector<CT_GouraudPoint> read_gouraud_points(const Ctx& ctx, pugi::xml_node 
   for (std::size_t index = 0; index < nodes.size(); ++index) {
     const Ctx point_ctx = child_ctx(ctx, "Point", index + 1);
     CT_GouraudPoint point;
-    point.x = attr_real(point_ctx, nodes[index], "X").value_or(0.0f);
-    point.y = attr_real(point_ctx, nodes[index], "Y").value_or(0.0f);
+    point.x = require_real(point_ctx, nodes[index], "X").value_or(0.0f);
+    point.y = require_real(point_ctx, nodes[index], "Y").value_or(0.0f);
     point.edge_flag = attr_int(point_ctx, nodes[index], "EdgeFlag").value_or(0);
     if (const pugi::xml_node color = child(point_ctx, nodes[index], "Color")) {
       point.color = read_color(child_ctx(point_ctx, "Color"), color);
@@ -230,7 +230,7 @@ CT_Color read_color(const Ctx& ctx, pugi::xml_node element, int depth) {
       shd.start_point = *start;
       shd.end_point = *end;
       shd.start_radius = attr_real(radial_ctx, radial, "StartRadius").value_or(0.0f);
-      shd.end_radius = attr_real(radial_ctx, radial, "EndRadius").value_or(0.0f);
+      shd.end_radius = require_real(radial_ctx, radial, "EndRadius").value_or(0.0f);
       shd.eccentricity = attr_real(radial_ctx, radial, "Eccentricity").value_or(0.0f);
       shd.angle = attr_real(radial_ctx, radial, "Angle").value_or(0.0f);
       shd.map_type = read_enum<MapType>(radial_ctx, radial, "MapType", "Direct, Repeat, Reflect", map_type_of)
@@ -266,7 +266,7 @@ CT_Color read_color(const Ctx& ctx, pugi::xml_node element, int depth) {
     CT_LaGouraudShd shd;
     shd.points = read_gouraud_points(la_ctx, la_gouraud);
     shd.back_color = read_back_color(la_ctx, la_gouraud);
-    shd.vertices_per_row = attr_int(la_ctx, la_gouraud, "VerticesPerRow").value_or(0);
+    shd.vertices_per_row = require_int(la_ctx, la_gouraud, "VerticesPerRow").value_or(0);
     if (const std::optional<int> extend = attr_int(la_ctx, la_gouraud, "Extend")) {
       shd.extend = *extend;
     }
@@ -865,14 +865,14 @@ std::shared_ptr<CT_Pattern> read_pattern(const Ctx& ctx, pugi::xml_node node, in
     pattern->relative_to = *relative;
   }
   pattern->ctm = attr_matrix(ctx, node, "CTM");
-  pattern->thumbnail = attr_string(ctx, node, "Thumbnail");
-  pattern->cell_content = std::make_shared<CT_PageBlock>();
+  pattern->cell_content = std::make_shared<CT_CellContent>();
   if (const pugi::xml_node cell = child(ctx, node, "CellContent")) {
+    const Ctx cell_ctx = child_ctx(ctx, "CellContent");
+    pattern->cell_content->thumbnail = attr_string(cell_ctx, cell, "Thumbnail");
     // The cell is a page block, so it may hold text whose colour is another pattern: this is the
     // one cycle in the model, and `depth` is what stops it.
     if (before_limit(ctx, depth)) {
-      read_page_objects(child_ctx(ctx, "CellContent"), cell, pattern->cell_content->objects,
-                        depth + 1);
+      read_page_objects(cell_ctx, cell, pattern->cell_content->objects, depth + 1);
     }
   }
   return pattern;
