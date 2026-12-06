@@ -799,6 +799,52 @@ TEST(resolution_fills_a_path_only_when_it_asks_to_be_filled) {
   CHECK(!off->fill.has_value());
 }
 
+// 表 34's `LineWidth` is the pen's own size, and a pen of no width draws nothing in either
+// rasteriser: both backends already skip a stroke whose width is not positive. `Stroke` defaults to
+// true, so the width is the only thing that can say "no line" -- a path with a zero or damaged
+// negative pen is therefore handed no stroke at all, rather than a paint the renderer can only
+// discard, and a gradient pen at zero width leaves no orphan ramp in the display list.
+TEST(resolution_path_with_zero_line_width_strokes_nothing) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // `Stroke` absent (its default is true), a zero pen: nothing is painted.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" LineWidth=\"0\"/>"
+      // A negative width is a damaged pen, not a hairline: nothing either.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 2 2\" LineWidth=\"-1\"/>"
+      // A gradient pen at zero width must not register its ramp.
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 3 3\" LineWidth=\"0\">"
+      "<ofd:StrokeColor><ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"10 0\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"255 0 0\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"0 0 255\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:StrokeColor></ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  for (std::size_t index = 0; index < 3; ++index) {
+    const PathItem* item = path_at(list, index);
+    REQUIRE(item != nullptr);
+    CHECK(!item->stroke.has_value());
+    CHECK(!item->fill.has_value());
+    CHECK_EQ(item->stroke_gradient, -1);
+  }
+  CHECK(list.gradients.empty());
+}
+
+// The two switches are independent: a zero pen costs the stroke and leaves the fill alone.
+TEST(resolution_zero_line_width_keeps_the_fill) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 10 0 L 10 10 L 0 10\" Fill=\"true\" "
+      "FillColor=\"#FF0000\" LineWidth=\"0\"/>"
+      "</ofd:Layer>");
+
+  const PathItem* item = path_at(list, 0);
+  REQUIRE(item != nullptr);
+  REQUIRE(item->fill.has_value());
+  CHECK_EQ(*item->fill, 0xFFFF0000u);
+  CHECK(!item->stroke.has_value());
+}
+
 // 表34: the unit's own LineWidth/Cap/Join/MiterLimit/DashOffset override the draw parameter's, and
 // a field the parameter leaves out comes from the one its `Relative` names.
 TEST(resolution_pen_style_comes_from_the_object_then_its_draw_param) {
@@ -1681,6 +1727,26 @@ TEST(resolution_parses_a_hollow_text_object) {
 }
 
 // 表 34 gives every 图元 the same pen: `Cap`, `Join`, `MiterLimit`, `DashPattern` and `DashOffset`
+// The pen's width decides a hollow run the same way it decides a path: `LineWidth="0"` draws no
+// outline, so the run carries no pen -- no stroke flag and no stroke ramp -- and only its fill
+// would show, which a hollow object turned off.
+TEST(resolution_text_with_zero_line_width_does_not_stroke) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"9\" Boundary=\"0 0 20 12\" "
+      "Stroke=\"true\" Fill=\"false\" LineWidth=\"0\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2.75\">ghost</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  CHECK(!run->fill_text);
+  CHECK(!run->stroke_text);
+  CHECK_EQ(run->stroke_width_dip, 0.0f);
+  CHECK_EQ(run->stroke_gradient, -1);
+}
+
 // on the object, then the draw parameter it names, then the OFD default. A hollow title was drawn
 // with the width and colour alone, so a document's dashed or beveled outline came out solid and
 // square.

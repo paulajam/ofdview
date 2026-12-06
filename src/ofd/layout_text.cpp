@@ -533,7 +533,9 @@ void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const Reso
   // standard's default -- and for the stroke, the same black at no opacity, which is what a
   // `Stroke="true"` object whose pen names no colour has always been handed.
   const bool fill_on = text.fill.value_or(true);
-  const bool stroke_on = text.stroke.value_or(false);
+  // The pen needs a width to draw a line: `LineWidth` is its own size, and a zero or damaged
+  // negative pen draws nothing in either rasteriser -- so the run carries no stroke at all.
+  const bool stroke_on = text.stroke.value_or(false) && pen.line_width_mm > 0.0f;
   const Paint fill = pen.fill.value_or(Paint{});
   const Paint stroke = pen.stroke.value_or(Paint{Color{Color::Kind::Rgb, {0, 0, 0, 0}, 0.0f}});
   const std::uint32_t color = text_color(fill, text.alpha);

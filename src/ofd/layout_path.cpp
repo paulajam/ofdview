@@ -46,13 +46,16 @@ void PagePainter::paint_path(const schema::PathObject& path, const Frame& frame,
   const ResolvedPen pen = resolved_pen(path, path.stroke_color, path.fill_color, inherited, in_.res);
   // 表 35: `Stroke` defaults to true and its colour to black, so a path with no colour at all is
   // still drawn in the default ink -- real e-invoices lean on this. `Fill` defaults to false, so a
-  // FillColor written without the flag is a colour the file wrote and did not ask to show.
-  const bool stroke_on = path.stroke.value_or(true);
-  std::optional<Paint> stroke = stroke_on ? pen.stroke : std::nullopt;
+  // FillColor written without the flag is a colour the file wrote and did not ask to show. A stroke
+  // needs a width as well as a switch: `LineWidth` is the pen's own size, and a pen of no width
+  // (zero, or a damaged negative) draws nothing in either rasteriser, so the item carries no stroke
+  // at all rather than a paint the renderer can only discard.
+  const bool strokes = path.stroke.value_or(true) && pen.line_width_mm > 0.0f;
+  std::optional<Paint> stroke = strokes ? pen.stroke : std::nullopt;
   std::optional<Paint> fill = path.fill.value_or(false) ? pen.fill : std::nullopt;
   // A path that carries a paint of its own is drawn in that paint rather than in a pen nobody
   // named; a stroke with no colour anywhere is the default black ink.
-  if (!stroke && !fill && stroke_on) {
+  if (!stroke && !fill && strokes) {
     stroke = Paint{};
   }
 
