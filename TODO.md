@@ -18,7 +18,9 @@ keeping are now stated where the code applies them, not here:
   `Page.xsd` defaults it to 0. Pinned by `tests/test_color.cpp` so a change here is a failing test.
 - A `Boundary` the document wrote but this layer could not read keeps `has_boundary` set and an
   empty box, so the layout pass drops the unit rather than drawing it at the origin. Stated in
-  `src/ofd/content.hpp`, pinned by `tests/test_content.cpp`.
+  `src/ofd/schema/page.hpp` (the `has_boundary` comment), pinned by
+  `tests/test_layout_resolution.cpp`'s `resolution_tells_a_written_boundary_from_a_missing_one`
+  and `resolution_keeps_a_written_boundary_it_could_not_read`.
 - A colour's channel model comes from its component count; the colour space's declared `Type` is
   modelled and tested but does not overrule it. Stated in `README.md`.
 - `PageBlock@Thumbnail` belongs to `CellContent` (`CT_CellContent`), not to `Pattern`.

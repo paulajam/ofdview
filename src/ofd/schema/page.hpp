@@ -356,7 +356,8 @@ struct ClipArea {
   std::variant<std::monostate, PathObject, CT_Text> content;
 };
 
-// One `ofd:Clip`: the areas that together make the region (8.4: their union).
+// One `ofd:Clip` (8.4): the layout gives each area a clip region of its own, so the areas of one
+// Clip intersect, while the contours within one area are unioned by that area's own winding rule.
 struct CT_Clip {
   std::vector<ClipArea> areas;
 };
