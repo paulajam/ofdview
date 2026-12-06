@@ -247,6 +247,18 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
                                                     const Frame& frame) {
   ClipItem clip;
   bool even_odd = true;
+  // A `Clip`'s area is a graphic unit like any other, so one the document marks invisible cuts
+  // nothing: the region is the union of the areas that are visible. This is the same `Visible` the
+  // painters honour for an object, applied to the area's own path or text.
+  if (const auto* path = std::get_if<schema::PathObject>(&area.content)) {
+    if (!path->visible) {
+      return std::nullopt;
+    }
+  } else if (const auto* text = std::get_if<schema::CT_Text>(&area.content)) {
+    if (!text->visible) {
+      return std::nullopt;
+    }
+  }
   if (const auto* path = std::get_if<schema::PathObject>(&area.content)) {
     std::vector<PathSeg> segs = parse_path_data(path->abbreviated_data);
     if (!segs.empty()) {

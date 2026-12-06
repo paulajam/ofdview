@@ -1659,6 +1659,38 @@ TEST(resolution_parses_object_clips_written_as_path_objects) {
   CHECK(clip_pop_at(list, 2));
 }
 
+// A `Clip`'s areas are graphic units too: one the document marks `Visible="false"` cuts nothing,
+// and the region is the union of the areas that are visible. The invisible path below writes a
+// square the visible one does not, so a region that still carries it has ten contours and starts at
+// (2, 2) instead of (12, 2).
+TEST(resolution_an_invisible_clip_area_does_not_clip) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 20 0 L 20 10 L 0 10\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:Clips><ofd:Clip>"
+      "<ofd:Area><ofd:Path Visible=\"false\" Boundary=\"0 0 10 10\">"
+      "<ofd:AbbreviatedData>M 2 2 L 8 2 L 8 8 L 2 8 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area>"
+      "<ofd:Area><ofd:Path Boundary=\"10 0 10 10\">"
+      "<ofd:AbbreviatedData>M 12 2 L 18 2 L 18 8 L 12 8 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area>"
+      "</ofd:Clip></ofd:Clips></ofd:PathObject>"
+      "</ofd:Layer>");
+
+  // One clip, one region: the push, the object, the pop.
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = clip_at(list, 0);
+  REQUIRE(clip != nullptr);
+  // Only the visible area's move, three lines and close.
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(12.0f));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(clip->segs[4].kind, ofd::PathSeg::Kind::Close);
+  CHECK(path_at(list, 1) != nullptr);
+  CHECK(clip_pop_at(list, 2));
+}
+
 // Review Focus 2: a clip area written as a text object is laid out with the raw `Size` the document
 // wrote, not with the 3.5 mm default painted text takes. A `Text` area that writes none therefore
 // names a zero-size region today: the clip item is still pushed and still carries its run, with
@@ -2370,6 +2402,29 @@ TEST(resolution_composite_draws_the_resource_the_standard_names) {
   CHECK_EQ(text->size_dip, ofd::mm_to_dip(3.0f));
   // The group's own frame places the child: its TextCode's Y is in the group's space.
   CHECK_EQ(text->origin_y, ofd::mm_to_dip(2.0f));
+}
+
+// A composite is a graphic unit like any other: `Visible="false"` on the group, or on a child it
+// holds, keeps that object off the page. The walk applies the same test to every object it meets,
+// so the group's own switch and its children's behave alike.
+TEST(resolution_an_invisible_composite_and_its_invisible_children_draw_nothing) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // A visible group holding one visible child and one the document hid: one mark.
+      "<ofd:CompositeObject ID=\"1\" Boundary=\"0 0 10 10\">"
+      "<ofd:PathObject ID=\"2\" Data=\"M 1 0 L 2 0\"/>"
+      "<ofd:PathObject ID=\"3\" Visible=\"false\" Data=\"M 3 0 L 4 0\"/>"
+      "</ofd:CompositeObject>"
+      // A group the document hid: its visible child draws nothing either.
+      "<ofd:CompositeObject ID=\"4\" Visible=\"false\" Boundary=\"0 0 10 10\">"
+      "<ofd:PathObject ID=\"5\" Data=\"M 5 0 L 6 0\"/>"
+      "</ofd:CompositeObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* mark = path_at(list, 0);
+  REQUIRE(mark != nullptr);
+  CHECK_EQ(mark->segs[0].x[0], ofd::mm_to_dip(1.0f));
 }
 
 // A CompositeGraphicUnit may name itself again in the objects a group reaches. The walk bounds how
