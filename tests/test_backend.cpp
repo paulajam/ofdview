@@ -1113,7 +1113,7 @@ namespace {
 
 // A page with a black rectangle and a red one on it: a page a test can tell from the blank white
 // canvas an export starts from, whichever backend drew it.
-constexpr char kInkPageContent[] =
+constexpr char kInkPage[] =
     "<ofd:Layer>"
     "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\" FillColor=\"#FF0000\" "
     "Data=\"M 10 10 L 50 10 L 50 50 L 10 50 Z\"/>"
@@ -1259,7 +1259,7 @@ void record_event(void* user, const ofd_event* event) {
 // not white: proof that the control's backend drew a page rather than leaving the export's canvas
 // alone. Zero when the page could not be opened or exported at all.
 int exported_ink(View& view) {
-  const TemporaryPackage package(ofd::test::make_page_ofd(kInkPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kInkPage));
   if (ofd_view_open(view.get(), package.path()) != OFD_OK) {
     return 0;
   }

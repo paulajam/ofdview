@@ -38,7 +38,7 @@ using ofd::ui::ViewCore;
 // A path's own numbers are in the object's space, which its Boundary places on the page: the
 // rectangle below is written from the box's corner, not from the page's. Its Boundary also clips
 // it (表 34), so a rectangle that disagreed with its box would be drawn as nothing.
-constexpr char kRectPageContent[] =
+constexpr char kRectPage[] =
     "<ofd:Layer>"
     "<ofd:PathObject ID=\"1\" Boundary=\"10 10 40 40\" Fill=\"true\" FillColor=\"#FF0000\" "
     "Data=\"M 0 0 L 40 0 L 40 40 L 0 40 Z\"/>"
@@ -116,7 +116,7 @@ std::vector<std::byte> make_page_not_a_page_ofd() {
   return writer.finish();
 }
 
-// Page `index`'s content: the red and the blue rectangle of kRectPageContent, then `index + 1`
+// Page `index`'s content: the red and the blue rectangle of kRectPage, then `index + 1`
 // black bars. Every page of a document built from it carries a different number of items -- 3, 4,
 // 5, ... -- so a frame that collected the wrong page, or a page another one has replaced, is a
 // frame with a count that does not belong to the page it was placed for.
@@ -325,7 +325,7 @@ TEST(view_a_zeroed_options_struct_paints_on_white) {
   View view(host.get(), &options);
   REQUIRE(view.get() != nullptr);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(200, 200);
 
@@ -348,7 +348,7 @@ TEST(view_a_background_color_is_taken_as_given) {
   View view(host.get(), &options);
   REQUIRE(view.get() != nullptr);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(200, 200);
 
@@ -502,7 +502,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_render_matches_offscreen_render) {
   View view(host.get(), &options);
   REQUIRE(view.get() != nullptr);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);
   // 96 DPI, so one DIP is one pixel and the control's scale is exactly the harness's.
@@ -609,7 +609,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_recreate_target_rebuilds_the_surface) {
   View view(host.get());
   REQUIRE(view.get() != nullptr);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);
   view.core()->on_dpi_changed(96, 400, 400);
@@ -730,7 +730,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_failed_paint_asks_for_another_frame) {
   View view(host.get());
   REQUIRE(view.get() != nullptr);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);
 
@@ -1015,7 +1015,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_paints_through_its_backend) {
   REQUIRE(view.core()->backend != nullptr);
   CHECK(view.core()->backend->kind() == ofd::render::BackendKind::Direct2D);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);
   view.core()->on_dpi_changed(96, 400, 400);
@@ -1060,7 +1060,7 @@ TEST(view_export_uses_the_same_backend) {
   View view(host.get());
   REQUIRE(view.get() != nullptr);
 
-  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPageContent));
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);
   view.core()->on_dpi_changed(144, 400, 400);
