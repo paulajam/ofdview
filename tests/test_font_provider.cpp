@@ -296,6 +296,29 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_embedded_without_cmap_answers_only
   CHECK(provider.degraded_count() > 0);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, font_provider_draws_a_nameless_subset_by_glyph_index) {
+  // The hardest case a protected document hands over: a subset stripped of its `cmap` and of its
+  // `name`, so no character map can map it and no family lookup can find it. Only the glyph indices
+  // the document wrote are left, and they address the file itself -- which is why the file's own
+  // face has to answer them, not a system family that was never named.
+  FontProvider provider;
+  provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
+
+  GlyphRunItem run = letter_run("Broken Sans");
+  run.embedded_font = 0;
+  run.glyph_ids = {0};
+  run.advances_dip = {24.0f};
+  run.advances_are_absolute = true;
+  const ofd::render::ShapedRun shaped = provider.shape(run);
+  REQUIRE(!shaped.segments.empty());
+  // The stretch is the document's own file, and the glyph is the index it wrote.
+  CHECK_EQ(shaped.segments.front().family, std::string("Broken Sans"));
+  REQUIRE(shaped.segments.front().glyph_indices.size() == std::size_t{1});
+  CHECK_EQ(static_cast<int>(shaped.segments.front().glyph_indices.front()), 0);
+  // Drawing as the document wrote it degrades nothing.
+  CHECK_EQ(provider.degraded_count(), 0);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, font_provider_remembers_a_font_it_refused) {
   FontProvider provider;
   std::vector<std::byte> broken;

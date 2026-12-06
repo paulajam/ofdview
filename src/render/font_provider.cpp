@@ -620,6 +620,25 @@ int FontProvider::load_embedded(std::string family_name, std::span<const std::by
   }
   const bool maps_characters = SUCCEEDED(cmap_hr) && has_cmap != FALSE;
 
+  // The face comes from the file as well as from the collection: a subset can be stripped of its
+  // `name` table, and then the collection holds a family that `FindFamilyName` can never find. The
+  // glyph path -- the only way such a file draws at all -- needs the face itself, and a face
+  // reference names a file and a face index, so no family and no name is involved.
+  ComPtr<IDWriteFontFace> own_face;
+  ComPtr<IDWriteFactory3> factory3;
+  if (SUCCEEDED(factory_.As(&factory3))) {
+    ComPtr<IDWriteFontFaceReference> reference;
+    if (SUCCEEDED(factory3->CreateFontFaceReference(file.Get(), 0, DWRITE_FONT_SIMULATIONS_NONE,
+                                                    reference.GetAddressOf()))) {
+      // The reference hands back the face by its own interface; the drawing side asks for the one
+      // a render target takes.
+      ComPtr<IDWriteFontFace3> made;
+      if (SUCCEEDED(reference->CreateFontFace(made.GetAddressOf())) && made != nullptr) {
+        made.As(&own_face);
+      }
+    }
+  }
+
   LoadedFont loaded;
   loaded.requested = std::move(family_name);
   loaded.family = family_name_of(family.Get());
@@ -629,6 +648,7 @@ int FontProvider::load_embedded(std::string family_name, std::span<const std::by
   loaded.byte_size = ttf.size();
   loaded.has_cmap = maps_characters;
   loaded.collection = std::move(collection);
+  loaded.face = std::move(own_face);
   embedded_.push_back(std::move(loaded));
   return static_cast<int>(embedded_.size()) - 1;
 }
@@ -859,21 +879,24 @@ ShapedRun FontProvider::shape(const GlyphRunItem& run) {
   // file or the system chain, never another subset of the same name. A file this provider
   // refused -- a subset with no `cmap`, say -- therefore falls back instead of borrowing a
   // sibling's glyphs, which are not the ones the document wrote.
+  const LoadedFont* const exact =
+      run.embedded_font >= 0 ? loaded_font_at(static_cast<std::size_t>(run.embedded_font))
+                             : nullptr;
   FontChoice choice;
-  if (run.embedded_font >= 0) {
-    if (const LoadedFont* const exact =
-            loaded_font_at(static_cast<std::size_t>(run.embedded_font));
-        exact != nullptr) {
-      choice = FontChoice{exact->family, true, false, exact->collection.Get()};
-    } else {
-      choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false,
-                      run.fixed_width, run.serif);
-    }
+  if (exact != nullptr) {
+    choice = FontChoice{exact->family, true, false, exact->collection.Get()};
   } else {
     choice = choose(run.font_family, run.bold, run.italic, /*allow_embedded=*/false,
                     run.fixed_width, run.serif);
   }
-  const ComPtr<IDWriteFontFace> requested = face_for(choice, run.weight, run.italic);
+  // The family first, because it also answers the weight and the slant a face may have to
+  // simulate; the file's own face when the family cannot be found at all, which is what a subset
+  // stripped of its `name` table leaves. The glyph path needs no name -- only the outlines the
+  // document's indices address.
+  ComPtr<IDWriteFontFace> requested = face_for(choice, run.weight, run.italic);
+  if (requested == nullptr && exact != nullptr) {
+    requested = exact->face;
+  }
   bool degraded = false;
 
   // The document may hand the glyphs over itself (`CGTransform`, 11.4). A glyph index addresses

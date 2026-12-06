@@ -145,6 +145,11 @@ class FontProvider {
     // characters must not find it, or every character would come out as a box.
     bool has_cmap{false};
     Microsoft::WRL::ComPtr<IDWriteFontCollection1> collection;
+    // The face built straight from the file, when DirectWrite could make one. A subset can be
+    // stripped of its `name` table as well as its `cmap`, and then the collection holds a family
+    // with no name for `FindFamilyName` to find: the glyph path asks the file for its face instead,
+    // because a glyph index addresses the file and needs nothing named.
+    Microsoft::WRL::ComPtr<IDWriteFontFace> face;
   };
 
   struct FallbackFont {
