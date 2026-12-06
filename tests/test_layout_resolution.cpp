@@ -1,7 +1,8 @@
-// The text-decoding side of the layout pass: what a document's spelling -- a TextCode's X/Y and
-// advances, 表 45's escapes, 表 46's defaults, 表 47's directions, 表 48's glyph lists -- resolves
-// to on the run the page draws. A test that is about the spelling keeps the XML; one that is about
-// a resolved value builds the structs.
+// The resolution side of the layout pass: what a document's spelling resolves to on the items the
+// page draws -- a TextCode's X/Y and advances, 表 45's escapes, 表 46's defaults, 表 47's
+// directions and 表 48's glyph lists on the run; 表 34's pen, 表 26/27's colours and the ramps a
+// gradient colour carries on the path and the run alike. A test that is about the spelling keeps
+// the XML; one that is about a resolved value builds the structs.
 
 #include <cmath>
 #include <cstddef>
@@ -14,6 +15,7 @@
 
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/resources.hpp"
 #include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
@@ -24,7 +26,9 @@
 
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
+using ofd::GradientItem;
 using ofd::LayoutInput;
+using ofd::PathItem;
 using ofd::schema::Page;
 using ofd::schema::TextObject;
 
@@ -53,6 +57,29 @@ DisplayList layout_written(std::string_view children) {
   LayoutInput in;
   in.content = &page;
   return ofd::layout_page(in);
+}
+
+// The same page, laid out against `resources`: what a document that references a Font, a ColorSpace
+// or a DrawParam needs, and what a reference no table holds must not need.
+DisplayList layout_written(std::string_view children, const ofd::ResourceSet& resources) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = ofd::test::parse_page_root(doc, children);
+  REQUIRE(root);
+  const Page page = ofd::schema::parse_page(root);
+
+  LayoutInput in;
+  in.content = &page;
+  in.res = &resources;
+  return ofd::layout_page(in);
+}
+
+// The `DrawParams` and `ColorSpaces` children a Res document holds, read into the tables the layout
+// pass resolves a colour or a pen against.
+ofd::ResourceSet resources_written(std::string_view children) {
+  pugi::xml_document doc;
+  const pugi::xml_node root = ofd::test::parse_res_root(doc, children);
+  REQUIRE(root);
+  return ofd::parse_resources(root);
 }
 
 // One TextCode drawing `text` from `x`, `y`.
@@ -88,6 +115,23 @@ const GlyphRunItem* only_run(const DisplayList& list) {
     return nullptr;
   }
   return std::get_if<GlyphRunItem>(&list.items[0]);
+}
+
+// The `index`-th path of a list, or nullptr -- the same bounds-checked lookup `run_at` gives a run.
+const PathItem* path_at(const DisplayList& list, std::size_t index) {
+  if (index >= list.items.size()) {
+    return nullptr;
+  }
+  return std::get_if<PathItem>(&list.items[index]);
+}
+
+// The ramp an item's paint refers to, or nullptr when the index names none: a solid paint carries
+// -1, and a `REQUIRE` at the call site reports a ramp the item does not have.
+const GradientItem* gradient_at(const DisplayList& list, int index) {
+  if (index < 0 || static_cast<std::size_t>(index) >= list.gradients.size()) {
+    return nullptr;
+  }
+  return &list.gradients[static_cast<std::size_t>(index)];
 }
 
 // Two DIP values that agree to within the rounding of the two ways of computing them: a column's
@@ -625,4 +669,764 @@ TEST(resolution_drops_a_cgtransform_it_cannot_read) {
   REQUIRE(run != nullptr);
   CHECK(run->glyph_ids.empty());
   CHECK(run->glyph_at.empty());
+}
+
+// Real e-invoices lean on this: the circled symbol before a capital amount is a PathObject with
+// geometry, a LineWidth and no colour at all, and every reader draws it. Losing it leaves a gap in
+// the line -- so an unpainted path is stroked in black, while Stroke="false" still suppresses the
+// stroke and a declared fill keeps the stroke absent.
+TEST(resolution_path_without_a_colour_is_stroked_in_the_default_ink) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Boundary=\"57.5 97.8 5 5\" LineWidth=\"0.5\">"
+      "<ofd:AbbreviatedData>M 10.07 5.54 B 10.07 3.04 8.04 1 5.53 1 M 2.3 2.3 L 8.7 8.7"
+      "</ofd:AbbreviatedData></ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Stroke=\"false\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#FF0000\"/>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  const PathItem* bare = path_at(list, 0);
+  REQUIRE(bare != nullptr);
+  REQUIRE(bare->stroke.has_value());
+  CHECK_EQ(*bare->stroke, 0xFF000000u);
+  CHECK(!bare->fill.has_value());
+
+  const PathItem* suppressed = path_at(list, 1);
+  REQUIRE(suppressed != nullptr);
+  CHECK(!suppressed->stroke.has_value());
+  CHECK(!suppressed->fill.has_value());
+
+  const PathItem* filled = path_at(list, 2);
+  REQUIRE(filled != nullptr);
+  CHECK(!filled->stroke.has_value());
+  REQUIRE(filled->fill.has_value());
+}
+
+// 表 35: `Fill` 默认 false. A `FillColor` on an object that never asked to be filled is a colour
+// the file wrote and did not ask to show; every sample the standard gives writes `Fill="true"` on
+// the shapes it means to fill. The pen is the other default -- `Stroke` is true and its colour
+// black -- so a path that asked for neither still gets its line.
+TEST(resolution_fills_a_path_only_when_it_asks_to_be_filled) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"2\"><ofd:FillColor Value=\"0 255 0\"/></ofd:DrawParam>"
+      "</ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // A colour, but no `Fill="true"`: not filled, and stroked in the default ink instead.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" FillColor=\"#FF0000\"/>"
+      // The flag and a colour: filled, and no default pen, because the object named a colour of
+      // its own and that colour is not a stroke.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#FF0000\"/>"
+      // The flag alone: the fill colour comes from the draw parameter the object names.
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\" DrawParam=\"2\"/>"
+      // The flag with no colour anywhere: 表35's default fill colour is transparent, so nothing
+      // fills; the pen is the default ink.
+      "<ofd:PathObject ID=\"4\" Data=\"M 0 0 L 1 1\" Fill=\"true\"/>"
+      // Explicitly off, whatever colour it carries.
+      "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\" Fill=\"false\" FillColor=\"#FF0000\"/>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{5});
+
+  const PathItem* colourless_fill = path_at(list, 0);
+  REQUIRE(colourless_fill != nullptr);
+  CHECK(!colourless_fill->fill.has_value());
+  REQUIRE(colourless_fill->stroke.has_value());
+  CHECK_EQ(*colourless_fill->stroke, 0xFF000000u);
+
+  const PathItem* filled = path_at(list, 1);
+  REQUIRE(filled != nullptr);
+  REQUIRE(filled->fill.has_value());
+  CHECK_EQ(*filled->fill, 0xFFFF0000u);
+  CHECK(!filled->stroke.has_value());
+
+  const PathItem* inherited = path_at(list, 2);
+  REQUIRE(inherited != nullptr);
+  REQUIRE(inherited->fill.has_value());
+  CHECK_EQ(*inherited->fill, 0xFF00FF00u);
+
+  // 表35's other default: `Stroke` is true and `StrokeColor` black, so a path that asks only for a
+  // fill -- and names no colour for it -- is the black outline of its own shape.
+  const PathItem* transparent = path_at(list, 3);
+  REQUIRE(transparent != nullptr);
+  CHECK(!transparent->fill.has_value());
+  REQUIRE(transparent->stroke.has_value());
+  CHECK_EQ(*transparent->stroke, 0xFF000000u);
+
+  const PathItem* off = path_at(list, 4);
+  REQUIRE(off != nullptr);
+  CHECK(!off->fill.has_value());
+}
+
+// 表34: the unit's own LineWidth/Cap/Join/MiterLimit/DashOffset override the draw parameter's, and
+// a field the parameter leaves out comes from the one its `Relative` names.
+TEST(resolution_pen_style_comes_from_the_object_then_its_draw_param) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"30\" LineWidth=\"0.9\" Cap=\"Round\" Relative=\"31\"/>"
+      "<ofd:DrawParam ID=\"31\" Join=\"Bevel\" MiterLimit=\"7\" DashPattern=\"2 3\" "
+      "DashOffset=\"0.5\"/>"
+      "</ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer DrawParam=\"30\">"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 0\"/>"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 0\" LineWidth=\"3\" Cap=\"Square\" "
+      "Join=\"Bevel\" MiterLimit=\"2.5\" DashOffset=\"1.5\" Alpha=\"40\"/>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const PathItem* inherited = path_at(list, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(inherited->stroke_width_dip, ofd::mm_to_dip(0.9f));
+  CHECK(inherited->cap == ofd::CapStyle::Round);
+  CHECK(inherited->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(inherited->miter_limit, 7.0f);
+  // "2 3" is a dash and a gap in the object's millimetres, which the item carries in DIP.
+  REQUIRE(inherited->dash.size() == std::size_t{2});
+  CHECK_EQ(inherited->dash[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(inherited->dash[1], ofd::mm_to_dip(3.0f));
+  CHECK_EQ(inherited->dash_offset_dip, ofd::mm_to_dip(0.5f));
+  // The parameter names no colour of either kind, and the unit's default Alpha of 255 keeps the
+  // standard's black ink opaque.
+  REQUIRE(inherited->stroke.has_value());
+  CHECK_EQ(*inherited->stroke, 0xFF000000u);
+
+  const PathItem* own = path_at(list, 1);
+  REQUIRE(own != nullptr);
+  CHECK_EQ(own->stroke_width_dip, ofd::mm_to_dip(3.0f));
+  CHECK(own->cap == ofd::CapStyle::Square);
+  CHECK(own->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(own->miter_limit, 2.5f);
+  CHECK_EQ(own->dash_offset_dip, ofd::mm_to_dip(1.5f));
+  // Alpha 40 of 255 over the same ink: the ink's own opacity is what the word's top byte carries.
+  REQUIRE(own->stroke.has_value());
+  CHECK_EQ(*own->stroke, 0x28000000u);
+  // A field the object leaves out is the chain's, not the object's.
+  REQUIRE(own->dash.size() == std::size_t{2});
+  CHECK_EQ(own->dash[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(own->dash[1], ofd::mm_to_dip(3.0f));
+}
+
+// A draw parameter can stand on another one: `Relative` names the base, and whatever the parameter
+// itself leaves out comes from it. The base itself may stand on a third.
+TEST(resolution_draw_param_relative_supplies_what_is_unset) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"1\"><ofd:FillColor Value=\"255 0 0\"/>"
+      "<ofd:StrokeColor Value=\"0 0 255\"/></ofd:DrawParam>"
+      "<ofd:DrawParam ID=\"2\" Relative=\"1\" LineWidth=\"2\"/>"
+      "<ofd:DrawParam ID=\"3\" Relative=\"2\"><ofd:StrokeColor Value=\"0 255 0\"/></ofd:DrawParam>"
+      // A cycle must not spin: the lookups all answer, and nothing is found.
+      "<ofd:DrawParam ID=\"4\" Relative=\"5\"/><ofd:DrawParam ID=\"5\" Relative=\"4\"/>"
+      "</ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer ID=\"1\" DrawParam=\"2\">"
+      "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"7\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">a</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>"
+      "<ofd:Layer ID=\"2\" DrawParam=\"3\">"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>"
+      "<ofd:Layer ID=\"3\" DrawParam=\"4\">"
+      "<ofd:TextObject ID=\"4\" Font=\"1\" Size=\"7\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">b</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  // Layer 1 names a parameter with no colours of its own: the base's red and blue answer.
+  const GlyphRunItem* inherited = run_at(list, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(inherited->color_bgra, 0xFFFF0000u);
+
+  // The path takes both colours through the chain, the one its own parameter sets winning.
+  const PathItem* path = path_at(list, 1);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->stroke.has_value());
+  CHECK_EQ(*path->stroke, 0xFF00FF00u);
+
+  // Two parameters that stand on each other find nothing, and the text stays black.
+  const GlyphRunItem* cycle = run_at(list, 2);
+  REQUIRE(cycle != nullptr);
+  CHECK_EQ(cycle->color_bgra, 0xFF000000u);
+}
+
+// A path with no stroke colour of its own takes the draw parameter's, which is what the schema's
+// `Relative` and the layer attribute are for. Its fill is a different matter: CT_Path's `Fill`
+// defaults to false, so a path that writes neither a fill colour nor the flag is the pen stroke it
+// looks like -- the rings of a stamp -- and only a path that asks to be filled takes the fill.
+TEST(resolution_path_takes_its_colours_from_the_draw_param) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams><ofd:DrawParam ID=\"2\">"
+      "<ofd:FillColor Value=\"255 0 0\"/><ofd:StrokeColor Value=\"0 0 255\"/>"
+      "</ofd:DrawParam></ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer ID=\"1\" DrawParam=\"2\">"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\"/>"
+      "<ofd:PathObject ID=\"4\" Data=\"M 0 0 L 1 1\" Stroke=\"false\" Fill=\"true\"/>"
+      "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\" FillColor=\"0 255 0\"/>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{4});
+
+  // A plain path: stroked with the parameter's blue, and not filled, because it never asked to be.
+  const PathItem* plain = path_at(list, 0);
+  REQUIRE(plain != nullptr);
+  REQUIRE(plain->stroke.has_value());
+  CHECK_EQ(*plain->stroke, 0xFF0000FFu);
+  CHECK(!plain->fill.has_value());
+
+  // `Fill="true"`: the parameter's red is the fill.
+  const PathItem* asked = path_at(list, 1);
+  REQUIRE(asked != nullptr);
+  REQUIRE(asked->fill.has_value());
+  CHECK_EQ(*asked->fill, 0xFFFF0000u);
+  REQUIRE(asked->stroke.has_value());
+
+  // `Stroke="false"` takes the inherited stroke away; the fill stays.
+  const PathItem* unstroked = path_at(list, 2);
+  REQUIRE(unstroked != nullptr);
+  CHECK(!unstroked->stroke.has_value());
+  REQUIRE(unstroked->fill.has_value());
+
+  // A fill colour with no `Fill="true"` is not a fill: 表35 makes the flag the switch, so the
+  // object keeps the parameter's pen and paints no fill at all.
+  const PathItem* own_fill = path_at(list, 3);
+  REQUIRE(own_fill != nullptr);
+  CHECK(!own_fill->fill.has_value());
+  REQUIRE(own_fill->stroke.has_value());
+  CHECK_EQ(*own_fill->stroke, 0xFF0000FFu);
+}
+
+// CT_GraphicUnit's `DrawParam` names a draw parameter by ID. An object's own width wins over the
+// referenced parameter, an unknown ID and a parameter that declares no width keep the standard's
+// default, and without the resource tables no reference resolves at all.
+TEST(resolution_resolves_drawparam_reference) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams><ofd:DrawParam ID=\"10\" LineWidth=\"0.5\"/>"
+      "<ofd:DrawParam ID=\"11\"/></ofd:DrawParams>");
+
+  constexpr std::string_view page_xml =
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" DrawParamID=\"10\" Data=\"M 0 0 L 1 1\"/>"
+      // The object's own LineWidth wins over the referenced draw parameter.
+      "<ofd:PathObject ID=\"2\" DrawParamID=\"10\" LineWidth=\"0.9\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" DrawParamID=\"missing\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"4\" DrawParamID=\"11\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>";
+
+  const DisplayList list = layout_written(page_xml, resources);
+  REQUIRE(list.items.size() == std::size_t{4});
+
+  const PathItem* inherited = path_at(list, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(inherited->stroke_width_dip, ofd::mm_to_dip(0.5f));
+
+  const PathItem* own = path_at(list, 1);
+  REQUIRE(own != nullptr);
+  CHECK_EQ(own->stroke_width_dip, ofd::mm_to_dip(0.9f));
+
+  const PathItem* unknown = path_at(list, 2);
+  REQUIRE(unknown != nullptr);
+  CHECK_EQ(unknown->stroke_width_dip, ofd::mm_to_dip(0.353f));
+
+  // A draw parameter that declares no LineWidth of its own keeps the OFD default.
+  const PathItem* bare_param = path_at(list, 3);
+  REQUIRE(bare_param != nullptr);
+  CHECK_EQ(bare_param->stroke_width_dip, ofd::mm_to_dip(0.353f));
+
+  // Without the resource tables the reference cannot be resolved, so the default stays.
+  const DisplayList unresolved = layout_written(page_xml);
+  const PathItem* plain = path_at(unresolved, 0);
+  REQUIRE(plain != nullptr);
+  CHECK_EQ(plain->stroke_width_dip, ofd::mm_to_dip(0.353f));
+}
+
+// CT_GraphicUnit's `DrawParam` is the standard's spelling on a path or on the layer that holds it,
+// and `DrawParamID` is what some generators write instead. Both name the same table entry.
+TEST(resolution_reads_the_standard_drawparam_attribute) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams><ofd:DrawParam ID=\"10\" LineWidth=\"0.7\"/>"
+      "<ofd:DrawParam ID=\"11\" LineWidth=\"1.4\"/></ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      // The layer's draw parameter reaches the paths that name none of their own.
+      "<ofd:Layer DrawParam=\"10\">"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"2\" DrawParam=\"11\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" LineWidth=\"0.2\" Data=\"M 0 0 L 1 1\"/>"
+      // A write-protected generator spells it DrawParamID.
+      "<ofd:PathObject ID=\"4\" DrawParamID=\"11\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{4});
+
+  const PathItem* from_layer = path_at(list, 0);
+  REQUIRE(from_layer != nullptr);
+  CHECK_EQ(from_layer->stroke_width_dip, ofd::mm_to_dip(0.7f));
+
+  const PathItem* own = path_at(list, 1);
+  REQUIRE(own != nullptr);
+  CHECK_EQ(own->stroke_width_dip, ofd::mm_to_dip(1.4f));
+
+  const PathItem* own_width = path_at(list, 2);
+  REQUIRE(own_width != nullptr);
+  CHECK_EQ(own_width->stroke_width_dip, ofd::mm_to_dip(0.2f));
+
+  const PathItem* legacy = path_at(list, 3);
+  REQUIRE(legacy != nullptr);
+  CHECK_EQ(legacy->stroke_width_dip, ofd::mm_to_dip(1.4f));
+}
+
+// CT_DrawParam carries a FillColor and a StrokeColor, and a layer that names one gives those
+// colours to the objects in it. A stamp is written this way: the ring, the star and the curved text
+// all take the red the layer's draw parameter names, and a reader that only reads the width paints
+// the text black.
+TEST(resolution_text_takes_the_colour_of_the_layer_draw_param) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams><ofd:DrawParam ID=\"2\"><ofd:FillColor Value=\"255 0 0\"/></ofd:DrawParam>"
+      "<ofd:DrawParam ID=\"3\"><ofd:FillColor Value=\"0 128 0\"/></ofd:DrawParam>"
+      "</ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer ID=\"1\" DrawParam=\"2\">"
+      "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"7\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">a</ofd:TextCode></ofd:TextObject>"
+      // Its own FillColor beats the layer's draw parameter.
+      "<ofd:TextObject ID=\"3\" Font=\"1\" Size=\"7\" FillColor=\"0 0 255\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">b</ofd:TextCode></ofd:TextObject>"
+      // Its own draw parameter beats the layer's, and a `Color` element is a fill too.
+      "<ofd:TextObject ID=\"4\" Font=\"1\" Size=\"7\" DrawParam=\"3\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">c</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  const GlyphRunItem* inherited = run_at(list, 0);
+  REQUIRE(inherited != nullptr);
+  CHECK_EQ(inherited->color_bgra, 0xFFFF0000u);
+
+  const GlyphRunItem* own_colour = run_at(list, 1);
+  REQUIRE(own_colour != nullptr);
+  CHECK_EQ(own_colour->color_bgra, 0xFF0000FFu);
+
+  const GlyphRunItem* own_param = run_at(list, 2);
+  REQUIRE(own_param != nullptr);
+  CHECK_EQ(own_param->color_bgra, 0xFF008000u);
+}
+
+// CT_Color carries an `Alpha` of its own, separate from the object's: a stroke written
+// `<ofd:StrokeColor Value="0 0 0" Alpha="0"/>` is invisible, and a page that relied on that would
+// show a line the document took out.
+TEST(resolution_reads_a_colour_alpha) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Stroke=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor Value=\"0 0 0\" Alpha=\"0\"/>"
+      "<ofd:StrokeColor Value=\"1 0 0\" Alpha=\"128\"/>"
+      "</ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Stroke=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:StrokeColor Value=\"1 0 0\"/>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const PathItem* faded = path_at(list, 0);
+  REQUIRE(faded != nullptr);
+  REQUIRE(faded->fill.has_value());
+  // Alpha 0: the fill is black at no opacity at all.
+  CHECK_EQ(*faded->fill, 0x00000000u);
+  REQUIRE(faded->stroke.has_value());
+  // 128 of 255 is the half-transparent red the document asked for.
+  CHECK_EQ(*faded->stroke, 0x80FF0000u);
+
+  const PathItem* opaque = path_at(list, 1);
+  REQUIRE(opaque != nullptr);
+  REQUIRE(opaque->stroke.has_value());
+  CHECK_EQ(*opaque->stroke, 0xFFFF0000u);
+}
+
+// 表 27: a colour's components are written in hex -- one per channel -- or as a decimal list, and
+// both spellings still read as the colour they name.
+TEST(resolution_parses_hex_component_colours) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"#ee #20 #25\" ColorSpace=\"1\"/>"
+      "<ofd:TextCode>a</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"#0 #0 #0\"/>"
+      "<ofd:TextCode>b</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"#FF0000\"/>"
+      "<ofd:TextCode>c</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"4\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor Value=\"1 0 0\"/>"
+      "<ofd:TextCode>d</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{4});
+  // Each hex component is one 8-bit channel: #ee, #20 and #25 are 238, 32 and 37 of 255.
+  const GlyphRunItem* red = run_at(list, 0);
+  REQUIRE(red != nullptr);
+  CHECK_EQ(red->color_bgra, 0xFFEE2025u);
+
+  const GlyphRunItem* black = run_at(list, 1);
+  REQUIRE(black != nullptr);
+  CHECK_EQ(black->color_bgra, 0xFF000000u);
+
+  // The whole-colour hex forms and decimal lists still read as they did.
+  const GlyphRunItem* whole = run_at(list, 2);
+  REQUIRE(whole != nullptr);
+  CHECK_EQ(whole->color_bgra, 0xFFFF0000u);
+
+  const GlyphRunItem* decimal = run_at(list, 3);
+  REQUIRE(decimal != nullptr);
+  CHECK_EQ(decimal->color_bgra, 0xFFFF0000u);
+}
+
+// A colour a real document writes in 8-bit channels, not 0..1 fractions: the components scale by
+// the colour space's own 255, an out-of-range component clamps, and an all-fraction list keeps the
+// reading the synthetic fixtures use.
+TEST(resolution_scales_eight_bit_colour_components) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // The brown a real e-invoice sets its template in.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"156 82 35\" ColorSpace=\"5\"/>"
+      "</ofd:PathObject>"
+      // A component above 255 is clamped to the top of the channel.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"300 -5 128\" ColorSpace=\"5\"/>"
+      "</ofd:PathObject>"
+      // All components within 0..1 keep the fractional reading the synthetic fixtures use.
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"1 0.5 0\" ColorSpace=\"5\"/>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  const PathItem* brown = path_at(list, 0);
+  REQUIRE(brown != nullptr);
+  REQUIRE(brown->fill.has_value());
+  CHECK_EQ(*brown->fill, 0xFF9C5223u);
+
+  const PathItem* clamped = path_at(list, 1);
+  REQUIRE(clamped != nullptr);
+  REQUIRE(clamped->fill.has_value());
+  CHECK_EQ(*clamped->fill, 0xFFFF0080u);
+
+  const PathItem* fractional = path_at(list, 2);
+  REQUIRE(fractional != nullptr);
+  REQUIRE(fractional->fill.has_value());
+  // A 0.5 channel is 128 of 255, rounded the way the packing rounds it.
+  CHECK_EQ(*fractional->fill, 0xFFFF8000u);
+}
+
+// OFD writes a gray colour as one component, the way its ColorSpace says; reading it as an RGB
+// triple would leave the three channels at 0 and paint opaque black instead.
+TEST(resolution_reads_a_one_component_colour_as_gray) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"0.5\"/>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"4\" FillColor=\"0.25\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  // Half gray repeats on all three channels: 128 of 255.
+  const PathItem* path = path_at(list, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK_EQ(*path->fill, 0xFF808080u);
+
+  // A quarter gray is 64 of 255.
+  const GlyphRunItem* text = run_at(list, 1);
+  REQUIRE(text != nullptr);
+  CHECK_EQ(text->color_bgra, 0xFF404040u);
+}
+
+// A real document writes a paint as a child element with its ColorSpace reference, and `Color` is
+// the other spelling some generators use for text. `Fill="false"` switches the element form off
+// just as it does the attribute form.
+TEST(resolution_reads_colour_child_elements) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // A real document writes a paint as a child element with its ColorSpace reference.
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"0.1 0.2 0.3\" ColorSpace=\"7\"/>"
+      "<ofd:StrokeColor Value=\"0 1 0\" ColorSpace=\"7\"/>"
+      "</ofd:PathObject>"
+      // Fill="false" switches the element form off just as it does the attribute form.
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"false\">"
+      "<ofd:FillColor Value=\"0.5 0.5 0.5\"/>"
+      "</ofd:PathObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"2\" Size=\"4\">"
+      "<ofd:FillColor Value=\"0.25\" ColorSpace=\"5\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
+      "</ofd:TextObject>"
+      // `Color` is the other spelling some generators use for text.
+      "<ofd:TextObject ID=\"4\" Font=\"2\" Size=\"4\">"
+      "<ofd:Color Value=\"0.5 0.5 0.5\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"0\">gray</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{4});
+
+  // 0.1, 0.2 and 0.3 of a channel are 26, 51 and 77 of 255 once packed.
+  const PathItem* painted = path_at(list, 0);
+  REQUIRE(painted != nullptr);
+  REQUIRE(painted->fill.has_value());
+  CHECK_EQ(*painted->fill, 0xFF1A334Du);
+  REQUIRE(painted->stroke.has_value());
+  CHECK_EQ(*painted->stroke, 0xFF00FF00u);
+
+  const PathItem* not_filled = path_at(list, 1);
+  REQUIRE(not_filled != nullptr);
+  CHECK(!not_filled->fill.has_value());
+
+  // One component is gray: a quarter is 64 of 255.
+  const GlyphRunItem* fill_element = run_at(list, 2);
+  REQUIRE(fill_element != nullptr);
+  CHECK_EQ(fill_element->color_bgra, 0xFF404040u);
+
+  // Three equal components are the same gray reached through the RGB model.
+  const GlyphRunItem* color_element = run_at(list, 3);
+  REQUIRE(color_element != nullptr);
+  CHECK_EQ(color_element->color_bgra, 0xFF808080u);
+}
+
+// 表 25-27: Index selects a palette entry of the ColorSpace the colour names.
+TEST(resolution_paints_the_palette_colour_a_colour_space_declares) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\">"
+      "<ofd:Palette><ofd:CV>0 0 0</ofd:CV><ofd:CV>255 0 0</ofd:CV></ofd:Palette>"
+      "</ofd:ColorSpace></ofd:ColorSpaces>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Index=\"1\" ColorSpace=\"5\"/></ofd:PathObject></ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* path = path_at(list, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK_EQ(*path->fill, 0xFFFF0000u);
+}
+
+// An entry the document wrote and the reader could not parse is the black the fallback paints, and
+// it keeps its position so every later index still selects its own colour.
+TEST(resolution_palette_index_survives_an_unreadable_entry) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+      "<ofd:CV>garbage</ofd:CV><ofd:CV>255 0 0</ofd:CV>"
+      "</ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Index=\"1\" ColorSpace=\"5\"/></ofd:PathObject></ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* path = path_at(list, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK_EQ(*path->fill, 0xFFFF0000u);
+}
+
+// A palette entry the generator wrote in hex is 8-bit by construction, and reads as the colour it
+// spells rather than as a 0..1 fraction of an unreadable maximum.
+TEST(resolution_paints_a_hex_palette_entry_as_the_generator_wrote_it) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette>"
+      "<ofd:CV>#ee #20 #25</ofd:CV>"
+      "</ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\">"
+      "<ofd:FillColor Index=\"0\" ColorSpace=\"5\"/></ofd:PathObject></ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* path = path_at(list, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  CHECK_EQ(*path->fill, 0xFFEE2025u);
+}
+
+// CT_Color's `AxialShd`: a linear ramp in the object's own frame, placed on the page by the
+// object's Boundary. The first stop is also the paint's solid fallback, so a renderer that cannot
+// draw the ramp still paints the object.
+TEST(resolution_parses_an_axial_gradient) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"4\">"
+      "<ofd:FillColor><ofd:AxialShd Extend=\"3\" StartPoint=\"1 2\" EndPoint=\"30 40\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"100 192 171\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"0 140 207\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:FillColor>"
+      "<ofd:TextCode>ab</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  const GradientItem* ramp = gradient_at(list, run->gradient);
+  REQUIRE(ramp != nullptr);
+  CHECK(ramp->kind == GradientItem::Kind::Axial);
+  // The ramp is written in the object's own millimetres, and this object has no Boundary, so the
+  // page DIP the item carries is the ramp as it was written.
+  CHECK_EQ(ramp->x0, ofd::mm_to_dip(1.0f));
+  CHECK_EQ(ramp->y0, ofd::mm_to_dip(2.0f));
+  CHECK_EQ(ramp->x1, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(ramp->y1, ofd::mm_to_dip(40.0f));
+  CHECK_EQ(ramp->extend, 3);
+  REQUIRE(ramp->stops.size() == std::size_t{2});
+  CHECK_EQ(ramp->stops[0].position, 0.0f);
+  // The colours are 8-bit components, as the invoice writes them.
+  CHECK_EQ(ramp->stops[0].bgra, 0xFF64C0ABu);
+  CHECK_EQ(ramp->stops[1].bgra, 0xFF008CCFu);
+  // The fallback colour is the first stop's.
+  CHECK_EQ(run->color_bgra, 0xFF64C0ABu);
+}
+
+TEST(resolution_parses_a_radial_gradient) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor><ofd:RadialShd Extend=\"2\" StartPoint=\"5 5\" EndPoint=\"5 5\" "
+      "EndRadius=\"7\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"247 197 150\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"231 31 24\"/></ofd:Segment>"
+      "</ofd:RadialShd></ofd:FillColor>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  const PathItem* path = path_at(list, 0);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->fill.has_value());
+  const GradientItem* ramp = gradient_at(list, path->fill_gradient);
+  REQUIRE(ramp != nullptr);
+  CHECK(ramp->kind == GradientItem::Kind::Radial);
+  // No `StartRadius` written: the ramp is concentric from nothing out to the 7 mm it names.
+  CHECK_EQ(ramp->r0, 0.0f);
+  CHECK_EQ(ramp->r1, ofd::mm_to_dip(7.0f));
+  CHECK_EQ(ramp->extend, 2);
+  REQUIRE(ramp->stops.size() == std::size_t{2});
+}
+
+// 8.3.4.2: two stops with no Position are 0 and 1.0; three are 0, 0.5, 1.0; a written position
+// stays where it was written.
+TEST(resolution_distributes_gradient_stops_that_have_no_position) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\"><ofd:FillColor>"
+      "<ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"10 0\">"
+      "<ofd:Segment><ofd:Color Value=\"255 0 0\"/></ofd:Segment>"
+      "<ofd:Segment><ofd:Color Value=\"0 0 255\"/></ofd:Segment></ofd:AxialShd>"
+      "</ofd:FillColor></ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Data=\"M 0 0 L 1 1\" Fill=\"true\"><ofd:FillColor>"
+      "<ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"10 0\">"
+      "<ofd:Segment><ofd:Color Value=\"255 0 0\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"0.2\"><ofd:Color Value=\"0 255 0\"/></ofd:Segment>"
+      "<ofd:Segment><ofd:Color Value=\"0 0 255\"/></ofd:Segment></ofd:AxialShd>"
+      "</ofd:FillColor></ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const PathItem* two = path_at(list, 0);
+  REQUIRE(two != nullptr);
+  REQUIRE(two->fill.has_value());
+  const GradientItem* two_stops = gradient_at(list, two->fill_gradient);
+  REQUIRE(two_stops != nullptr);
+  REQUIRE(two_stops->stops.size() == std::size_t{2});
+  CHECK_EQ(two_stops->stops[0].position, 0.0f);
+  CHECK_EQ(two_stops->stops[1].position, 1.0f);
+
+  const PathItem* mid = path_at(list, 1);
+  REQUIRE(mid != nullptr);
+  REQUIRE(mid->fill.has_value());
+  const GradientItem* mid_stops = gradient_at(list, mid->fill_gradient);
+  REQUIRE(mid_stops != nullptr);
+  REQUIRE(mid_stops->stops.size() == std::size_t{3});
+  CHECK_EQ(mid_stops->stops[1].position, 0.2f);
+  CHECK_EQ(mid_stops->stops[2].position, 1.0f);
+}
+
+// A gradient this build cannot draw -- a Gouraud mesh, say -- leaves the paint as the plain colour
+// the element does not have: the object is dropped from the fill rather than painted with a ramp
+// nobody asked for. A gradient with one usable stop is the same case.
+TEST(resolution_drops_a_gradient_it_cannot_read) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor><ofd:AxialShd StartPoint=\"0 0\" EndPoint=\"1 1\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"1 2 3\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:FillColor>"
+      "</ofd:PathObject>"
+      "<ofd:PathObject ID=\"2\" Fill=\"true\" Data=\"M 0 0 L 1 1\">"
+      "<ofd:FillColor><ofd:AxialShd StartPoint=\"not-a-point\" EndPoint=\"1 1\">"
+      "<ofd:Segment Position=\"0\"><ofd:Color Value=\"1 2 3\"/></ofd:Segment>"
+      "<ofd:Segment Position=\"1\"><ofd:Color Value=\"4 5 6\"/></ofd:Segment>"
+      "</ofd:AxialShd></ofd:FillColor>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{2});
+  // No ramp reached the list: neither object asked for one this build could draw.
+  CHECK(list.gradients.empty());
+
+  const PathItem* one_stop = path_at(list, 0);
+  REQUIRE(one_stop != nullptr);
+  CHECK(!one_stop->fill.has_value());
+
+  const PathItem* bad_point = path_at(list, 1);
+  REQUIRE(bad_point != nullptr);
+  CHECK(!bad_point->fill.has_value());
+}
+
+// The schema puts the fill rule on the path as `Rule`, with `NonZero` as the default and `Even-Odd`
+// the other value. A document that asks for even-odd and is filled nonzero has its holes filled in.
+TEST(resolution_reads_the_even_odd_fill_rule) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Rule=\"Even-Odd\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"2\" Rule=\"NonZero\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  const PathItem* even_odd = path_at(list, 0);
+  REQUIRE(even_odd != nullptr);
+  CHECK(even_odd->even_odd);
+
+  const PathItem* non_zero = path_at(list, 1);
+  REQUIRE(non_zero != nullptr);
+  CHECK(!non_zero->even_odd);
+
+  const PathItem* absent = path_at(list, 2);
+  REQUIRE(absent != nullptr);
+  CHECK(!absent->even_odd);
 }
