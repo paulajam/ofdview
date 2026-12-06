@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "ofd/display_list.hpp"
-#include "ofd/resources.hpp"
 #include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"

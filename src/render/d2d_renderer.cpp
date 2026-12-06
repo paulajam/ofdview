@@ -511,8 +511,9 @@ void append_text_outline(ID2D1SimplifiedGeometrySink* sink, FontProvider& fonts,
 
 // Pushes one clip as a layer masked by the item's geometry, which is what lets a clip be any
 // shape rather than a rectangle. Records the layer so a later pop, or the end of the list,
-// can pop it again. 8.4 makes the region the union of its areas, so a path area and a text area
-// are two sets of contours of one geometry rather than two clips.
+// can pop it again. The layout pushes one item per `Clip/Area`, so separate areas arrive as
+// separate clips; a text area adds its glyph outlines to the paths of the same item, and the
+// item's rule fills those contours as their union.
 void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem& item,
                FontProvider& fonts, std::vector<ComPtr<ID2D1Layer>>& layers) {
   ComPtr<ID2D1Layer> layer;
@@ -528,7 +529,7 @@ void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem&
   if (SUCCEEDED(factory->CreatePathGeometry(mask_geometry.GetAddressOf())) &&
       SUCCEEDED(mask_geometry->Open(sink.GetAddressOf()))) {
     // A union of contours is what a winding rule fills; an even-odd region would punch out the
-    // overlap between two areas, which is not a union.
+    // overlap between two of the item's own contours, which is not a union.
     sink->SetFillMode(item.even_odd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
     if (paths_usable) {
       add_figures(sink.Get(), item.segs, D2D1::Matrix3x2F::Identity());

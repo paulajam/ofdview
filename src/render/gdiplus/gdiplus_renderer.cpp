@@ -625,8 +625,8 @@ void push_clip(Gdiplus::Graphics& graphics, const ClipItem& item, GdiPlusFonts& 
   // one answer a clip must never give.
   Gdiplus::GraphicsPath path;
   path.SetFillMode(item.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
-  // 8.4 makes the region the union of the clip's areas, so a text area adds its letters to the
-  // paths instead of replacing them.
+  // The layout pushes one item per `Clip/Area`, so separate areas arrive as separate clips; a text
+  // area adds its letters to this item's paths instead of replacing them.
   for (const GlyphRunItem& run : item.texts) {
     append_text_outline(path, fonts, run);
   }

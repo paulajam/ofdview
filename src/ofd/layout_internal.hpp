@@ -4,7 +4,7 @@
 // draws needs the same two stores -- each embedded font resolved once per package entry and each
 // image file read once per page -- and the same display list to append to. Held on one object,
 // an object painter can move into a file of its own and still reach them; layout.hpp describes
-// what the pass as a whole reads and produces. The helpers both layout files call -- the frame
+// what the pass as a whole reads and produces. The helpers the layout files call -- the frame
 // arithmetic, the paint word an object fills or strokes with, the pen it strokes with -- are here
 // for the same reason: one spelling of each, whichever file reaches for it.
 
