@@ -2,8 +2,10 @@
 // page draws -- a TextCode's X/Y and advances, 表 45's escapes, 表 46's defaults, 表 47's
 // directions and 表 48's glyph lists on the run; 表 34's pen, 表 26/27's colours and the ramps a
 // gradient colour carries on the path and the run alike; 8.4's clip areas, a Boundary's placement
-// and 表 43's images on the clip and image items. A test that is about the spelling keeps the XML;
-// one that is about a resolved value builds the structs.
+// and 表 43's images on the clip and image items; the page size 表 12 takes from the page's own
+// `Area`, its templates or Document.xml, and the content a composite reaches through 表 49's
+// `CompositeGraphicUnit`. A test that is about the spelling keeps the XML; one that is about a
+// resolved value builds the structs.
 
 #include <cmath>
 #include <cstddef>
@@ -16,6 +18,7 @@
 
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
+#include "ofd/layout_internal.hpp"
 #include "ofd/resources.hpp"
 #include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
@@ -74,6 +77,14 @@ DisplayList layout_written(std::string_view children, const ofd::ResourceSet& re
   in.content = &page;
   in.res = &resources;
   return ofd::layout_page(in);
+}
+
+// `text` parsed as a whole `ofd:Page` document and kept in `doc`. A test about the page element
+// itself -- its own `Area`, its `Template` references -- writes the document; the `layout_written`
+// fixture wraps only the `ofd:Content` children of one.
+pugi::xml_node page_root_written(pugi::xml_document& doc, std::string_view text) {
+  REQUIRE(ofd::xml::load(doc, ofd::test::as_bytes(text), nullptr));
+  return ofd::xml::child(doc, ofd::xml::kOfdNs, "Page");
 }
 
 // The `DrawParams` and `ColorSpaces` children a Res document holds, read into the tables the layout
@@ -2113,4 +2124,170 @@ TEST(resolution_reads_abbreviated_data_element) {
   CHECK_EQ(attribute->segs[0].x[1], ofd::mm_to_dip(1.0f));
   CHECK_EQ(attribute->segs[1].x[0], ofd::mm_to_dip(2.0f));
   CHECK_EQ(attribute->segs[1].x[1], ofd::mm_to_dip(2.0f));
+}
+
+// 表 2: ST_Box is "x y w h". A box at (10, 20) that is 210 by 297 mm is 210 by 297, not the
+// 200 by 277 its far corner arithmetic used to give.
+TEST(resolution_page_area_with_an_origin_keeps_its_own_size) {
+  const std::string text =
+      std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") +
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>10 20 210 297</ofd:PhysicalBox></ofd:Area>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>";
+  pugi::xml_document doc;
+  const pugi::xml_node root = page_root_written(doc, text);
+  REQUIRE(root);
+  const Page page = ofd::schema::parse_page(root);
+
+  LayoutInput in;
+  in.content = &page;
+  const DisplayList list = ofd::layout_page(in);
+  CHECK_EQ(list.width_dip, ofd::mm_to_dip(210.0f));
+  CHECK_EQ(list.height_dip, ofd::mm_to_dip(297.0f));
+}
+
+// 表 12: a page that writes no Area uses its template page's; with neither, the size stays unset
+// on the page and the layout falls back to the document's PageArea.
+TEST(resolution_page_area_falls_back_to_its_template_then_the_document) {
+  pugi::xml_document page_doc;
+  const pugi::xml_node page_root = page_root_written(
+      page_doc,
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>");
+  REQUIRE(page_root);
+  const Page page = ofd::schema::parse_page(page_root);
+
+  pugi::xml_document template_doc;
+  const pugi::xml_node template_root = page_root_written(
+      template_doc,
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>0 0 120 80</ofd:PhysicalBox></ofd:Area>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>");
+  REQUIRE(template_root);
+  const Page template_page = ofd::schema::parse_page(template_root);
+
+  LayoutInput in;
+  in.content = &page;
+  const DisplayList unset = ofd::layout_page(in);
+  CHECK_EQ(unset.width_dip, 0.0f);
+  CHECK_EQ(unset.height_dip, 0.0f);
+
+  // The template page's area answers when the page writes none of its own.
+  in.templates.push_back(ofd::TemplatePage{&template_page, ofd::PaintOrder::Background});
+  const DisplayList from_template = ofd::layout_page(in);
+  CHECK_EQ(from_template.width_dip, ofd::mm_to_dip(120.0f));
+  CHECK_EQ(from_template.height_dip, ofd::mm_to_dip(80.0f));
+
+  // An own area is never overridden.
+  pugi::xml_document own_doc;
+  const pugi::xml_node own_root = page_root_written(
+      own_doc,
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>0 0 10 20</ofd:PhysicalBox></ofd:Area>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>");
+  REQUIRE(own_root);
+  const Page own = ofd::schema::parse_page(own_root);
+  LayoutInput own_in;
+  own_in.content = &own;
+  own_in.templates = in.templates;
+  const DisplayList own_list = ofd::layout_page(own_in);
+  CHECK_EQ(own_list.width_dip, ofd::mm_to_dip(10.0f));
+  CHECK_EQ(own_list.height_dip, ofd::mm_to_dip(20.0f));
+
+  // With neither, Document.xml's PageArea answers.
+  ofd::PageInfo info;
+  info.width_mm = 210.0f;
+  info.height_mm = 297.0f;
+  LayoutInput document_in;
+  document_in.content = &page;
+  document_in.page = &info;
+  const DisplayList document_list = ofd::layout_page(document_in);
+  CHECK_EQ(document_list.width_dip, ofd::mm_to_dip(210.0f));
+  CHECK_EQ(document_list.height_dip, ofd::mm_to_dip(297.0f));
+}
+
+// 表 12: the size comes from the first template in *document* order, not from the first of the
+// slot that paints first. The Body template is listed first and the Background one second, so a
+// walk that went by slot would answer 200 by 80 instead of 100 by 140.
+TEST(resolution_page_area_comes_from_the_first_template_in_document_order) {
+  pugi::xml_document body_doc;
+  const pugi::xml_node body_root = page_root_written(
+      body_doc,
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>0 0 100 140</ofd:PhysicalBox></ofd:Area>"
+      "</ofd:Page>");
+  REQUIRE(body_root);
+  const Page body_template = ofd::schema::parse_page(body_root);
+
+  pugi::xml_document background_doc;
+  const pugi::xml_node background_root = page_root_written(
+      background_doc,
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Area><ofd:PhysicalBox>0 0 200 80</ofd:PhysicalBox></ofd:Area>"
+      "</ofd:Page>");
+  REQUIRE(background_root);
+  const Page background_template = ofd::schema::parse_page(background_root);
+
+  pugi::xml_document doc;
+  const pugi::xml_node root = page_root_written(
+      doc,
+      "<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+      "<ofd:Template TemplateID=\"2\" ZOrder=\"Body\"/>"
+      "<ofd:Template TemplateID=\"3\" ZOrder=\"Background\"/>"
+      "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>");
+  REQUIRE(root);
+  const Page page = ofd::schema::parse_page(root);
+  REQUIRE(page.templates.size() == 2u);
+
+  LayoutInput in;
+  in.content = &page;
+  in.templates.push_back(
+      ofd::TemplatePage{&body_template, ofd::paint_order_of(page.templates[0].z_order)});
+  in.templates.push_back(
+      ofd::TemplatePage{&background_template, ofd::paint_order_of(page.templates[1].z_order)});
+  const DisplayList list = ofd::layout_page(in);
+  CHECK_EQ(list.width_dip, ofd::mm_to_dip(100.0f));
+  CHECK_EQ(list.height_dip, ofd::mm_to_dip(140.0f));
+}
+
+// 表 49: the group's content is the CompositeGraphicUnit its ResourceID names, not inline
+// children.
+TEST(resolution_composite_draws_the_resource_the_standard_names) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:CompositeGraphicUnits><ofd:CompositeGraphicUnit ID=\"9\" Width=\"10\" Height=\"4\">"
+      "<ofd:Content><ofd:TextObject ID=\"1\" Font=\"1\" Size=\"3\" Boundary=\"0 0 10 4\">"
+      "<ofd:TextCode X=\"0\" Y=\"2\">A</ofd:TextCode></ofd:TextObject></ofd:Content>"
+      "</ofd:CompositeGraphicUnit></ofd:CompositeGraphicUnits>");
+  const DisplayList list = layout_written(
+      "<ofd:Layer><ofd:CompositeObject ID=\"2\" ResourceID=\"9\" Boundary=\"0 0 10 4\"/>"
+      "</ofd:Layer>",
+      resources);
+
+  const GlyphRunItem* text = only_run(list);
+  REQUIRE(text != nullptr);
+  CHECK_EQ(text->utf8, std::string("A"));
+  CHECK_EQ(text->size_dip, ofd::mm_to_dip(3.0f));
+  // The group's own frame places the child: its TextCode's Y is in the group's space.
+  CHECK_EQ(text->origin_y, ofd::mm_to_dip(2.0f));
+}
+
+// A CompositeGraphicUnit may name itself again in the objects a group reaches. The walk bounds how
+// deep it descends instead of recursing until the stack runs out: the unit holds one mark per
+// level, so the item count is where it stopped.
+TEST(resolution_composite_resource_cycle_stays_bounded) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:CompositeGraphicUnits><ofd:CompositeGraphicUnit ID=\"9\" Width=\"10\" Height=\"10\">"
+      "<ofd:Content>"
+      "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:CompositeObject ID=\"2\" ResourceID=\"9\"/>"
+      "</ofd:Content></ofd:CompositeGraphicUnit></ofd:CompositeGraphicUnits>");
+  const DisplayList list = layout_written(
+      "<ofd:Layer><ofd:CompositeObject ID=\"3\" ResourceID=\"9\" Boundary=\"0 0 10 10\"/>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == static_cast<std::size_t>(ofd::kMaxContainerDepth));
+  for (std::size_t index = 0; index < list.items.size(); ++index) {
+    CHECK(path_at(list, index) != nullptr);
+  }
 }

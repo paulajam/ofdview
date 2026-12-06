@@ -1,3 +1,5 @@
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +27,22 @@ struct Fixture {
 };
 
 constexpr std::string_view kNs = "xmlns:ofd=\"http://www.ofdspec.org/2016\"";
+
+// `inner` wrapped in `levels` nested OFD containers, the shape a hostile document takes when it
+// tries to make a parser recurse once per wrapper. Each wrapper declares the OFD namespace itself,
+// so the walk has to bound the descent rather than let `xml`'s 256-ancestor namespace lookup stop
+// it.
+std::string wrapped_in_containers(int levels, std::string_view inner) {
+  std::string xml;
+  for (int level = 0; level < levels; ++level) {
+    xml += "<ofd:Container xmlns:ofd=\"http://www.ofdspec.org/2016\">";
+  }
+  xml += inner;
+  for (int level = 0; level < levels; ++level) {
+    xml += "</ofd:Container>";
+  }
+  return xml;
+}
 
 }  // namespace
 
@@ -358,10 +376,217 @@ TEST(schema_page_reads_template_references_and_zorder_body_as_legacy) {
   CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Legacy), 1u);
 }
 
-TEST(schema_page_rejects_wrong_root) {
-  Fixture f(std::string("<ofd:Res ") + std::string(kNs) + "/>");
+TEST(schema_page_rejects_a_root_that_is_not_a_page) {
+  // A Res document is a resource document, never a page.
+  Fixture res(std::string("<ofd:Res ") + std::string(kNs) + "/>");
   CHECK(ofd::test::throws<ofd::schema::SchemaError>(
-      [&] { (void)ofd::schema::parse_page(f.ctx, f.node); }));
+      [&res] { (void)ofd::schema::parse_page(res.ctx, res.node); }));
+
+  // An empty node has no root at all.
+  CHECK(ofd::test::throws<ofd::schema::SchemaError>(
+      [] { (void)ofd::schema::parse_page(ofd::schema::Ctx{}, pugi::xml_node()); }));
+
+  // A Page element outside the OFD namespace is not an OFD page, whatever its local name.
+  Fixture foreign(std::string("<Page><ofd:Layer ") + std::string(kNs) + "/></Page>");
+  REQUIRE(foreign.node);
+  CHECK(ofd::test::throws<ofd::schema::SchemaError>(
+      [&foreign] { (void)ofd::schema::parse_page(foreign.ctx, foreign.node); }));
+}
+
+TEST(schema_page_tolerates_unknown_objects) {
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Content>"
+            "<ofd:Layer ID=\"1\">"
+            // A CompositeObject is an object of the layer, not a container of it: its nested path
+            // belongs to the group, which places and clips it, and must not join the layer.
+            "<ofd:CompositeObject ID=\"20\" Boundary=\"0 0 10 10\">"
+            "<ofd:PathObject ID=\"21\" Data=\"M 1 1 L 2 2\"/>"
+            "</ofd:CompositeObject>"
+            "<ofd:TextObject ID=\"22\" Font=\"1\" Size=\"4\" Unknown=\"ignored\">"
+            "<ofd:TextCode X=\"0\" Y=\"0\">kept</ofd:TextCode>"
+            "</ofd:TextObject>"
+            "<ofd:UnknownObject ID=\"23\"/>"
+            "<ofd:PathObject ID=\"24\" Data=\"M 5 5 L 6 6\"/>"
+            "<ofd:PathObject ID=\"25\" Data=\"M 7 7\" Unsupported=\"x\">"
+            "<ofd:NotAPart Of=\"anything\"/>"
+            "</ofd:PathObject>"
+            "</ofd:Layer>"
+            // An unknown container is walked through, so a layer wrapped in one is not lost.
+            "<ofd:FutureWrapper><ofd:Layer ID=\"2\">"
+            "<ofd:ImageObject ID=\"26\" ResourceID=\"7\" Boundary=\"0 0 2 2\"/>"
+            "</ofd:Layer></ofd:FutureWrapper>"
+            "</ofd:Content></ofd:Page>");
+  REQUIRE(f.node);
+
+  const ofd::schema::Page page = ofd::schema::parse_page(f.ctx, f.node);
+
+  REQUIRE(page.layers.size() == std::size_t{2});
+  REQUIRE(page.layers[0].objects.size() == std::size_t{4});
+  // The group is the layer's first object, and the path is the group's own -- not the layer's.
+  const auto* composite =
+      std::get_if<std::shared_ptr<ofd::schema::CompositeObject>>(&page.layers[0].objects[0]);
+  REQUIRE(composite != nullptr);
+  REQUIRE(*composite != nullptr);
+  const ofd::schema::CompositeObject& group = **composite;
+  REQUIRE(group.id.has_value());
+  CHECK_EQ(*group.id, std::string("20"));
+  REQUIRE(group.inline_objects.size() == std::size_t{1});
+  const auto* grouped = std::get_if<ofd::schema::PathObject>(&group.inline_objects[0]);
+  REQUIRE(grouped != nullptr);
+  REQUIRE(grouped->id.has_value());
+  CHECK_EQ(*grouped->id, std::string("21"));
+
+  const auto* text = std::get_if<ofd::schema::TextObject>(&page.layers[0].objects[1]);
+  REQUIRE(text != nullptr);
+  REQUIRE(text->id.has_value());
+  CHECK_EQ(*text->id, std::string("22"));
+  const auto* first_path = std::get_if<ofd::schema::PathObject>(&page.layers[0].objects[2]);
+  REQUIRE(first_path != nullptr);
+  REQUIRE(first_path->id.has_value());
+  CHECK_EQ(*first_path->id, std::string("24"));
+  const auto* second_path = std::get_if<ofd::schema::PathObject>(&page.layers[0].objects[3]);
+  REQUIRE(second_path != nullptr);
+  REQUIRE(second_path->id.has_value());
+  CHECK_EQ(*second_path->id, std::string("25"));
+
+  REQUIRE(page.layers[1].objects.size() == std::size_t{1});
+  const auto* wrapped = std::get_if<ofd::schema::ImageObject>(&page.layers[1].objects[0]);
+  REQUIRE(wrapped != nullptr);
+  REQUIRE(wrapped->resource_id.has_value());
+  CHECK_EQ(*wrapped->resource_id, std::string("7"));
+}
+
+TEST(schema_page_bounds_container_nesting) {
+  // Container elements are walked through, and a hostile document can nest them without limit
+  // (pugixml's parser has none either). The walk bounds how far it descends instead of recursing
+  // once per wrapper and overflowing the stack.
+  const std::string layer = "<ofd:Layer ID=\"1\">"
+                            "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/>"
+                            "</ofd:Layer>";
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Content>" +
+            wrapped_in_containers(100, layer) + "</ofd:Content></ofd:Page>");
+  REQUIRE(f.node);
+  CHECK(ofd::schema::parse_page(f.ctx, f.node).layers.empty());
+
+  // The bound is far past any real document: eight wrappers still reach their layer.
+  const std::string shallow = std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Content>" +
+                              wrapped_in_containers(8, layer) + "</ofd:Content></ofd:Page>";
+  Fixture shallow_fixture(shallow);
+  REQUIRE(shallow_fixture.node);
+  const ofd::schema::Page page =
+      ofd::schema::parse_page(shallow_fixture.ctx, shallow_fixture.node);
+  REQUIRE(page.layers.size() == std::size_t{1});
+  REQUIRE(page.layers[0].objects.size() == std::size_t{1});
+  CHECK(std::holds_alternative<ofd::schema::PathObject>(page.layers[0].objects[0]));
+}
+
+TEST(schema_page_bounds_the_pattern_in_colour_cycle) {
+  // A colour may carry a pattern whose cell content is page objects, which carry colours again.
+  // A hostile document can nest that without end, so the walk has to stop itself; the bound
+  // records an Error rather than recursing until the stack runs out.
+  std::string xml = std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Content><ofd:Layer>"
+                    "<ofd:TextObject ID=\"0\" Font=\"1\" Size=\"3\">";
+  for (int level = 0; level < 100; ++level) {
+    xml += "<ofd:FillColor><ofd:Pattern Width=\"1\" Height=\"1\"><ofd:CellContent>"
+           "<ofd:TextObject Font=\"1\" Size=\"3\">";
+  }
+  xml += "<ofd:TextCode X=\"0\" Y=\"0\">x</ofd:TextCode>";
+  for (int level = 0; level < 100; ++level) {
+    xml += "</ofd:TextObject></ofd:CellContent></ofd:Pattern></ofd:FillColor>";
+  }
+  xml += "</ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>";
+
+  Fixture f(xml);
+  REQUIRE(f.node);
+  const ofd::schema::Page page = ofd::schema::parse_page(f.ctx, f.node);
+  CHECK(page.layers.size() == std::size_t{1});
+  CHECK(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error) > 0u);
+  CHECK(!f.diagnostics.entries().empty());
+  CHECK(f.diagnostics.entries().front().message.find("nest") != std::string::npos);
+}
+
+TEST(schema_page_parses_template_references) {
+  // `ofd:Template` is a direct child of the Page, beside `ofd:Content`, which is why this document
+  // is written out rather than assembled from the fixture's children.
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + ">"
+            "<ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>"
+            "<ofd:Template TemplateID=\"2\" ZOrder=\"Background\"/>"
+            "<ofd:Template TemplateID=\"3\" ZOrder=\"Foreground\"/>"
+            // An absent ZOrder is Background, the OFD default.
+            "<ofd:Template TemplateID=\"4\"/>"
+            // Body paints between the two, under the page's own body layers.
+            "<ofd:Template TemplateID=\"5\" ZOrder=\"Body\"/>"
+            // A reference with no TemplateID names nothing.
+            "<ofd:Template ZOrder=\"Background\"/>"
+            "<ofd:Content><ofd:Layer/></ofd:Content></ofd:Page>");
+  REQUIRE(f.node);
+
+  const ofd::schema::Page page = ofd::schema::parse_page(f.ctx, f.node);
+
+  REQUIRE(page.templates.size() == std::size_t{4});
+  CHECK_EQ(page.templates[0].template_id, std::string("2"));
+  CHECK(page.templates[0].z_order == ofd::schema::TemplateOrder::Background);
+  CHECK_EQ(page.templates[1].template_id, std::string("3"));
+  CHECK(page.templates[1].z_order == ofd::schema::TemplateOrder::Foreground);
+  CHECK_EQ(page.templates[2].template_id, std::string("4"));
+  CHECK(page.templates[2].z_order == ofd::schema::TemplateOrder::Background);
+  CHECK_EQ(page.templates[3].template_id, std::string("5"));
+  CHECK(page.templates[3].z_order == ofd::schema::TemplateOrder::Body);
+}
+
+TEST(schema_page_reads_an_image_border_as_the_standard_writes_it) {
+  Fixture f(std::string("<ofd:ImageObject ") + std::string(kNs) +
+            " ID=\"1\" ResourceID=\"9\" Boundary=\"0 0 4 4\">"
+            "<ofd:Border LineWidth=\"0.5\" HorizonalCornerRadius=\"1\" VerticalCornerRadius=\"2\">"
+            "<ofd:BorderColor Value=\"255 0 0\"/></ofd:Border></ofd:ImageObject>");
+  REQUIRE(f.node);
+
+  const ofd::schema::ImageObject image = ofd::schema::read_image_object(f.ctx, f.node);
+  REQUIRE(image.border.has_value());
+  CHECK_EQ(image.border->line_width, 0.5f);
+  CHECK_EQ(image.border->horizonal_corner_radius, 1.0f);
+  CHECK_EQ(image.border->vertical_corner_radius, 2.0f);
+  REQUIRE(image.border->color.has_value());
+  REQUIRE(image.border->color->value.has_value());
+  CHECK_EQ((*image.border->color->value)[0], 255.0f);
+}
+
+TEST(schema_page_diagnostics_name_the_element_that_was_not_read) {
+  Fixture f(std::string("<ofd:Page ") + std::string(kNs) + "><ofd:Content><ofd:Layer>"
+            "<ofd:TextObject ID=\"1\" Font=\"2\" Size=\"abc\">"
+            "<ofd:TextCode X=\"0\" Y=\"0\">x</ofd:TextCode></ofd:TextObject></ofd:Layer>"
+            "</ofd:Content></ofd:Page>");
+  REQUIRE(f.node);
+
+  (void)ofd::schema::parse_page(f.ctx, f.node);
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
+  CHECK(f.diagnostics.entries().front().path.find("TextObject") != std::string::npos);
+  CHECK(f.diagnostics.entries().front().path.find("Size") != std::string::npos);
+}
+
+TEST(schema_page_rejects_every_malformed_cgtransform) {
+  // 表 48: an entry the walk cannot read is dropped whole rather than shifting the glyphs after it
+  // onto the wrong character. A glyph list that is not numbers would do that, and so does an entry
+  // that names no character to start at. Neither shifts a laid-out run -- the run maps its
+  // characters instead -- so the rejection is asserted where it happens. A negative `CodePosition`
+  // is rejected silently (no diagnostic), while an absent one records an Error.
+  Fixture f(std::string("<ofd:TextObject ") + std::string(kNs) + " ID=\"1\" Font=\"2\" Size=\"4\">"
+            "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"2\">"
+            "<ofd:Glyphs>12 nope</ofd:Glyphs></ofd:CGTransform>"
+            "<ofd:CGTransform CodePosition=\"-1\" CodeCount=\"2\">"
+            "<ofd:Glyphs>12 13</ofd:Glyphs></ofd:CGTransform>"
+            "<ofd:CGTransform CodeCount=\"2\">"
+            "<ofd:Glyphs>12 13</ofd:Glyphs></ofd:CGTransform>"
+            "<ofd:TextCode X=\"0\" Y=\"0\">ab</ofd:TextCode></ofd:TextObject>");
+  REQUIRE(f.node);
+
+  const ofd::schema::TextObject text = ofd::schema::read_text_object(f.ctx, f.node);
+  REQUIRE(text.codes.size() == std::size_t{1});
+  CHECK_EQ(text.codes[0].text, std::string("ab"));
+  CHECK(text.transforms.empty());
+  // One Warning for the glyph list; an Error only for the absent CodePosition -- the negative one
+  // is silent.
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Error), 1u);
 }
 
 TEST(schema_page_keeps_unknown_objects_as_a_warning) {

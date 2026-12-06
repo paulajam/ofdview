@@ -94,6 +94,28 @@ std::vector<std::byte> make_malformed_ofd() {
   return writer.finish();
 }
 
+// A ZIP container whose Document.xml names its page and whose page entry is not an `ofd:Page`
+// document: the package is whole enough to list the page, and the file the page points at holds
+// some other element. What a package from a generator that writes its pages differently looks
+// like.
+std::vector<std::byte> make_page_not_a_page_ofd() {
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ofd:OFD "
+             "xmlns:ofd=\"http://www.ofdspec.org/2016\" DocType=\"OFD\" Version=\"1.0\">"
+             "<ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody>"
+             "</ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ofd:Document "
+             "xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:Pages>"
+             "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+             "</ofd:Pages></ofd:Document>");
+  writer.add("Doc_0/Pages/Page_0/Content.xml",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ofd:PageBlock "
+             "xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:Layer/></ofd:PageBlock>");
+  return writer.finish();
+}
+
 // Page `index`'s content: the red and the blue rectangle of kRectPageContent, then `index + 1`
 // black bars. Every page of a document built from it carries a different number of items -- 3, 4,
 // 5, ... -- so a frame that collected the wrong page, or a page another one has replaced, is a
@@ -671,6 +693,33 @@ TEST(view_open_malformed_package_reports_parse_failed) {
   const TemporaryPackage good(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
   CHECK_EQ(ofd_view_open(view.get(), good.path()), OFD_OK);
   CHECK_EQ(ofd_view_page_count(view.get()), 1);
+}
+
+TEST(view_open_accepts_a_page_that_is_not_a_page_and_reports_it_when_it_draws) {
+  // 表 12: a page is an `ofd:Page` document, and one whose Content.xml is some other element is a
+  // page the control cannot draw. Opening it does not fail: page content is parsed when a page is
+  // laid out, and relayout() lets the page on show's layout failure cost only the fallback size
+  // rather than the document (0f3231f), so a content root is not what open validates -- the parse
+  // layer's rejection of one is covered by `schema_page_rejects_a_root_that_is_not_a_page`. What
+  // the control owes a host is the report: the page does not draw, and the error names the entry
+  // and what is wrong with it.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(make_page_not_a_page_ofd());
+  CHECK(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  CHECK_EQ(ofd_view_page_count(view.get()), 1);
+  CHECK(std::strlen(ofd_view_last_error(view.get())) == 0);
+
+  ofd_bitmap bitmap{};
+  CHECK_EQ(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &bitmap), OFD_E_RENDER_FAILED);
+  CHECK(bitmap.pixels == nullptr);
+  const char* const message = ofd_view_last_error(view.get());
+  REQUIRE(message != nullptr);
+  const std::string reason(message);
+  CHECK(reason.find("Page_0/Content.xml") != std::string::npos);
+  CHECK(reason.find("ofd:Page") != std::string::npos);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, view_failed_paint_asks_for_another_frame) {
