@@ -452,7 +452,6 @@ TEST(resolution_hscale_out_of_range_is_one) {
   TextObject none = text_object({text_code("a")});
   none.hscale = 0.0f;
   TextObject wide = text_object({text_code("b")});
-  wide.id = "2";
   wide.hscale = 9.0f;
 
   const DisplayList list = layout_texts({none, wide});
@@ -537,11 +536,13 @@ TEST(resolution_cgtransform_defaults_and_glyph_counts) {
       "<ofd:TextCode X=\"0\" Y=\"4\">fl</ofd:TextCode>"
       "</ofd:TextObject>"
       // `GlyphCount` that disagrees with the list is a description of an error: the alignment the
-      // rest of the run depends on cannot be trusted, so the entry is dropped.
+      // rest of the run depends on cannot be trusted, so the entry is dropped. The code is one
+      // character and the range covers it exactly, so a kept entry would have drawn `12 13`: the
+      // run below is empty only because the entry was dropped.
       "<ofd:TextObject ID=\"3\" Font=\"2\" Size=\"4\">"
       "<ofd:CGTransform CodePosition=\"0\" CodeCount=\"1\" GlyphCount=\"3\">"
       "<ofd:Glyphs>12 13</ofd:Glyphs></ofd:CGTransform>"
-      "<ofd:TextCode X=\"0\" Y=\"4\">ab</ofd:TextCode>"
+      "<ofd:TextCode X=\"0\" Y=\"4\">a</ofd:TextCode>"
       "</ofd:TextObject>"
       "</ofd:Layer>");
 
@@ -597,7 +598,11 @@ TEST(resolution_cgtransform_belongs_to_the_textcode_it_precedes) {
 }
 
 // A glyph list that is not a list of indices would put every later character on the wrong glyph, so
-// the entry is dropped whole and the run maps its characters instead.
+// the entry is dropped whole and the run maps its characters instead. Only that first entry is
+// something a run can show: a prefix read leniently would still draw the `12` it did read. The
+// negative and the omitted `CodePosition` never reach the layout -- the schema rejects them, so no
+// entry exists to be dropped downstream -- and the assertions the original made about them (all
+// three gone from `glyph_maps`) belong to the parse-level test in Task 9.
 TEST(resolution_drops_a_cgtransform_it_cannot_read) {
   const DisplayList list = layout_written(
       "<ofd:Layer>"
