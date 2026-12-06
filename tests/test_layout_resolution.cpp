@@ -279,11 +279,11 @@ TEST(resolution_parses_multiple_textcodes) {
   CHECK_EQ(first->utf8, std::string("one"));
   CHECK_EQ(first->origin_x, ofd::mm_to_dip(1.0f));
   CHECK_EQ(first->origin_y, ofd::mm_to_dip(5.0f));
-  // One written advance for three characters: the other two do not move the pen.
+  // One written advance for three characters: 表 46 says every character takes it.
   REQUIRE(first->advances_dip.size() == std::size_t{3});
   CHECK_EQ(first->advances_dip[0], ofd::mm_to_dip(2.0f));
-  CHECK_EQ(first->advances_dip[1], 0.0f);
-  CHECK_EQ(first->advances_dip[2], 0.0f);
+  CHECK_EQ(first->advances_dip[1], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(first->advances_dip[2], ofd::mm_to_dip(2.0f));
 
   CHECK_EQ(second->utf8, std::string("two"));
   CHECK_EQ(second->origin_x, ofd::mm_to_dip(9.0f));
@@ -291,7 +291,7 @@ TEST(resolution_parses_multiple_textcodes) {
   REQUIRE(second->advances_dip.size() == std::size_t{3});
   CHECK_EQ(second->advances_dip[0], ofd::mm_to_dip(3.0f));
   CHECK_EQ(second->advances_dip[1], ofd::mm_to_dip(4.0f));
-  CHECK_EQ(second->advances_dip[2], 0.0f);
+  CHECK_EQ(second->advances_dip[2], ofd::mm_to_dip(4.0f));
 
   // The second object keeps its own single code: codes never leak across objects.
   CHECK_EQ(third->utf8, std::string("three"));
@@ -537,9 +537,9 @@ TEST(resolution_written_deltas_are_used_as_written) {
       // A column: its rows are the DeltaY the document wrote, four millimetres apart.
       "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\">"
       "<ofd:TextCode X=\"0\" Y=\"0\" DeltaY=\"4 4\">abc</ofd:TextCode></ofd:TextObject>"
-      // A short DeltaX: the characters it does not reach do not move.
+      // A short DeltaX that is not one value: the last written value carries on.
       "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\">"
-      "<ofd:TextCode X=\"0\" Y=\"3.1\" DeltaX=\"2\">abc</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\" DeltaX=\"2 1\">abc</ofd:TextCode></ofd:TextObject>"
       "</ofd:Layer>");
 
   REQUIRE(list.items.size() == std::size_t{3});
@@ -564,8 +564,36 @@ TEST(resolution_written_deltas_are_used_as_written) {
   REQUIRE(short_list != nullptr);
   REQUIRE(short_list->advances_dip.size() == std::size_t{3});
   CHECK_EQ(short_list->advances_dip[0], ofd::mm_to_dip(2.0f));
-  CHECK_EQ(short_list->advances_dip[1], 0.0f);
-  CHECK_EQ(short_list->advances_dip[2], 0.0f);
+  CHECK_EQ(short_list->advances_dip[1], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(short_list->advances_dip[2], ofd::mm_to_dip(1.0f));
+}
+
+// The single-value form of 表 46, read straight from the document: `DeltaX="2"` is the advance of
+// all three characters, and `DeltaY="4"` steps every row four millimetres down.
+TEST(resolution_one_delta_value_applies_to_every_character) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\" DeltaX=\"2\">abc</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\" DeltaY=\"4\">abc</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{2});
+  const GlyphRunItem* advances = run_at(list, 0);
+  REQUIRE(advances != nullptr);
+  REQUIRE(advances->advances_dip.size() == std::size_t{3});
+  for (const float advance : advances->advances_dip) {
+    CHECK_EQ(advance, ofd::mm_to_dip(2.0f));
+  }
+  CHECK(advances->offsets_y_dip.empty());
+
+  const GlyphRunItem* rows = run_at(list, 1);
+  REQUIRE(rows != nullptr);
+  REQUIRE(rows->offsets_y_dip.size() == std::size_t{3});
+  CHECK_EQ(rows->offsets_y_dip[0], 0.0f);
+  CHECK_EQ(rows->offsets_y_dip[1], ofd::mm_to_dip(4.0f));
+  CHECK_EQ(rows->offsets_y_dip[2], ofd::mm_to_dip(8.0f));
 }
 
 // `HScale` is how far the glyphs are squeezed horizontally; the advances stay what the document

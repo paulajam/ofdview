@@ -61,10 +61,10 @@ struct GlyphRunItem {
   // carries that character's advance, and one that continues it carries none -- the advance of the
   // characters it spans belongs to the first glyph of the group.
   std::vector<std::size_t> glyph_at;
-  // One advance per UTF-8 character -- never per byte, and one entry for every character the
-  // document's `DeltaX` covers or does not: 表 46 gives the attribute no default, so a character
-  // it wrote no advance for is 0 and the pen stays where it is. The list is empty only for a run
-  // that was cut into single characters, whose `origin_x` already places them.
+  // One advance per UTF-8 character -- never per byte. 表 46 gives `DeltaX` no default: a character
+  // with no advance of its own takes the last one the document wrote, and a code that wrote none at
+  // all advances nowhere. The list is empty only for a run that was cut into single characters,
+  // whose `origin_x` already places them.
   std::vector<float> advances_dip;
   // The list is the document's own per-character placement, so a renderer must not measure a
   // character in its stead: an advance of 0 is where the next glyph starts, not an invitation to

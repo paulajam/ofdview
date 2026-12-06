@@ -204,9 +204,14 @@ std::uint32_t text_color(const Paint& fill, int alpha) {
 // character -- the written ones as written, the rest zero -- and nothing is measured in.
 std::vector<float> advances(const DecodedCode& code, float scale) {
   std::vector<float> result(utf8_length(code.text), 0.0f);
-  const std::size_t given = std::min(result.size(), code.delta_x_mm.size());
-  for (std::size_t i = 0; i < given; ++i) {
-    result[i] = mm_to_dip(code.delta_x_mm[i] * scale);
+  if (code.delta_x_mm.empty()) {
+    return result;
+  }
+  // 表 46: the list is one advance per character, and where it stops its last value carries on --
+  // a code written with a single `DeltaX` gives every character that one advance.
+  const std::size_t last = code.delta_x_mm.size() - 1;
+  for (std::size_t i = 0; i < result.size(); ++i) {
+    result[i] = mm_to_dip(code.delta_x_mm[std::min(i, last)] * scale);
   }
   return result;
 }
@@ -222,11 +227,12 @@ std::vector<float> rises(const DecodedCode& code, float scale) {
     return {};
   }
   std::vector<float> result(utf8_length(code.text), 0.0f);
+  // 表 46, as for `DeltaX`: one step per row, and the last written one carries the rows past the
+  // end of the list.
+  const std::size_t last = code.delta_y_mm.size() - 1;
   float advance_mm = 0.0f;
   for (std::size_t i = 1; i < result.size(); ++i) {
-    if (i - 1 < code.delta_y_mm.size()) {
-      advance_mm += code.delta_y_mm[i - 1];
-    }
+    advance_mm += code.delta_y_mm[std::min(i - 1, last)];
     result[i] = mm_to_dip(advance_mm * scale);
   }
   return result;

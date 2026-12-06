@@ -251,9 +251,24 @@ TEST(layout_text_missing_deltax_advances_nothing) {
   CHECK_EQ(run->advances_dip[1], 0.0f);
 }
 
-TEST(layout_text_short_deltax_zeroes_the_rest) {
-  // Three characters, one advance: the two the list does not reach do not move. The length is the
-  // character count, not the six bytes these three letters occupy.
+TEST(layout_text_short_deltax_repeats_the_last) {
+  // Three characters, two advances: 表 46's list stops, and its last value is the step from there
+  // on. The length is the character count, not the six bytes these three letters occupy.
+  ofd::schema::CT_TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
+  text_code.delta_x = std::vector<float>{2.0f, 1.0f};
+  const DisplayList list = layout_text(text_object({text_code}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{3});
+  CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(run->advances_dip[2], ofd::mm_to_dip(1.0f));
+}
+
+// 表 46: one value is not an advance for the first character alone -- it is the advance every
+// character of the code takes.
+TEST(layout_text_a_single_deltax_steps_every_character) {
   ofd::schema::CT_TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
   text_code.delta_x = std::vector<float>{2.0f};
   const DisplayList list = layout_text(text_object({text_code}));
@@ -262,8 +277,23 @@ TEST(layout_text_short_deltax_zeroes_the_rest) {
   REQUIRE(run != nullptr);
   REQUIRE(run->advances_dip.size() == std::size_t{3});
   CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(2.0f));
-  CHECK_EQ(run->advances_dip[1], 0.0f);
-  CHECK_EQ(run->advances_dip[2], 0.0f);
+  CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(run->advances_dip[2], ofd::mm_to_dip(2.0f));
+}
+
+// The same for `DeltaY`, whose entries are the steps between rows: one value steps every row.
+TEST(layout_text_a_single_deltay_steps_every_row) {
+  ofd::schema::CT_TextCode text_code = code("abcd", 0.0f, 0.0f);
+  text_code.delta_y = std::vector<float>{4.5f};
+  const DisplayList list = layout_text(text_object({text_code}));
+
+  const GlyphRunItem* run = only_run(list);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->offsets_y_dip.size() == std::size_t{4});
+  CHECK_EQ(run->offsets_y_dip[0], 0.0f);
+  CHECK_EQ(run->offsets_y_dip[1], ofd::mm_to_dip(4.5f));
+  CHECK_EQ(run->offsets_y_dip[2], ofd::mm_to_dip(9.0f));
+  CHECK_EQ(run->offsets_y_dip[3], ofd::mm_to_dip(13.5f));
 }
 
 TEST(layout_text_a_written_zero_advance_stays_zero) {
@@ -471,16 +501,16 @@ TEST(layout_text_deltay_offsets_glyphs) {
   // The run's own origin does not move: the offsets are per glyph.
   CHECK_EQ(run->origin_y, ofd::mm_to_dip(10.0f));
 
-  // A short list leaves the remaining characters on the last row that was reached.
+  // A short list keeps stepping: its last value carries the rows past its end.
   ofd::schema::CT_TextCode short_code = code("abcd");
-  short_code.delta_y = std::vector<float>{4.5f};
+  short_code.delta_y = std::vector<float>{4.5f, 1.0f};
   const DisplayList short_list = layout_text(text_object({short_code}));
   const GlyphRunItem* short_run = only_run(short_list);
   REQUIRE(short_run != nullptr);
   REQUIRE(short_run->offsets_y_dip.size() == std::size_t{4});
   CHECK_EQ(short_run->offsets_y_dip[1], ofd::mm_to_dip(4.5f));
-  CHECK_EQ(short_run->offsets_y_dip[2], ofd::mm_to_dip(4.5f));
-  CHECK_EQ(short_run->offsets_y_dip[3], ofd::mm_to_dip(4.5f));
+  CHECK_EQ(short_run->offsets_y_dip[2], ofd::mm_to_dip(5.5f));
+  CHECK_EQ(short_run->offsets_y_dip[3], ofd::mm_to_dip(6.5f));
 }
 
 TEST(layout_vertical_label_does_not_advance) {
@@ -507,6 +537,10 @@ TEST(layout_vertical_label_does_not_advance) {
   const GlyphRunItem* horizontal_run = only_run(horizontal_list);
   REQUIRE(horizontal_run != nullptr);
   CHECK(horizontal_run->advances_are_absolute);
+  // One written advance, so both characters take it.
+  REQUIRE(horizontal_run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(horizontal_run->advances_dip[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(horizontal_run->advances_dip[1], ofd::mm_to_dip(2.0f));
 }
 
 TEST(layout_background_template_paints_first) {
@@ -546,6 +580,6 @@ TEST(layout_keeps_the_spaces_a_text_code_is_written_with) {
   CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(0.3f));
   CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(0.6f));
   CHECK_EQ(run->advances_dip[2], ofd::mm_to_dip(0.2f));
-  // The fourth character has no written advance, and therefore does not move.
-  CHECK_EQ(run->advances_dip[3], 0.0f);
+  // The list ends at the third character: the fourth takes the last written advance.
+  CHECK_EQ(run->advances_dip[3], ofd::mm_to_dip(0.2f));
 }

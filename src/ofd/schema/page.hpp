@@ -226,7 +226,9 @@ struct CT_PageArea {
 };
 
 // One `ofd:TextCode` (表 46): the text and where its first glyph sits. `delta_x`/`delta_y` are the
-// advances as written; an absent X or Y means "the previous code's", which the resolver applies.
+// advances as written -- `delta_x` one per character, `delta_y` the step from one row to the next,
+// and a list shorter than the text carries on with its last value. An absent X or Y means "the
+// previous code's", which the resolver applies.
 struct CT_TextCode {
   std::string text;
   std::optional<float> x;
