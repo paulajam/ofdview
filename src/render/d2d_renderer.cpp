@@ -511,9 +511,10 @@ void append_text_outline(ID2D1SimplifiedGeometrySink* sink, FontProvider& fonts,
 
 // Pushes one clip as a layer masked by the item's geometry, which is what lets a clip be any
 // shape rather than a rectangle. Records the layer so a later pop, or the end of the list,
-// can pop it again. The layout pushes one item per `Clip/Area`, so separate areas arrive as
-// separate clips; a text area adds its glyph outlines to the paths of the same item, and the
-// item's rule fills those contours as their union.
+// can pop it again. The layout pushes one item per `Clip`, every area of it in that item, so
+// separate `Clip`s arrive as separate clips; a text area's glyph outlines join the paths of the
+// same item, and the item's rule fills those contours as their union -- unless the areas agreed on
+// `Rule="Even-Odd"`.
 void push_clip(ID2D1RenderTarget* target, ID2D1Factory* factory, const ClipItem& item,
                FontProvider& fonts, std::vector<ComPtr<ID2D1Layer>>& layers) {
   ComPtr<ID2D1Layer> layer;

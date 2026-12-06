@@ -408,7 +408,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_non_finite_ctm_paints_nothing) {
 TEST_REQUIRES_BACKEND(Direct2D, render_clip_areas_are_a_union) {
   // 8.4: "最终的裁剪范围是各个分路径的并集" -- the areas of one clip add up. Two rectangles that
   // overlap therefore cover the whole span, where even-odd would punch the overlap out, and two
-  // separate clips (one per area) would keep only what they share.
+  // nested clips would keep only what they share.
   DisplayList list = canvas();
   ClipItem clip;
   clip.segs = rect_segs(20, 20, 60, 80);

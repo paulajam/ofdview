@@ -1,5 +1,6 @@
 #include "ofd/layout_internal.hpp"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -134,17 +135,14 @@ void PagePainter::paint_object(const schema::PageObject& object, const Frame& fr
     return;
   }
   // An object's own `Clips` are written in its own space, so they are placed by the same frame its
-  // content is: the Boundary origin and CTM inside, the container's frame outside.
+  // content is: the Boundary origin and CTM inside, the container's frame outside. Each clip is one
+  // region (8.4), so it reaches the list as one push, and every push is popped after the object.
   const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
-  int pushed = 0;
+  const std::size_t before_clips = list_.items.size();
   for (const schema::CT_Clip& clip : object_clips(object)) {
-    for (const schema::ClipArea& area : clip.areas) {
-      if (const std::optional<ClipItem> item = clip_area_item(area, own)) {
-        list_.items.push_back(*item);
-        ++pushed;
-      }
-    }
+    paint_clip(clip, own);
   }
+  const std::size_t pushed = list_.items.size() - before_clips;
   if (const auto* text = std::get_if<schema::TextObject>(&object)) {
     paint_text(*text, frame, inherited);
   } else if (const auto* path = std::get_if<schema::PathObject>(&object)) {
@@ -163,7 +161,7 @@ void PagePainter::paint_object(const schema::PageObject& object, const Frame& fr
       paint_composite(**composite, frame, inherited, depth);
     }
   }
-  for (; pushed > 0; --pushed) {
+  for (std::size_t pop = 0; pop < pushed; ++pop) {
     list_.items.push_back(ClipPopItem{});
   }
 }

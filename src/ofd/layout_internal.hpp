@@ -294,9 +294,14 @@ class PagePainter {
   void paint_composite(const schema::CompositeObject& composite, const Frame& frame,
                        const DrawParamRes* inherited, int depth);
 
-  // One area of one `ofd:Clip` (8.4): the region it adds, in page DIP, or nothing when it has no
-  // geometry. `paint_object` pushes one per area around the object it cuts.
+  // One area of one `ofd:Clip` (8.4), in page DIP: the region it adds, or nothing when it has no
+  // geometry. `paint_clip` merges the areas of one clip into the one item it pushes.
   std::optional<ClipItem> clip_area_item(const schema::ClipArea& area, const Frame& frame);
+
+  // The region one `ofd:Clip` is (8.4), pushed as one item around the object it cuts: every area of
+  // the clip is part of the same region, so their contours are filled by one winding rule -- the
+  // union, unless the areas agreed on `Rule="Even-Odd"`.
+  void paint_clip(const schema::CT_Clip& clip, const Frame& frame);
 
   FontStore fonts_;
   ImageStore images_;

@@ -356,8 +356,9 @@ struct ClipArea {
   std::variant<std::monostate, PathObject, CT_Text> content;
 };
 
-// One `ofd:Clip` (8.4): the layout gives each area a clip region of its own, so the areas of one
-// Clip intersect, while the contours within one area are unioned by that area's own winding rule.
+// One `ofd:Clip` (8.4): its areas are one region, so the layout hands the whole clip one region and
+// one winding rule fills the areas' contours as their union -- unless the areas agreed on
+// `Rule="Even-Odd"`, which punches an overlap out instead.
 struct CT_Clip {
   std::vector<ClipArea> areas;
 };

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -239,9 +240,9 @@ ClipItem clip_item(const BBox& box, const Frame& frame) {
   return clip;
 }
 
-// The clip one area of an `ofd:Clip` describes, in page DIP. `paint_object` pushes one item per
-// area, so a clip's areas intersect; one item's contours -- a path area's path, or a text area's
-// glyph outlines -- a winding rule fills as their union.
+// The geometry one area of an `ofd:Clip` adds to its clip's region, in page DIP: a path area's path,
+// or a text area's glyph outlines. `paint_clip` merges every area of a clip into one item, so one
+// winding rule fills all of them -- the union, unless the area wrote `Rule="Even-Odd"`.
 std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area,
                                                     const Frame& frame) {
   ClipItem clip;
@@ -298,6 +299,34 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
   // out, which is the shape a document writes for a ring, so one path area keeps its own rule.
   clip.even_odd = even_odd && clip.texts.empty() && clip.segs.size() > 0;
   return clip;
+}
+
+// 8.4: the areas of one `ofd:Clip` are one region, so every area's geometry joins the one item the
+// object is cut to. Pushing an item per area would make the renderers intersect the nested clips
+// instead, and two areas that do not overlap would then clip the object away entirely. One winding
+// rule fills all the contours as their union, except that an even-odd area keeps its rule only when
+// every area agrees -- what the deleted `clips_of` computed. A page block's Boundary is a
+// `ClipItem` of its own, pushed by `paint_page`.
+void PagePainter::paint_clip(const schema::CT_Clip& clip, const Frame& frame) {
+  std::optional<ClipItem> region;
+  for (const schema::ClipArea& area : clip.areas) {
+    std::optional<ClipItem> item = clip_area_item(area, frame);
+    if (!item) {
+      continue;
+    }
+    if (!region) {
+      region = std::move(*item);
+      continue;
+    }
+    region->even_odd = region->even_odd && item->even_odd;
+    region->segs.insert(region->segs.end(), std::make_move_iterator(item->segs.begin()),
+                        std::make_move_iterator(item->segs.end()));
+    region->texts.insert(region->texts.end(), std::make_move_iterator(item->texts.begin()),
+                         std::make_move_iterator(item->texts.end()));
+  }
+  if (region) {
+    list_.items.push_back(std::move(*region));
+  }
 }
 
 }  // namespace ofd

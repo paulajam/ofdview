@@ -1468,9 +1468,9 @@ TEST(resolution_reads_the_even_odd_fill_rule) {
 }
 
 // 8.4: an object's `Clips` holds one or more `Clip`s, each of them one or more `Area`s, and an area
-// is a path or a text object whose glyph outlines are the region. `paint_object` pushes one item
-// per area around the object, so two areas intersect rather than union, and the pops close them in
-// reverse.
+// is a path or a text object whose glyph outlines are the region. The areas of one `Clip` are one
+// region: `paint_clip` pushes a single item holding every area's geometry around the object, and the
+// pop closes it.
 TEST(resolution_parses_object_clips) {
   const DisplayList list = layout_written(
       "<ofd:Layer>"
@@ -1480,51 +1480,46 @@ TEST(resolution_parses_object_clips) {
       "<ofd:Clip><ofd:Area CTM=\"0.3528 0 0 0.3528 0 0\">"
       "<ofd:Path Boundary=\"0 0 10.722 7.803\" Rule=\"Even-Odd\" CTM=\"2 0 0 2 1 1\">"
       "<ofd:AbbreviatedData>M 0 7.803 L 10.722 3.902 L 0 0 C</ofd:AbbreviatedData>"
-      "</ofd:Path></ofd:Area></ofd:Clip>"
-      // 8.4 lets an area be a text object: the region is the outline of its glyphs.
-      "<ofd:Clip><ofd:Area><ofd:Text Boundary=\"0 0 1 1\" Font=\"9\" Size=\"1\">"
-      "<ofd:TextCode X=\"0\" Y=\"1\">A</ofd:TextCode></ofd:Text></ofd:Area></ofd:Clip>"
+      "</ofd:Path></ofd:Area>"
+      // 8.4 lets an area be a text object: its glyph outlines join the same region.
+      "<ofd:Area><ofd:Text Boundary=\"0 0 1 1\" Font=\"9\" Size=\"1\">"
+      "<ofd:TextCode X=\"0\" Y=\"1\">A</ofd:TextCode></ofd:Text></ofd:Area>"
+      "</ofd:Clip>"
       "</ofd:Clips>"
       "</ofd:PathObject>"
       "</ofd:Layer>");
 
-  // Two clips of one area each: push, push, the object, pop, pop.
-  REQUIRE(list.items.size() == std::size_t{5});
+  // One clip of two areas: the push, the object, the pop.
+  REQUIRE(list.items.size() == std::size_t{3});
 
-  const ClipItem* path_area = clip_at(list, 0);
-  REQUIRE(path_area != nullptr);
+  const ClipItem* clip = clip_at(list, 0);
+  REQUIRE(clip != nullptr);
   // The area's own CTM scales the path's numbers into page DIP; `C` is OFD's close, so the data is
   // a move, two lines and the close, in that order.
-  REQUIRE(path_area->segs.size() == std::size_t{4});
-  CHECK(path_area->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
-  CHECK_EQ(path_area->segs[0].x[0], 0.0f);
-  CHECK_EQ(path_area->segs[0].x[1], ofd::mm_to_dip(0.3528f * 7.803f));
-  CHECK(path_area->segs[1].kind == ofd::PathSeg::Kind::LineTo);
-  CHECK_EQ(path_area->segs[1].x[0], ofd::mm_to_dip(0.3528f * 10.722f));
-  CHECK_EQ(path_area->segs[1].x[1], ofd::mm_to_dip(0.3528f * 3.902f));
-  CHECK(path_area->segs[2].kind == ofd::PathSeg::Kind::LineTo);
-  CHECK_EQ(path_area->segs[2].x[0], 0.0f);
-  CHECK_EQ(path_area->segs[2].x[1], 0.0f);
-  CHECK(path_area->segs[3].kind == ofd::PathSeg::Kind::Close);
-  // `Rule="Even-Odd"` travels as the region's own winding rule: it is what lets the renderer punch
-  // a ring's hole out instead of filling it.
-  CHECK(path_area->even_odd);
-  CHECK(path_area->texts.empty());
+  REQUIRE(clip->segs.size() == std::size_t{4});
+  CHECK(clip->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(clip->segs[0].x[0], 0.0f);
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(0.3528f * 7.803f));
+  CHECK(clip->segs[1].kind == ofd::PathSeg::Kind::LineTo);
+  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(0.3528f * 10.722f));
+  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(0.3528f * 3.902f));
+  CHECK(clip->segs[2].kind == ofd::PathSeg::Kind::LineTo);
+  CHECK_EQ(clip->segs[2].x[0], 0.0f);
+  CHECK_EQ(clip->segs[2].x[1], 0.0f);
+  CHECK(clip->segs[3].kind == ofd::PathSeg::Kind::Close);
 
-  // The second clip is the one written as text: the area is kept as the run of glyphs it names, laid
-  // out where the document put it.
-  const ClipItem* text_area = clip_at(list, 1);
-  REQUIRE(text_area != nullptr);
-  CHECK(text_area->segs.empty());
-  REQUIRE(text_area->texts.size() == std::size_t{1});
-  CHECK_EQ(text_area->texts[0].utf8, std::string("A"));
-  CHECK_EQ(text_area->texts[0].size_dip, ofd::mm_to_dip(1.0f));
-  CHECK_EQ(text_area->texts[0].origin_x, 0.0f);
-  CHECK_EQ(text_area->texts[0].origin_y, ofd::mm_to_dip(1.0f));
-  // A text region is filled by glyph outlines, which no path's winding rule decides.
-  CHECK(!text_area->even_odd);
+  // The area written as text joins the path area's contours in the same region: the run of glyphs
+  // it names, laid out where the document put it.
+  REQUIRE(clip->texts.size() == std::size_t{1});
+  CHECK_EQ(clip->texts[0].utf8, std::string("A"));
+  CHECK_EQ(clip->texts[0].size_dip, ofd::mm_to_dip(1.0f));
+  CHECK_EQ(clip->texts[0].origin_x, 0.0f);
+  CHECK_EQ(clip->texts[0].origin_y, ofd::mm_to_dip(1.0f));
+  // A text region is filled by glyph outlines, which no path's winding rule decides, so the region
+  // fills non-zero: an even-odd area keeps its rule only when every area of the clip agrees.
+  CHECK(!clip->even_odd);
 
-  const PathItem* path = path_at(list, 2);
+  const PathItem* path = path_at(list, 1);
   REQUIRE(path != nullptr);
   REQUIRE(path->segs.size() == std::size_t{4});
   CHECK_EQ(path->segs[1].x[0], ofd::mm_to_dip(10.722f));
@@ -1532,8 +1527,48 @@ TEST(resolution_parses_object_clips) {
   REQUIRE(path->fill.has_value());
   CHECK_EQ(*path->fill, 0xFF008CCFu);
 
-  CHECK(clip_pop_at(list, 3));
-  CHECK(clip_pop_at(list, 4));
+  CHECK(clip_pop_at(list, 2));
+}
+
+// 8.4: the areas of one `Clip` are one region. Two path areas therefore reach the list as one
+// `ClipItem` carrying both contours, not as two nested clips -- which the renderers would combine by
+// intersection, and two areas that do not overlap would then clip the object away entirely.
+TEST(resolution_a_clip_with_two_areas_is_one_region) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 20 0 L 20 10 L 0 10\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:Clips><ofd:Clip>"
+      "<ofd:Area><ofd:Path Boundary=\"0 0 10 10\" Rule=\"Even-Odd\">"
+      "<ofd:AbbreviatedData>M 2 2 L 8 2 L 8 8 L 2 8 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area>"
+      "<ofd:Area><ofd:Path Boundary=\"10 0 10 10\">"
+      "<ofd:AbbreviatedData>M 12 2 L 18 2 L 18 8 L 12 8 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area>"
+      "</ofd:Clip></ofd:Clips>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  // One clip of two areas: the push, the object, the pop.
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = clip_at(list, 0);
+  REQUIRE(clip != nullptr);
+  // Both areas' contours are in the one item: the first area's move, three lines and close, then
+  // the second area's.
+  REQUIRE(clip->segs.size() == std::size_t{10});
+  CHECK(clip->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(2.0f));
+  CHECK(clip->segs[5].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(clip->segs[5].x[0], ofd::mm_to_dip(12.0f));
+  CHECK_EQ(clip->segs[5].x[1], ofd::mm_to_dip(2.0f));
+  CHECK(clip->segs[9].kind == ofd::PathSeg::Kind::Close);
+  CHECK(clip->texts.empty());
+  // The first area asks for even-odd and the second does not, so the region fills non-zero: an area
+  // keeps `Rule="Even-Odd"` only when every area of the clip agrees.
+  CHECK(!clip->even_odd);
+  CHECK(path_at(list, 1) != nullptr);
+  CHECK(clip_pop_at(list, 2));
 }
 
 // The same clip written the way GB/T 33190 writes it, and the way the documents in the wild carry
