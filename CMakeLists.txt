@@ -89,7 +89,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_color.cpp
                            tests/test_schema_read.cpp tests/test_schema_page.cpp
                            tests/test_schema_res.cpp tests/test_schema_document.cpp tests/test_schema_signature.cpp tests/test_schema_extended.cpp
-                           tests/test_layout_text.cpp tests/test_path_data.cpp
+                           tests/test_layout_text.cpp tests/test_layout_resolution.cpp
+                           tests/test_path_data.cpp
                            tests/test_layout_geometry.cpp tests/pixel.cpp
                            tests/test_render_path.cpp tests/test_font_provider.cpp
                            tests/test_render_text.cpp tests/test_image_cache.cpp tests/test_gradient_raster.cpp
