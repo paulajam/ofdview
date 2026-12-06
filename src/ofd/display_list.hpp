@@ -212,10 +212,10 @@ struct ImageItem {
 // Pushes a clip region bounded by `segs`; the matching ClipPopItem, after the items it
 // clips, pops it. The two always come in pairs.
 struct ClipItem {
-  // One clip region (8.4): every area of one `Clip`, or a page block's Boundary box. The layout
-  // pushes one ClipItem per region, so separate clips intersect as nested clips, and this item's
-  // contours are filled by its own winding rule -- their union, unless the areas agreed on
-  // `Rule="Even-Odd"`.
+  // One clip region (8.4): every area of one `Clip`, a unit's own `Boundary`, a page block's
+  // Boundary, or the page's `Area`. The layout pushes one ClipItem per region, so separate clips
+  // intersect as nested clips, and this item's contours are filled by its own winding rule --
+  // their union, unless the areas agreed on `Rule="Even-Odd"`.
   std::vector<PathSeg> segs;
   bool even_odd{false};
   // The areas the document wrote as a text object: the region is the outline of their glyphs, which

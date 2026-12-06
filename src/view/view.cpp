@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "ofd/layout.hpp"
@@ -662,6 +663,14 @@ void ViewCore::append_seals(ofd::DisplayList& list, int index) const {
   if (!package || index < 0 || static_cast<std::size_t>(index) >= package->pages().size()) {
     return;
   }
+  // The page's own box is the outermost bracket of the list it laid out, and a stamp goes inside
+  // it: appended after the pop it would be the one thing on the page that the page does not bound.
+  const bool page_bracket = !list.items.empty() &&
+                            std::holds_alternative<ofd::ClipItem>(list.items.front()) &&
+                            std::holds_alternative<ofd::ClipPopItem>(list.items.back());
+  if (page_bracket) {
+    list.items.pop_back();
+  }
   const std::string& page_id = package->pages()[static_cast<std::size_t>(index)].id;
   for (std::size_t stamp = 0; stamp < seals.size(); ++stamp) {
     const ofd::SealStamp& seal = seals[stamp];
@@ -681,6 +690,9 @@ void ViewCore::append_seals(ofd::DisplayList& list, int index) const {
     }
     ofd::append_transformed(list, seal_list, scale, seal.boundary.x * ofd::kDipPerMm,
                             seal.boundary.y * ofd::kDipPerMm);
+  }
+  if (page_bracket) {
+    list.items.push_back(ofd::ClipPopItem{});
   }
 }
 

@@ -104,6 +104,14 @@ DisplayList layout_page(const LayoutInput& in) {
   list.height_dip = mm_to_dip(height_mm);
 
   PagePainter painter(in, list);
+  // A page is the area its `Area` declares: everything it draws -- every template and every layer --
+  // is bracketed by that box, so a consumer that paints onto a surface larger than the page still
+  // cuts at the page edge. A page whose box is not known pushes nothing: a malformed document must
+  // not come out blank.
+  const bool page_box_known = width_mm > 0.0f && height_mm > 0.0f;
+  if (page_box_known) {
+    list.items.push_back(clip_item(BBox{0.0f, 0.0f, width_mm, height_mm}, Frame{}));
+  }
   // GB/T 33190-2016 图16: each slot is painted bottom to top -- the templates of the slot, then
   // the page's own layers of it. Background first, Foreground last, so a foreground template (a
   // stamp) or a foreground layer stays over the body however the document orders it.
@@ -115,6 +123,9 @@ DisplayList layout_page(const LayoutInput& in) {
       painter.paint_page(*template_page.content, std::nullopt);
     }
     painter.paint_page(*in.content, slot);
+  }
+  if (page_box_known) {
+    list.items.push_back(ClipPopItem{});
   }
   return list;
 }

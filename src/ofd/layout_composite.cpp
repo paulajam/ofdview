@@ -120,29 +120,34 @@ void PagePainter::paint_object(const schema::PageObject& object, const Frame& fr
     return;
   }
   const BBox& boundary = object_boundary(object);
-  // A Boundary places the unit and says how large it is; it does not cut the ink off at its edge.
-  // Two documents say so. A sample's four groups are one figure turned 120 degrees about its own
-  // centre, and they can only coincide if the corner markers that straddle the box survive -- a
-  // clip cuts a circle into a dome, and a different dome on every turn. And a stroke drawn along a
-  // path's own bounding rectangle has half its width outside that rectangle by construction, which
-  // is how a generator writes a pen, not a mistake to trim.
+  // A Boundary is the area a unit is shown in: what the unit draws beyond its own box is not part of
+  // it, so the unit is bracketed by one clip over that box. The box is written in the container's
+  // space, which is what places the clip; the unit's own `Clips` then nest inside it, in the unit's
+  // space, and the two regions intersect.
   //
-  // What a box with no width or no height still means is "nowhere to show anything": a sample
-  // carries such a text object as a trap for readers that place it by its TextCode alone, and the
-  // reference render of that page has no ink there. The attribute is optional, and a unit the file
-  // left it off draws to its own edge.
+  // The cut is deliberate, and it costs what a cut costs: a stroke drawn along a path's own bounding
+  // rectangle loses the half of its width that lies outside, and a figure whose parts straddle its
+  // box loses them at the edge.
+  //
+  // A box with no width or no height is the one box that shows nothing at all: a sample carries such
+  // a text object as a trap for readers that place it by its TextCode alone, and the reference render
+  // of that page has no ink there. The attribute is optional, and a unit the file left it off draws
+  // to its own edge.
   if (object_has_boundary(object) && (boundary.w <= 0.0f || boundary.h <= 0.0f)) {
     return;
+  }
+  const std::size_t first_item = list_.items.size();
+  if (object_has_boundary(object)) {
+    list_.items.push_back(clip_item(boundary, frame));
   }
   // An object's own `Clips` are written in its own space, so they are placed by the same frame its
   // content is: the Boundary origin and CTM inside, the container's frame outside. Each clip is one
   // region (8.4), so it reaches the list as one push, and every push is popped after the object.
   const Frame own = compose(frame, object_frame(boundary, object_ctm(object)));
-  const std::size_t before_clips = list_.items.size();
   for (const schema::CT_Clip& clip : object_clips(object)) {
     paint_clip(clip, own);
   }
-  const std::size_t pushed = list_.items.size() - before_clips;
+  const std::size_t pushed = list_.items.size() - first_item;
   if (const auto* text = std::get_if<schema::TextObject>(&object)) {
     paint_text(*text, frame, inherited);
   } else if (const auto* path = std::get_if<schema::PathObject>(&object)) {

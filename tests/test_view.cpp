@@ -510,7 +510,8 @@ TEST_REQUIRES_BACKEND(Direct2D, view_render_matches_offscreen_render) {
   REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
 
   const ofd::DisplayList& list = view.core()->page_list(0);
-  REQUIRE(list.items.size() == std::size_t{3});
+  // Three rectangles, each bracketed by the box it declares, inside the page's own bracket.
+  REQUIRE(list.items.size() == std::size_t{11});
 
   PageBitmap painted;
   REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &painted));
@@ -799,6 +800,47 @@ TEST(view_paints_the_seal_its_signature_carries) {
   CHECK(outside[2] > 250);
 }
 
+TEST(view_puts_a_seal_inside_the_page_it_is_stamped_on) {
+  // The seal is appended to the page's list after the page laid its own content out, and the page's
+  // box is the outermost bracket of that list. The stamp goes inside that bracket: a stamp appended
+  // after the pop would be the one thing on the page the page does not bound.
+  const std::vector<std::byte> sealed = ofd::test::make_sealed_ofd(
+      "<ofd:Layer><ofd:PathObject Boundary=\"1 1 28 18\" LineWidth=\"1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"255 0 0\" ColorSpace=\"5\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 28 0 L 28 18 L 0 18 Z</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Layer>",
+      "90 8 30 20", true);
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  const ofd::DisplayList& list = view.core()->page_list(0);
+  REQUIRE(list.items.size() >= 4);
+  CHECK(std::holds_alternative<ofd::ClipItem>(list.items.front()));
+
+  // The page's bracket opens first and closes last: the first push is the page box, so the first
+  // time the push/pop depth comes back to zero must be the list's last item. A stamp appended after
+  // that pop would close the page early and paint outside the box.
+  std::size_t depth = 0;
+  std::size_t first_close = list.items.size();
+  for (std::size_t index = 0; index < list.items.size(); ++index) {
+    if (std::holds_alternative<ofd::ClipItem>(list.items[index])) {
+      ++depth;
+    } else if (std::holds_alternative<ofd::ClipPopItem>(list.items[index])) {
+      REQUIRE(depth > 0);
+      --depth;
+      if (depth == 0 && first_close == list.items.size()) {
+        first_close = index;
+      }
+    }
+  }
+  CHECK_EQ(first_close, list.items.size() - 1);
+  CHECK_EQ(depth, std::size_t{0});
+}
+
 TEST(view_leaves_a_seal_picture_with_its_own_alpha_alone) {
   // A picture that stores an alpha channel says which of its pixels are paper, and a white pixel it
   // marks opaque is meant to paint: keying it would turn a seal's white lettering into a hole. Only
@@ -995,9 +1037,10 @@ TEST(view_paints_background_template_before_page_content) {
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
 
   const ofd::DisplayList& list = view.core()->page_list(0);
-  REQUIRE(list.items.size() == std::size_t{2});
-  const ofd::PathItem* template_item = std::get_if<ofd::PathItem>(&list.items[0]);
-  const ofd::PathItem* page_item = std::get_if<ofd::PathItem>(&list.items[1]);
+  // The page's bracket, then the template's line and the page's own, then the pop.
+  REQUIRE(list.items.size() == std::size_t{4});
+  const ofd::PathItem* template_item = std::get_if<ofd::PathItem>(&list.items[1]);
+  const ofd::PathItem* page_item = std::get_if<ofd::PathItem>(&list.items[2]);
   REQUIRE(template_item != nullptr);
   REQUIRE(page_item != nullptr);
   CHECK_EQ(template_item->segs[0].x[1], ofd::mm_to_dip(10.0f));
@@ -1124,14 +1167,15 @@ TEST(view_frame_hands_every_page_to_the_backend) {
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
 
-  // Four pages, in document order, each with its own item count -- page `i` has `i + 3` items --
+  // Four pages, in document order, each with its own item count -- page `i` draws `i + 3`
+  // rectangles, and each rectangle is a box, the path and a pop inside the page's own bracket --
   // and each placed below the one before it. A frame holding a reference into the page cache
   // brings back another page's count, or the same page twice.
   REQUIRE(recorder->painted.size() == std::size_t{4});
   for (int page = 0; page < 4; ++page) {
     const RecordingBackend::PaintedPage& painted = recorder->painted[static_cast<std::size_t>(page)];
     CHECK(painted.list != nullptr);
-    CHECK_EQ(painted.item_count, static_cast<std::size_t>(page) + 3);
+    CHECK_EQ(painted.item_count, 3 * static_cast<std::size_t>(page) + 11);
     CHECK_EQ(painted.x_dip, 0.0f);
     CHECK_EQ(painted.scale, 0.5f);
     if (page > 0) {

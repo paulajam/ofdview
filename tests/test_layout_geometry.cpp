@@ -16,6 +16,7 @@
 #include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
+#include "layout_helpers.hpp"
 #include "schema_objects.hpp"
 #include "test_framework.hpp"
 
@@ -43,7 +44,7 @@ DisplayList layout_layers(std::vector<Layer> layers) {
 
   LayoutInput in;
   in.content = &page;
-  return ofd::layout_page(in);
+  return test::without_page_clip(ofd::layout_page(in));
 }
 
 // One page holding a single layer, with `clip` as its PageBlock boundary.
@@ -368,7 +369,7 @@ TEST(layout_image_request_carries_resource_bytes) {
 
   const ofd::schema::Page page = test::page_of({image, repeat, missing});
   in.content = &page;
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
 
   REQUIRE(list.images.size() == std::size_t{2});
   CHECK_EQ(list.images[0].resource_id, std::string("12"));
@@ -925,8 +926,8 @@ TEST(layout_hollow_text_carries_its_pen_through) {
   text.dash_offset = 0.5f;
 
   const DisplayList list = layout_objects({text});
-  REQUIRE(list.items.size() == std::size_t{1});
-  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(list.items.size() == std::size_t{3});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[1]);
   REQUIRE(run != nullptr);
   CHECK(!run->fill_text);
   CHECK(run->stroke_text);
@@ -960,7 +961,7 @@ TEST(layout_image_mask_becomes_a_request_of_its_own) {
   in.fetch_entry = [](std::string_view) -> std::vector<std::byte> {
     return {std::byte{1}};
   };
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
 
   REQUIRE(list.items.size() == std::size_t{1});
   const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
@@ -1022,8 +1023,8 @@ TEST(layout_composite_places_its_children_in_its_own_space) {
   const DisplayList list =
       layout_objects({composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child})});
 
-  REQUIRE(list.items.size() == std::size_t{1});
-  const PathItem* path = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(list.items.size() == std::size_t{3});
+  const PathItem* path = std::get_if<PathItem>(&list.items[1]);
   REQUIRE(path != nullptr);
   CHECK_EQ(path->transform[0], 1.0f);
   CHECK_EQ(path->transform[4], ofd::mm_to_dip(41.0f));
@@ -1045,8 +1046,8 @@ TEST(layout_composite_ctm_turns_its_children_about_its_own_origin) {
 
   const DisplayList list = layout_objects(
       {composite_object(BBox{157.0f, 47.0f, 42.0f, 42.0f}, {child}, turn)});
-  REQUIRE(list.items.size() == std::size_t{1});
-  const PathItem* path = std::get_if<PathItem>(&list.items[0]);
+  REQUIRE(list.items.size() == std::size_t{3});
+  const PathItem* path = std::get_if<PathItem>(&list.items[1]);
   REQUIRE(path != nullptr);
   CHECK(near(path->transform[0], -0.5f));
   CHECK(near(path->transform[1], 0.8660254f));
@@ -1082,9 +1083,11 @@ TEST(layout_nested_composites_compose_their_frames) {
   const auto straight = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {child});
 
   const DisplayList list = layout_objects({outer, straight});
-  REQUIRE(list.items.size() == std::size_t{2});
-  const PathItem* nested = std::get_if<PathItem>(&list.items[0]);
-  const PathItem* direct = std::get_if<PathItem>(&list.items[1]);
+  // Three groups nest their cuts, then the child, then a pop for each; the straight group adds its
+  // own cut and pop after them.
+  REQUIRE(list.items.size() == std::size_t{10});
+  const PathItem* nested = std::get_if<PathItem>(&list.items[3]);
+  const PathItem* direct = std::get_if<PathItem>(&list.items[8]);
   REQUIRE(nested != nullptr);
   REQUIRE(direct != nullptr);
   for (int index = 0; index < 6; ++index) {
@@ -1112,8 +1115,9 @@ TEST(layout_composite_clip_turns_with_its_group) {
   group->clips.push_back(group_clip);
 
   const DisplayList list = layout_objects({group});
-  REQUIRE(list.items.size() == std::size_t{3});  // the clip, the child, the pop
-  const ClipItem* clip = std::get_if<ClipItem>(&list.items[0]);
+  // The group's own box, its own clip, the child, and a pop for each.
+  REQUIRE(list.items.size() == std::size_t{5});
+  const ClipItem* clip = std::get_if<ClipItem>(&list.items[1]);
   REQUIRE(clip != nullptr);
   REQUIRE(clip->segs.size() == std::size_t{4});
   // The group's origin is at (20, 30) and its turn maps (0, 0) to (100, 0).
@@ -1140,8 +1144,8 @@ TEST(layout_image_ctm_that_turns_the_box_mirrors_it_in_place) {
   image.ctm = mirror;
 
   const DisplayList list = layout_objects({image});
-  REQUIRE(list.items.size() == std::size_t{1});
-  const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[1]);
   REQUIRE(item != nullptr);
   CHECK_EQ(item->dest_w, ofd::mm_to_dip(58.0f));
   CHECK_EQ(item->dest_h, ofd::mm_to_dip(26.0f));
@@ -1172,8 +1176,8 @@ TEST(layout_image_ctm_that_turns_the_box_rotates_it_in_place) {
   image.ctm = turn;
 
   const DisplayList list = layout_objects({image});
-  REQUIRE(list.items.size() == std::size_t{1});
-  const ImageItem* item = std::get_if<ImageItem>(&list.items[0]);
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ImageItem* item = std::get_if<ImageItem>(&list.items[1]);
   REQUIRE(item != nullptr);
   CHECK_EQ(item->dest_w, ofd::mm_to_dip(60.0f));
   CHECK_EQ(item->dest_h, ofd::mm_to_dip(20.0f));
@@ -1239,7 +1243,7 @@ TEST(layout_paints_the_three_slots_in_the_standard_order) {
   in.templates.push_back(ofd::TemplatePage{&body_template, ofd::PaintOrder::Body});
   in.templates.push_back(ofd::TemplatePage{&foreground_template, ofd::PaintOrder::Foreground});
 
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
   REQUIRE(list.items.size() == std::size_t{5});
   const float expected[] = {3.0f, 4.0f, 2.0f, 5.0f, 1.0f};
   for (std::size_t index = 0; index < list.items.size(); ++index) {
@@ -1377,13 +1381,11 @@ TEST(layout_draws_one_character_as_the_glyphs_it_is_made_of) {
   CHECK_EQ(run->glyph_at[1], std::size_t{0});
 }
 
-TEST(layout_does_not_clip_a_unit_to_its_boundary) {
-  // A Boundary describes the unit -- it is where the unit is placed and how large it says it is --
-  // and the ink a document draws there is not cut off at it. Two documents say so: a sample's four
-  // groups are the same figure turned 120 degrees about its own centre, and they can only coincide
-  // if the corner markers that straddle the box survive; and a stroke drawn along a path's own
-  // bounding rectangle has half its width outside that rectangle by construction. So no clip pair
-  // is added for a box.
+TEST(layout_clips_a_unit_to_its_boundary) {
+  // A Boundary is the area a unit is shown in, and what it draws beyond that area is not part of
+  // it: each unit that wrote a box is bracketed by one clip pair over the box, in the container's
+  // frame. The cut is the point -- a stroke along the box's own edge loses its outer half, and a
+  // figure whose parts straddle the box loses them there.
   TextObject text = text_object("A", 0.0f, 2.0f);
   text.boundary = BBox{10.0f, 10.0f, 20.0f, 5.0f};
   text.has_boundary = true;
@@ -1392,10 +1394,103 @@ TEST(layout_does_not_clip_a_unit_to_its_boundary) {
   path.has_boundary = true;
 
   const DisplayList list = layout_objects({text, path});
-  REQUIRE(list.items.size() == std::size_t{2});
-  CHECK(std::get_if<ClipItem>(&list.items[0]) == nullptr);
-  CHECK(std::get_if<GlyphRunItem>(&list.items[0]) != nullptr);
+  REQUIRE(list.items.size() == std::size_t{6});
+
+  const ClipItem* text_clip = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(text_clip != nullptr);
+  const auto text_corners = test::clip_corners(*text_clip);
+  REQUIRE(text_corners.size() == std::size_t{4});
+  CHECK(near(text_corners[0].first, ofd::mm_to_dip(10.0f)));
+  CHECK(near(text_corners[0].second, ofd::mm_to_dip(10.0f)));
+  CHECK(near(text_corners[1].first, ofd::mm_to_dip(30.0f)));
+  CHECK(near(text_corners[1].second, ofd::mm_to_dip(10.0f)));
+  CHECK(near(text_corners[2].first, ofd::mm_to_dip(30.0f)));
+  CHECK(near(text_corners[2].second, ofd::mm_to_dip(15.0f)));
+  CHECK(near(text_corners[3].first, ofd::mm_to_dip(10.0f)));
+  CHECK(near(text_corners[3].second, ofd::mm_to_dip(15.0f)));
+  CHECK(std::get_if<GlyphRunItem>(&list.items[1]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+
+  const ClipItem* path_clip = std::get_if<ClipItem>(&list.items[3]);
+  REQUIRE(path_clip != nullptr);
+  const auto path_corners = test::clip_corners(*path_clip);
+  REQUIRE(path_corners.size() == std::size_t{4});
+  CHECK(near(path_corners[0].first, ofd::mm_to_dip(40.0f)));
+  CHECK(near(path_corners[0].second, ofd::mm_to_dip(10.0f)));
+  CHECK(near(path_corners[2].first, ofd::mm_to_dip(52.0f)));
+  CHECK(near(path_corners[2].second, ofd::mm_to_dip(14.0f)));
+  CHECK(std::get_if<PathItem>(&list.items[4]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[5]));
+}
+
+TEST(layout_clips_a_unit_inside_a_composite_where_the_composite_put_it) {
+  // A child's box is written in its group's space, so the group's own frame is what places the cut:
+  // a box at (1, 2) inside a group at (20, 30) cuts at (21, 32), not at (1, 2) on the page.
+  PathObject child = path_object("M 0 0 L 10 0");
+  child.boundary = BBox{1.0f, 2.0f, 4.0f, 3.0f};
+  child.has_boundary = true;
+
+  const DisplayList list =
+      layout_objects({composite_object(BBox{20.0f, 30.0f, 50.0f, 20.0f}, {child})});
+  // The group's own cut, then the child's inside it, then the child, then one pop each.
+  REQUIRE(list.items.size() == std::size_t{5});
+  const ClipItem* group_clip = std::get_if<ClipItem>(&list.items[0]);
+  REQUIRE(group_clip != nullptr);
+  const auto group_corners = test::clip_corners(*group_clip);
+  REQUIRE(group_corners.size() == std::size_t{4});
+  CHECK(near(group_corners[0].first, ofd::mm_to_dip(20.0f)));
+  CHECK(near(group_corners[0].second, ofd::mm_to_dip(30.0f)));
+
+  const ClipItem* child_clip = std::get_if<ClipItem>(&list.items[1]);
+  REQUIRE(child_clip != nullptr);
+  const auto child_corners = test::clip_corners(*child_clip);
+  REQUIRE(child_corners.size() == std::size_t{4});
+  CHECK(near(child_corners[0].first, ofd::mm_to_dip(21.0f)));
+  CHECK(near(child_corners[0].second, ofd::mm_to_dip(32.0f)));
+  CHECK(near(child_corners[2].first, ofd::mm_to_dip(25.0f)));
+  CHECK(near(child_corners[2].second, ofd::mm_to_dip(35.0f)));
+  CHECK(std::get_if<PathItem>(&list.items[2]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[3]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[4]));
+}
+
+TEST(layout_clips_the_page_to_its_own_box) {
+  // 表 12: a page is the area its `Area` declares, and what a document draws outside it is not part
+  // of the page. The bracket is the first item of the list and the pop the last, so every template
+  // and layer of the page is inside it -- whichever consumer draws the list.
+  PathObject path = path_object("M 0 0 L 300 0");
+  const ofd::schema::Page page = test::page_of(std::vector<PageObject>{path});
+  LayoutInput in;
+  in.content = &page;
+  const DisplayList list = ofd::layout_page(in);
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = std::get_if<ClipItem>(&list.items.front());
+  REQUIRE(clip != nullptr);
+  const auto corners = test::clip_corners(*clip);
+  REQUIRE(corners.size() == std::size_t{4});
+  CHECK(near(corners[0].first, 0.0f));
+  CHECK(near(corners[0].second, 0.0f));
+  CHECK(near(corners[1].first, ofd::mm_to_dip(test::kPageBox.w)));
+  CHECK(near(corners[1].second, 0.0f));
+  CHECK(near(corners[2].first, ofd::mm_to_dip(test::kPageBox.w)));
+  CHECK(near(corners[2].second, ofd::mm_to_dip(test::kPageBox.h)));
   CHECK(std::get_if<PathItem>(&list.items[1]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items.back()));
+}
+
+TEST(layout_does_not_clip_a_page_whose_box_is_unknown) {
+  // No `Area` and no declared size: there is no box to cut at, and a malformed page must not become
+  // a blank one.
+  PathObject path = path_object("M 0 0 L 10 0");
+  const ofd::schema::Page page = test::page_of(std::vector<PageObject>{path}, std::nullopt);
+  LayoutInput in;
+  in.content = &page;
+  const DisplayList list = ofd::layout_page(in);
+
+  REQUIRE(list.items.size() == std::size_t{1});
+  CHECK(std::get_if<ClipItem>(&list.items[0]) == nullptr);
+  CHECK(std::get_if<PathItem>(&list.items[0]) != nullptr);
 }
 
 TEST(layout_unit_with_no_area_shows_nothing) {

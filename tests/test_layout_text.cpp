@@ -15,6 +15,7 @@
 #include "ofd/schema/page.hpp"
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
+#include "layout_helpers.hpp"
 #include "schema_objects.hpp"
 #include "test_framework.hpp"
 
@@ -62,7 +63,7 @@ DisplayList layout_texts(const std::vector<TextObject>& texts, const ResourceSet
   in.content = &page;
   in.res = res;
   in.fetch_entry = std::move(fetch);
-  return ofd::layout_page(in);
+  return test::without_page_clip(ofd::layout_page(in));
 }
 
 DisplayList layout_text(const TextObject& text, const ResourceSet* res = nullptr, Fetch fetch = {}) {
@@ -397,7 +398,7 @@ TEST(layout_page_uses_page_size_when_content_has_none) {
   LayoutInput in;
   in.content = &content;
   in.page = &page;
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
 
   CHECK_EQ(list.width_dip, ofd::mm_to_dip(100.0f));
   CHECK_EQ(list.height_dip, ofd::mm_to_dip(50.0f));
@@ -557,7 +558,7 @@ TEST(layout_background_template_paints_first) {
   LayoutInput in;
   in.content = &page;
   in.templates.push_back(ofd::TemplatePage{&background, ofd::PaintOrder::Background});
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
 
   REQUIRE(list.items.size() == std::size_t{2});
   CHECK(std::holds_alternative<PathItem>(list.items[0]));

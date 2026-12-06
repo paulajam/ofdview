@@ -7,6 +7,7 @@
 // `CompositeGraphicUnit`. A test that is about the spelling keeps the XML; one that is about a
 // resolved value builds the structs.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,7 @@
 #include "ofd/types.hpp"
 #include "ofd/units.hpp"
 #include "ofd/xml.hpp"
+#include "layout_helpers.hpp"
 #include "ofd_fixture.hpp"
 #include "schema_objects.hpp"
 #include "test_framework.hpp"
@@ -47,7 +49,7 @@ DisplayList layout_texts(const std::vector<TextObject>& texts) {
 
   LayoutInput in;
   in.content = &page;
-  return ofd::layout_page(in);
+  return test::without_page_clip(ofd::layout_page(in));
 }
 
 DisplayList layout_text(const TextObject& text) { return layout_texts({text}); }
@@ -62,7 +64,7 @@ DisplayList layout_written(std::string_view children) {
 
   LayoutInput in;
   in.content = &page;
-  return ofd::layout_page(in);
+  return test::without_page_clip(ofd::layout_page(in));
 }
 
 // The same page, laid out against `resources`: what a document that references a Font, a ColorSpace
@@ -76,7 +78,7 @@ DisplayList layout_written(std::string_view children, const ofd::ResourceSet& re
   LayoutInput in;
   in.content = &page;
   in.res = &resources;
-  return ofd::layout_page(in);
+  return test::without_page_clip(ofd::layout_page(in));
 }
 
 // `text` parsed as a whole `ofd:Page` document and kept in `doc`. A test about the page element
@@ -114,29 +116,56 @@ TextObject text_object(std::vector<ofd::schema::CT_TextCode> codes) {
   return text;
 }
 
+// The kind of item a page's list holds: a unit of ink, or the pair a clip brackets it with.
+using Item = decltype(DisplayList::items)::value_type;
+
+// Whether an item paints. A clip push and its pop bracket a unit and place it; they are not ink
+// themselves, so the lookups below count what paints and leave the brackets where they are.
+bool draws_something(const Item& item) {
+  return !std::holds_alternative<ClipItem>(item) &&
+         !std::holds_alternative<ofd::ClipPopItem>(item);
+}
+
+// How many items of `list` paint.
+std::size_t drawn_count(const DisplayList& list) {
+  return static_cast<std::size_t>(
+      std::count_if(list.items.begin(), list.items.end(), draws_something));
+}
+
+// The `index`-th item of `list` that paints, or nullptr.
+const Item* drawn_at(const DisplayList& list, std::size_t index) {
+  std::size_t seen = 0;
+  for (const Item& item : list.items) {
+    if (!draws_something(item)) {
+      continue;
+    }
+    if (seen == index) {
+      return &item;
+    }
+    ++seen;
+  }
+  return nullptr;
+}
+
 // The `index`-th glyph run of a list, or nullptr so a REQUIRE at the call site reports a layout
 // that produced something else.
 const GlyphRunItem* run_at(const DisplayList& list, std::size_t index) {
-  if (index >= list.items.size()) {
-    return nullptr;
-  }
-  return std::get_if<GlyphRunItem>(&list.items[index]);
+  const Item* item = drawn_at(list, index);
+  return item == nullptr ? nullptr : std::get_if<GlyphRunItem>(item);
 }
 
-// The single glyph run a one-code page produces.
+// The single glyph run a page of one run produces.
 const GlyphRunItem* only_run(const DisplayList& list) {
-  if (list.items.size() != std::size_t{1}) {
+  if (drawn_count(list) != std::size_t{1}) {
     return nullptr;
   }
-  return std::get_if<GlyphRunItem>(&list.items[0]);
+  return run_at(list, 0);
 }
 
 // The `index`-th path of a list, or nullptr -- the same bounds-checked lookup `run_at` gives a run.
 const PathItem* path_at(const DisplayList& list, std::size_t index) {
-  if (index >= list.items.size()) {
-    return nullptr;
-  }
-  return std::get_if<PathItem>(&list.items[index]);
+  const Item* item = drawn_at(list, index);
+  return item == nullptr ? nullptr : std::get_if<PathItem>(item);
 }
 
 // The ramp an item's paint refers to, or nullptr when the index names none: a solid paint carries
@@ -170,10 +199,8 @@ bool clip_pop_at(const DisplayList& list, std::size_t index) {
 
 // The `index`-th image of a list, or nullptr.
 const ImageItem* image_at(const DisplayList& list, std::size_t index) {
-  if (index >= list.items.size()) {
-    return nullptr;
-  }
-  return std::get_if<ImageItem>(&list.items[index]);
+  const Item* item = drawn_at(list, index);
+  return item == nullptr ? nullptr : std::get_if<ImageItem>(item);
 }
 
 }  // namespace
@@ -817,7 +844,7 @@ TEST(resolution_path_without_a_colour_is_stroked_in_the_default_ink) {
       "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#FF0000\"/>"
       "</ofd:Layer>");
 
-  REQUIRE(list.items.size() == std::size_t{3});
+  REQUIRE(drawn_count(list) == std::size_t{3});
 
   const PathItem* bare = path_at(list, 0);
   REQUIRE(bare != nullptr);
@@ -1661,7 +1688,7 @@ TEST(resolution_parses_object_clips) {
   // fills non-zero: an even-odd area keeps its rule only when every area of the clip agrees.
   CHECK(!clip->even_odd);
 
-  const PathItem* path = path_at(list, 1);
+  const PathItem* path = path_at(list, 0);
   REQUIRE(path != nullptr);
   REQUIRE(path->segs.size() == std::size_t{4});
   CHECK_EQ(path->segs[1].x[0], ofd::mm_to_dip(10.722f));
@@ -1709,7 +1736,7 @@ TEST(resolution_a_clip_with_two_areas_is_one_region) {
   // The first area asks for even-odd and the second does not, so the region fills non-zero: an area
   // keeps `Rule="Even-Odd"` only when every area of the clip agrees.
   CHECK(!clip->even_odd);
-  CHECK(path_at(list, 1) != nullptr);
+  CHECK(path_at(list, 0) != nullptr);
   CHECK(clip_pop_at(list, 2));
 }
 
@@ -1751,7 +1778,7 @@ TEST(resolution_parses_object_clips_written_as_path_objects) {
   // The one area writes no `Rule`, so it fills by the non-zero winding rule.
   CHECK(!area->even_odd);
 
-  REQUIRE(path_at(list, 1) != nullptr);
+  REQUIRE(path_at(list, 0) != nullptr);
   CHECK(clip_pop_at(list, 2));
 }
 
@@ -1783,7 +1810,7 @@ TEST(resolution_an_invisible_clip_area_does_not_clip) {
   CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(12.0f));
   CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(2.0f));
   CHECK_EQ(clip->segs[4].kind, ofd::PathSeg::Kind::Close);
-  CHECK(path_at(list, 1) != nullptr);
+  CHECK(path_at(list, 0) != nullptr);
   CHECK(clip_pop_at(list, 2));
 }
 
@@ -1809,7 +1836,7 @@ TEST(resolution_text_clip_without_size_stays_empty) {
   REQUIRE(clip->texts.size() == std::size_t{1});
   CHECK_EQ(clip->texts[0].size_dip, 0.0f);
   CHECK_EQ(clip->texts[0].utf8, std::string("A"));
-  CHECK(path_at(list, 1) != nullptr);
+  CHECK(path_at(list, 0) != nullptr);
   CHECK(clip_pop_at(list, 2));
 }
 
@@ -1831,7 +1858,7 @@ TEST(resolution_parses_a_hollow_text_object) {
       "<ofd:TextCode X=\"0\" Y=\"2\">pen</ofd:TextCode></ofd:TextObject>"
       "</ofd:Layer>");
 
-  REQUIRE(list.items.size() == std::size_t{3});
+  REQUIRE(drawn_count(list) == std::size_t{3});
 
   const GlyphRunItem* hollow = run_at(list, 0);
   REQUIRE(hollow != nullptr);
@@ -1940,7 +1967,7 @@ TEST(resolution_tells_a_written_boundary_from_a_missing_one) {
       "</ofd:Layer>");
 
   // The written-but-empty box drops its unit: the page draws the other two runs.
-  REQUIRE(list.items.size() == std::size_t{2});
+  REQUIRE(drawn_count(list) == std::size_t{2});
 
   const GlyphRunItem* written = run_at(list, 0);
   REQUIRE(written != nullptr);
@@ -1985,7 +2012,7 @@ TEST(resolution_parses_object_boundary) {
   // A Boundary is the origin an object's own coordinates are measured from: the run starts at
   // (36, 30 + 4) mm and the path at (57.5, 97.8) mm. The third object's box cannot be read, so it
   // has no size and shows nothing.
-  REQUIRE(list.items.size() == std::size_t{2});
+  REQUIRE(drawn_count(list) == std::size_t{2});
 
   const GlyphRunItem* text = run_at(list, 0);
   REQUIRE(text != nullptr);
@@ -2010,7 +2037,7 @@ TEST(resolution_parses_image_object) {
   REQUIRE(list.images.size() == std::size_t{2});
   CHECK_EQ(list.images[0].resource_id, std::string("100"));
   CHECK_EQ(list.images[1].resource_id, std::string("101"));
-  REQUIRE(list.items.size() == std::size_t{2});
+  REQUIRE(drawn_count(list) == std::size_t{2});
 
   const ImageItem* placed = image_at(list, 0);
   REQUIRE(placed != nullptr);
@@ -2055,7 +2082,7 @@ TEST(resolution_parses_an_image_mask) {
   REQUIRE(list.images.size() == std::size_t{2});
   CHECK_EQ(list.images[0].resource_id, std::string("301"));
   CHECK_EQ(list.images[1].resource_id, std::string("302"));
-  REQUIRE(list.items.size() == std::size_t{2});
+  REQUIRE(drawn_count(list) == std::size_t{2});
 
   const ImageItem* masked = image_at(list, 0);
   REQUIRE(masked != nullptr);
@@ -2084,7 +2111,7 @@ TEST(resolution_parses_layer_type_and_image_alpha) {
       "<ofd:Layer Type=\"Custom\"><ofd:PathObject ID=\"3\" Data=\"M 2 0 L 3 0\"/></ofd:Layer>"
       "<ofd:Layer Type=\"Background\"><ofd:PathObject ID=\"4\" Data=\"M 3 0 L 4 0\"/></ofd:Layer>");
 
-  REQUIRE(list.items.size() == std::size_t{4});
+  REQUIRE(drawn_count(list) == std::size_t{4});
   // Each path's first point names the layer it came from: background, plain, custom.
   const float marks[] = {3.0f, 1.0f, 2.0f};
   for (std::size_t index = 0; index < 3; ++index) {
@@ -2141,8 +2168,9 @@ TEST(resolution_parses_nested_pageblock_layers) {
       "</ofd:PageBlock>");
 
   // A page-level layer is not clipped; the page block's Boundary brackets its layer's run; the block
-  // with the unreadable Boundary brackets nothing at all.
-  REQUIRE(list.items.size() == std::size_t{5});
+  // with the unreadable Boundary brackets nothing at all, though the image in it carries a box of its
+  // own. Three units paint: the path, the run and the image.
+  REQUIRE(drawn_count(list) == std::size_t{3});
   CHECK(path_at(list, 0) != nullptr);
 
   const ClipItem* clip = clip_at(list, 1);
@@ -2158,13 +2186,13 @@ TEST(resolution_parses_nested_pageblock_layers) {
   CHECK_EQ(clip->segs[3].x[1], ofd::mm_to_dip(206.0f));
   CHECK(clip->segs[4].kind == ofd::PathSeg::Kind::Close);
 
-  const GlyphRunItem* text = run_at(list, 2);
+  const GlyphRunItem* text = run_at(list, 1);
   REQUIRE(text != nullptr);
   CHECK_EQ(text->utf8, std::string("in block"));
   CHECK_EQ(text->size_dip, ofd::mm_to_dip(4.0f));
   CHECK(clip_pop_at(list, 3));
 
-  const ImageItem* image = image_at(list, 4);
+  const ImageItem* image = image_at(list, 2);
   REQUIRE(image != nullptr);
   CHECK_EQ(image->image_index, 0);
   REQUIRE(list.images.size() == std::size_t{1});
@@ -2193,7 +2221,7 @@ TEST(resolution_collects_objects_nested_inside_a_layer_pageblock) {
 
   // One layer, not one per block: a block only groups. Its objects paint in document order, and a
   // block inside a layer clips nothing, so no item here is bracketed.
-  REQUIRE(list.items.size() == std::size_t{5});
+  REQUIRE(drawn_count(list) == std::size_t{5});
 
   const GlyphRunItem* first = run_at(list, 0);
   REQUIRE(first != nullptr);
@@ -2242,7 +2270,7 @@ TEST(resolution_nested_page_block_without_boundary_keeps_the_outer_clip) {
   CHECK_EQ(clip->segs[2].x[1], ofd::mm_to_dip(206.0f));
   CHECK_EQ(clip->segs[3].x[0], ofd::mm_to_dip(5.0f));
   CHECK_EQ(clip->segs[3].x[1], ofd::mm_to_dip(206.0f));
-  CHECK(path_at(list, 1) != nullptr);
+  CHECK(path_at(list, 0) != nullptr);
   CHECK(clip_pop_at(list, 2));
 }
 
@@ -2333,7 +2361,7 @@ TEST(resolution_reads_abbreviated_data_element) {
       "</ofd:PathObject>"
       "</ofd:Layer>");
 
-  REQUIRE(list.items.size() == std::size_t{2});
+  REQUIRE(drawn_count(list) == std::size_t{2});
 
   const PathItem* element = path_at(list, 0);
   REQUIRE(element != nullptr);
@@ -2370,7 +2398,7 @@ TEST(resolution_page_area_with_an_origin_keeps_its_own_size) {
 
   LayoutInput in;
   in.content = &page;
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
   CHECK_EQ(list.width_dip, ofd::mm_to_dip(210.0f));
   CHECK_EQ(list.height_dip, ofd::mm_to_dip(297.0f));
 }
@@ -2397,13 +2425,13 @@ TEST(resolution_page_area_falls_back_to_its_template_then_the_document) {
 
   LayoutInput in;
   in.content = &page;
-  const DisplayList unset = ofd::layout_page(in);
+  const DisplayList unset = test::without_page_clip(ofd::layout_page(in));
   CHECK_EQ(unset.width_dip, 0.0f);
   CHECK_EQ(unset.height_dip, 0.0f);
 
   // The template page's area answers when the page writes none of its own.
   in.templates.push_back(ofd::TemplatePage{&template_page, ofd::PaintOrder::Background});
-  const DisplayList from_template = ofd::layout_page(in);
+  const DisplayList from_template = test::without_page_clip(ofd::layout_page(in));
   CHECK_EQ(from_template.width_dip, ofd::mm_to_dip(120.0f));
   CHECK_EQ(from_template.height_dip, ofd::mm_to_dip(80.0f));
 
@@ -2419,7 +2447,7 @@ TEST(resolution_page_area_falls_back_to_its_template_then_the_document) {
   LayoutInput own_in;
   own_in.content = &own;
   own_in.templates = in.templates;
-  const DisplayList own_list = ofd::layout_page(own_in);
+  const DisplayList own_list = test::without_page_clip(ofd::layout_page(own_in));
   CHECK_EQ(own_list.width_dip, ofd::mm_to_dip(10.0f));
   CHECK_EQ(own_list.height_dip, ofd::mm_to_dip(20.0f));
 
@@ -2430,7 +2458,7 @@ TEST(resolution_page_area_falls_back_to_its_template_then_the_document) {
   LayoutInput document_in;
   document_in.content = &page;
   document_in.page = &info;
-  const DisplayList document_list = ofd::layout_page(document_in);
+  const DisplayList document_list = test::without_page_clip(ofd::layout_page(document_in));
   CHECK_EQ(document_list.width_dip, ofd::mm_to_dip(210.0f));
   CHECK_EQ(document_list.height_dip, ofd::mm_to_dip(297.0f));
 }
@@ -2474,7 +2502,7 @@ TEST(resolution_page_area_comes_from_the_first_template_in_document_order) {
       ofd::TemplatePage{&body_template, ofd::paint_order_of(page.templates[0].z_order)});
   in.templates.push_back(
       ofd::TemplatePage{&background_template, ofd::paint_order_of(page.templates[1].z_order)});
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
   CHECK_EQ(list.width_dip, ofd::mm_to_dip(100.0f));
   CHECK_EQ(list.height_dip, ofd::mm_to_dip(140.0f));
 }
@@ -2517,7 +2545,7 @@ TEST(resolution_an_invisible_composite_and_its_invisible_children_draw_nothing) 
       "</ofd:CompositeObject>"
       "</ofd:Layer>");
 
-  REQUIRE(list.items.size() == std::size_t{1});
+  REQUIRE(drawn_count(list) == std::size_t{1});
   const PathItem* mark = path_at(list, 0);
   REQUIRE(mark != nullptr);
   CHECK_EQ(mark->segs[0].x[0], ofd::mm_to_dip(1.0f));
@@ -2538,9 +2566,9 @@ TEST(resolution_composite_resource_cycle_stays_bounded) {
       "</ofd:Layer>",
       resources);
 
-  REQUIRE(list.items.size() == static_cast<std::size_t>(ofd::kMaxContainerDepth));
+  REQUIRE(drawn_count(list) == static_cast<std::size_t>(ofd::kMaxContainerDepth));
   CHECK_EQ(ofd::kMaxContainerDepth, 64);
-  for (std::size_t index = 0; index < list.items.size(); ++index) {
+  for (std::size_t index = 0; index < drawn_count(list); ++index) {
     CHECK(path_at(list, index) != nullptr);
   }
 }

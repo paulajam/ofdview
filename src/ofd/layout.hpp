@@ -7,9 +7,9 @@
 // transformed origin with its font resolved and its embedded file loaded, each PathObject
 // becomes a path item with its `AbbreviatedData` parsed into segments, each ImageObject a placed
 // destination rectangle whose image file is read out of the package, and a layer that a
-// PageBlock clips is bracketed by a ClipItem/ClipPopItem pair. Colours are packed, dash and
-// stroke lengths converted, and every image resource the page references collected once
-// into DisplayList::images.
+// PageBlock clips is bracketed by a ClipItem/ClipPopItem pair -- as is a unit's own Boundary and
+// the page's own `Area`. Colours are packed, dash and stroke lengths converted, and every image
+// resource the page references collected once into DisplayList::images.
 //
 // Matrices: only object CTMs exist in the model. An OFD 1.x PageBlock carries a Boundary
 // (the clip, modelled as Layer::block_boundary) and a Layer carries no transform at all, so a
@@ -17,8 +17,10 @@
 // translation and uniform scale into its origin and size and leaves only the residual
 // rotation or shear in GlyphRunItem::transform; a path's points stay in the object's own
 // space, so PathItem::transform carries the whole CTM, its translation converted to DIP.
-// An object's Boundary is the translation that places it on the page: a text code's
-// coordinates and a path's points are measured from it. An image is the one object whose
+// An object's Boundary is the translation that places it on the page and the box it is shown
+// in: a text code's coordinates and a path's points are measured from it, and what the unit
+// draws beyond it is cut. A unit that wrote no box is unbounded, and one whose box has no area
+// draws nothing. An image is the one object whose
 // Boundary can also carry its size -- when the CTM's linear part is the identity the
 // picture fills the Boundary -- while a scaled CTM draws the object's unit square instead.
 // See ImageItem for the pair of placements.

@@ -13,6 +13,7 @@
 #include "ofd/display_list.hpp"
 #include "ofd/layout.hpp"
 #include "ofd/schema/page.hpp"
+#include "layout_helpers.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/d2d_factory.hpp"
@@ -374,7 +375,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_one_component_fill_is_gray) {
   const ofd::schema::Page content = ofd::schema::parse_page(root);
   ofd::LayoutInput in;
   in.content = &content;
-  const DisplayList list = ofd::layout_page(in);
+  const DisplayList list = test::without_page_clip(ofd::layout_page(in));
 
   const Bitmap bitmap = render_display_list(list, 1.0f);
   // The path's coordinates are millimetres, so the rectangle is 28 to 255 DIP on both axes.
