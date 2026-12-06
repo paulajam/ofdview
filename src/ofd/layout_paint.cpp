@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "ofd/color.hpp"
@@ -238,13 +239,13 @@ ClipItem clip_item(const BBox& box, const Frame& frame) {
   return clip;
 }
 
-// The clip one area of an `ofd:Clip` describes, in page DIP. 8.4 makes a clip's region the union of
-// its areas: the contours of a path area and the glyph outlines of a text area go into one
-// geometry, which a winding rule fills as their union.
+// The clip one area of an `ofd:Clip` describes, in page DIP. `paint_object` pushes one item per
+// area, so a clip's areas intersect; one item's contours -- a path area's path, or a text area's
+// glyph outlines -- a winding rule fills as their union.
 std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area,
                                                     const Frame& frame) {
   ClipItem clip;
-  bool all_even_odd = true;
+  bool even_odd = true;
   if (const auto* path = std::get_if<schema::PathObject>(&area.content)) {
     std::vector<PathSeg> segs = parse_path_data(path->abbreviated_data);
     if (!segs.empty()) {
@@ -254,7 +255,7 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
       // a 43 mm ellipse written across an 80 mm area into the whole area, which is what a clipped
       // picture looked like next to a reader that draws it as written.
       const Matrix area_ctm = area.ctm.value_or(Matrix{});
-      all_even_odd = all_even_odd && path->rule == schema::FillRule::EvenOdd;
+      even_odd = even_odd && path->rule == schema::FillRule::EvenOdd;
       for (PathSeg seg : segs) {
         // Close carries no coordinates; the other segments carry one point or, for a cubic, its
         // two control points and its end point.
@@ -293,10 +294,9 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
   if (clip.segs.empty() && clip.texts.empty()) {
     return std::nullopt;
   }
-  // The areas of one clip are unioned, and a union of overlapping contours is what a winding rule
-  // fills; even-odd would punch the overlap out. It is kept for the single area that asks for it,
-  // which is the shape a document writes for a ring.
-  clip.even_odd = all_even_odd && clip.texts.empty() && clip.segs.size() > 0;
+  // A union of overlapping contours is what a winding rule fills; even-odd would punch the overlap
+  // out, which is the shape a document writes for a ring, so one path area keeps its own rule.
+  clip.even_odd = even_odd && clip.texts.empty() && clip.segs.size() > 0;
   return clip;
 }
 
