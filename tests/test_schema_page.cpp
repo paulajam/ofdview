@@ -243,6 +243,22 @@ TEST(schema_page_parses_path_object_with_abbreviated_data) {
   CHECK(f.diagnostics.empty());
 }
 
+// A written Boundary says the unit has an area even when its four numbers cannot be read: the
+// schema keeps `has_boundary` set with a zero box, and the layout drops the unit rather than
+// drawing it at the origin. The value it could not read is the one Warning the parse raises.
+TEST(schema_page_reports_a_garbage_boundary_once) {
+  Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) +
+            " ID=\"1\" Boundary=\"garbage\">"
+            "<ofd:AbbreviatedData>M 0 0 L 10 10</ofd:AbbreviatedData></ofd:PathObject>");
+  const ofd::schema::PathObject path = ofd::schema::read_path_object(f.ctx, f.node);
+  CHECK(path.has_boundary);
+  CHECK_EQ(path.boundary.x, 0.0f);
+  CHECK_EQ(path.boundary.y, 0.0f);
+  CHECK_EQ(path.boundary.w, 0.0f);
+  CHECK_EQ(path.boundary.h, 0.0f);
+  CHECK_EQ(f.diagnostics.count(ofd::schema::Diagnostic::Severity::Warning), 1u);
+}
+
 TEST(schema_page_path_reads_the_data_attribute_as_legacy) {
   Fixture f(std::string("<ofd:PathObject ") + std::string(kNs) + " Data=\"M 0 0 L 1 1\"/>");
   const ofd::schema::PathObject path = ofd::schema::read_path_object(f.ctx, f.node);
