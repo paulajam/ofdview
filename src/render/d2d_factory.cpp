@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <string>
 
-#include "render/d2d_renderer.hpp"  // RenderError
+#include "render/render_error.hpp"
 #include "render/system_module.hpp"
 
 namespace ofd::render {

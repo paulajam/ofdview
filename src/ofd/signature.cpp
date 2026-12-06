@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "ofd/package.hpp"
-#include "ofd/numbers.hpp"
 #include "ofd/path.hpp"
 #include "ofd/schema/signature.hpp"
 #include "ofd/xml.hpp"

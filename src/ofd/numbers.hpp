@@ -7,8 +7,8 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
-#include <string_view>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -44,37 +44,6 @@ inline bool parse_int(std::string_view text, int& out) {
   }
   const std::from_chars_result result = std::from_chars(first, last, out);
   return result.ec == std::errc{} && result.ptr == last;
-}
-
-// Whitespace-separated reals, each token read in full and required to be finite: "1 2.5 -3"
-// yields three values, "0.5mm" or "1e999" yields none and clears `out`. An all-or-nothing
-// answer keeps a caller from acting on half a box or half a matrix.
-inline bool parse_real_list(std::string_view text, std::vector<float>& out) {
-  out.clear();
-  std::size_t index = 0;
-  while (index < text.size()) {
-    while (index < text.size() && numbers::is_space(text[index])) {
-      ++index;
-    }
-    if (index >= text.size()) {
-      break;
-    }
-    std::size_t end = index;
-    while (end < text.size() && !numbers::is_space(text[end])) {
-      ++end;
-    }
-    float value = 0.0f;
-    const std::from_chars_result result =
-        std::from_chars(text.data() + index, text.data() + end, value);
-    if (result.ec != std::errc{} || result.ptr != text.data() + end ||
-        !std::isfinite(value)) {
-      out.clear();
-      return false;
-    }
-    out.push_back(value);
-    index = end;
-  }
-  return true;
 }
 
 // The other direction: a list of numbers as the one-line, space-separated text an OFD attribute

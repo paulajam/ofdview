@@ -220,7 +220,6 @@ ClipText clip_text_of(const schema::CT_Text& text) {
   ClipText clip;
   clip.font_id = text.font.value_or("");
   clip.boundary = text.boundary;
-  clip.has_boundary = true;
   clip.size_mm = text.size;
   clip.weight = text.weight;
   clip.italic = text.italic;
@@ -493,10 +492,8 @@ PaintOrder order_of(schema::TemplateOrder order) {
 
 }  // namespace
 
-PageContent page_from_schema(const schema::Page& page, const ResourceSet& resources,
-                             schema::Diagnostics* diagnostics) {
+PageContent page_from_schema(const schema::Page& page, const ResourceSet& resources) {
   PageContent content;
-  (void)diagnostics;
   if (page.area) {
     content.width_mm = page.area->physical_box.w;
     content.height_mm = page.area->physical_box.h;
@@ -536,7 +533,7 @@ PageContent parse_content(pugi::xml_node content_root, const ResourceSet& resour
   } catch (const schema::SchemaError& error) {
     throw ContentError(error.what());
   }
-  return page_from_schema(page, resources, diagnostics);
+  return page_from_schema(page, resources);
 }
 
 void inherit_page_area(PageContent& page, const PageContent& template_page) {

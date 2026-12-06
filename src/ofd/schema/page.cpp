@@ -372,17 +372,6 @@ std::optional<LayerType> layer_type_of(std::string_view text) {
   return std::nullopt;
 }
 
-std::optional<FillRule> fill_rule_of(std::string_view text) {
-  if (ascii_iequals(text, "NonZero")) {
-    return FillRule::NonZero;
-  }
-  // The schema spells it "Even-Odd"; generators write "EvenOdd".
-  if (ascii_iequals(text, "Even-Odd")) {
-    return FillRule::EvenOdd;
-  }
-  return std::nullopt;
-}
-
 std::optional<ReflectMethod> reflect_method_of(std::string_view text) {
   if (ascii_iequals(text, "Normal")) {
     return ReflectMethod::Normal;
@@ -983,35 +972,6 @@ void read_page_objects(const Ctx& ctx, pugi::xml_node parent, std::vector<PageOb
 
 namespace {
 
-// CT_PageArea (表 4).
-CT_PageArea read_page_area(const Ctx& ctx, pugi::xml_node node) {
-  CT_PageArea area;
-  const pugi::xml_node physical = child(ctx, node, "PhysicalBox");
-  if (physical) {
-    if (const std::optional<BBox> box = parse_box_text(
-            ctx, child_ctx(ctx, "PhysicalBox").path, element_text(ctx, physical))) {
-      area.physical_box = *box;
-    }
-  } else {
-    if (ctx.diagnostics != nullptr) {
-      ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
-                           "a page area needs a PhysicalBox");
-    }
-  }
-  if (const pugi::xml_node box = child(ctx, node, "ApplicationBox")) {
-    area.application_box =
-        parse_box_text(ctx, child_ctx(ctx, "ApplicationBox").path, element_text(ctx, box));
-  }
-  if (const pugi::xml_node box = child(ctx, node, "ContentBox")) {
-    area.content_box =
-        parse_box_text(ctx, child_ctx(ctx, "ContentBox").path, element_text(ctx, box));
-  }
-  if (const pugi::xml_node box = child(ctx, node, "BleedBox")) {
-    area.bleed_box = parse_box_text(ctx, child_ctx(ctx, "BleedBox").path, element_text(ctx, box));
-  }
-  return area;
-}
-
 // The layers of a page, in document order. The schema puts them under `Content`, and the documents
 // in the wild also group them in `PageBlock`s -- which is why the walk descends through a block
 // and carries its Boundary as the layer's clip.
@@ -1075,6 +1035,34 @@ bool is_page_root(pugi::xml_node root) {
 }
 
 }  // namespace
+
+// CT_PageArea (表 4): the page's own box, as "x y w h" per box. Document.xsd's `CommonData/PageArea`
+// carries the same type, which is why this parser is shared rather than page-private. A page area
+// with no `PhysicalBox` is an Error: the schema requires it, and the page would otherwise have no
+// size.
+CT_PageArea read_page_area(const Ctx& ctx, pugi::xml_node node) {
+  CT_PageArea area;
+  if (const pugi::xml_node physical = child(ctx, node, "PhysicalBox")) {
+    area.physical_box =
+        parse_box_text(ctx, child_ctx(ctx, "PhysicalBox").path, element_text(ctx, physical))
+            .value_or(BBox{});
+  } else if (ctx.diagnostics != nullptr) {
+    ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
+                         "a page area needs a PhysicalBox");
+  }
+  if (const pugi::xml_node box = child(ctx, node, "ApplicationBox")) {
+    area.application_box =
+        parse_box_text(ctx, child_ctx(ctx, "ApplicationBox").path, element_text(ctx, box));
+  }
+  if (const pugi::xml_node box = child(ctx, node, "ContentBox")) {
+    area.content_box =
+        parse_box_text(ctx, child_ctx(ctx, "ContentBox").path, element_text(ctx, box));
+  }
+  if (const pugi::xml_node box = child(ctx, node, "BleedBox")) {
+    area.bleed_box = parse_box_text(ctx, child_ctx(ctx, "BleedBox").path, element_text(ctx, box));
+  }
+  return area;
+}
 
 Page parse_page(const Ctx& ctx, pugi::xml_node root) {
   if (!is_page_root(root)) {

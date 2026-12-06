@@ -14,7 +14,6 @@
 #include <cstddef>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,12 +38,6 @@ inline constexpr std::string_view kOfdNsLegacy = "http://www.ofdspec.org";
 // without a trailing slash (both spellings are in the wild). An element with no namespace is
 // not OFD.
 bool is_ofd_namespace(std::string_view ns) noexcept;
-
-// Error type of this layer. Nothing here throws it: load() reports a rejected
-// document through its result and message, so callers get a single error channel.
-struct ParseError : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
 
 // Parses `bytes` as UTF-8 XML into `out`. Bytes are always decoded as UTF-8, so a
 // declaration naming any other encoding is rejected instead of being decoded into

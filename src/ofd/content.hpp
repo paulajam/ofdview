@@ -63,7 +63,6 @@ struct GlyphMap {
 struct ClipText {
   std::string font_id;
   BBox boundary;
-  bool has_boundary{false};
   float size_mm{3.5f};
   int weight{400};
   bool italic{false};
@@ -228,8 +227,8 @@ struct ImageObject {
 // and `Clips`, whose content is the other objects it holds. The standard puts that content in a
 // vector-image resource the `ResourceID` names and gives the object no children of its own; the
 // documents that carry composites in practice -- both samples here, and what generators write --
-// write the objects inline instead, so that is the form read here. A composite that only names a
-// `ResourceID` draws nothing yet.
+// write the objects inline instead. Both forms are read: `content.cpp` takes the inline children
+// when there are any, and otherwise follows the `ResourceID` into the resource tables.
 //
 // The children's coordinates are the composite's own: an object at (0, 0) inside a composite whose
 // Boundary starts at (41, 47) lands at (41, 47) on the page, and the composite's CTM turns the
@@ -310,9 +309,10 @@ PageContent parse_content(pugi::xml_node content_root, const ResourceSet& resour
                           schema::Diagnostics* diagnostics = nullptr);
 
 // The page tree as the layout input, without the XML in between: the seam a test or a caller
-// that already has the schema model uses. `parse_content` is the two-line wrapper over it.
-PageContent page_from_schema(const schema::Page& page, const ResourceSet& resources,
-                             schema::Diagnostics* diagnostics = nullptr);
+// that already has the schema model uses. `parse_content` is the two-line wrapper over it. The
+// diagnostics sink belongs to `schema::parse_page`, which runs before this call, so this resolver
+// has none to write to.
+PageContent page_from_schema(const schema::Page& page, const ResourceSet& resources);
 
 // 表 12: a page that writes no `Area` of its own uses its template page's, and only when the
 // template writes none either does the document's PageArea answer. `template_page`'s area is

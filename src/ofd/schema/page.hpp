@@ -325,7 +325,11 @@ struct CT_PageBlock {
 };
 
 // The `ofd:PageBlock` element. `boundary` is a compatibility spelling: CT_PageBlock has no such
-// attribute (表 16), and some generators clip a group by writing one anyway.
+// attribute (表 16), and some generators clip a group by writing one anyway. A block met inside a
+// layer's object list only groups -- its objects are flattened into the layer and the block clips
+// nothing -- so this field is carried for the model's sake, not read by the resolver; a block that
+// wraps layers is `collect_layers`' case, and its Boundary becomes each layer's
+// `Layer::block_boundary` instead.
 struct PageBlock : CT_PageBlock {
   std::optional<std::string> id;
   std::optional<BBox> boundary;
@@ -379,7 +383,7 @@ struct CT_Layer : CT_PageBlock {
 
 struct Layer : CT_Layer {
   std::optional<std::string> id;
-  // A compatibility clip: a layer nested in a `PageBlock` that writes a Balance inherits it. The
+  // A compatibility clip: a layer nested in a `PageBlock` that writes a Boundary inherits it. The
   // schema's page-block has no Boundary; documents still write one, and the objects under it are
   // drawn clipped to it.
   std::optional<BBox> block_boundary;
@@ -403,6 +407,10 @@ struct Page {
 // One CT_Color element. `depth` bounds the pattern-in-colour cycle: a colour may carry a pattern,
 // whose cell content is page objects, which carry colours again.
 CT_Color read_color(const Ctx& ctx, pugi::xml_node element, int depth = 0);
+
+// CT_PageArea (表 4). Page.xsd's `Page/Area` and Document.xsd's `CommonData/PageArea` share the
+// type, so both parse it through this one function.
+CT_PageArea read_page_area(const Ctx& ctx, pugi::xml_node node);
 
 // An object's `FillColor`/`StrokeColor`/`Color`: the child element when the document writes one,
 // else the same-named attribute, which real generators write (`FillColor="156 82 35"`) and which

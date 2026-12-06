@@ -1,15 +1,9 @@
 #include "ofd/package.hpp"
 
-#include "ofd/numbers.hpp"
-
-#include <cctype>
-#include <charconv>
-#include <cmath>
 #include <fstream>
 #include <map>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -23,12 +17,6 @@ namespace {
 
 using detail::package_path;
 using detail::parent_dir;
-
-// Parses a whitespace-separated list of finite numbers; false -- with `out` left empty -- when a
-// token is not a number. std::from_chars reads the same way in every locale, unlike std::strtof,
-// which reads the decimal separator of the host's C locale: a host that set LC_ALL to a
-// comma-decimal locale would read "210.5" as 210 and leave the rest of the box unread. It also
-// accepts the "nan" and "inf" spellings, which are not lengths, so they are refused here.
 
 // Entry names of every `CommonData` resource reference, in document order: an entry's name is
 // relative to its BaseLoc, which is itself relative to the document directory. A reference with no

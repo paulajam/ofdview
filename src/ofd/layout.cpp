@@ -73,20 +73,6 @@ float transform_y(const Matrix& m, float x, float y) { return m.b * x + m.d * y 
 // to nothing, which is what such a matrix means.
 float ctm_scale(const Matrix& m) { return std::sqrt(std::abs(m.a * m.d - m.b * m.c)); }
 
-// The object's CTM as the renderer applies it to geometry that is already in DIP: the
-// linear part is unchanged, because the uniform millimetre-to-DIP scale cancels out of it,
-// and the translation is converted like every other coordinate. Identity when the object
-// carries no CTM.
-void write_transform(const std::optional<Matrix>& ctm, float out[6]) {
-  const Matrix m = ctm.value_or(Matrix{});
-  out[0] = m.a;
-  out[1] = m.b;
-  out[2] = m.c;
-  out[3] = m.d;
-  out[4] = mm_to_dip(m.e);
-  out[5] = mm_to_dip(m.f);
-}
-
 // The part of the object's CTM that a text run's origin and size do not already express:
 // dividing the linear part by the uniform scale the size was scaled by leaves the rotation
 // or shear, and the identity when the CTM only translates and scales.
@@ -854,7 +840,9 @@ std::optional<ClipItem> clip_area_item(const ClipArea& area, const Frame& frame,
     TextObject object;
     object.font_id = text.font_id;
     object.boundary = text.boundary;
-    object.has_boundary = text.has_boundary;
+    // A clip area's text always states its region: the glyphs are the region, and a box of no size
+    // has no glyphs to contribute -- the same rule the painted text follows.
+    object.has_boundary = true;
     object.size_mm = text.size_mm;
     object.weight = text.weight;
     object.italic = text.italic;

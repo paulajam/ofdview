@@ -13,30 +13,6 @@ namespace {
 
 bool is_element(const pugi::xml_node node) { return node.type() == pugi::node_element; }
 
-CT_PageArea read_page_area(const Ctx& ctx, pugi::xml_node node) {
-  CT_PageArea area;
-  if (const pugi::xml_node physical = child(ctx, node, "PhysicalBox")) {
-    area.physical_box = parse_box_text(ctx, child_ctx(ctx, "PhysicalBox").path,
-                                      element_text(ctx, physical))
-                            .value_or(BBox{});
-  } else if (ctx.diagnostics != nullptr) {
-    ctx.diagnostics->add(Diagnostic::Severity::Error, ctx.path,
-                         "a page area needs a PhysicalBox");
-  }
-  if (const pugi::xml_node box = child(ctx, node, "ApplicationBox")) {
-    area.application_box =
-        parse_box_text(ctx, child_ctx(ctx, "ApplicationBox").path, element_text(ctx, box));
-  }
-  if (const pugi::xml_node box = child(ctx, node, "ContentBox")) {
-    area.content_box =
-        parse_box_text(ctx, child_ctx(ctx, "ContentBox").path, element_text(ctx, box));
-  }
-  if (const pugi::xml_node box = child(ctx, node, "BleedBox")) {
-    area.bleed_box = parse_box_text(ctx, child_ctx(ctx, "BleedBox").path, element_text(ctx, box));
-  }
-  return area;
-}
-
 std::optional<bool> read_bool_element(const Ctx& ctx, pugi::xml_node parent,
                                       std::string_view local) {
   const pugi::xml_node node = child(ctx, parent, local);
