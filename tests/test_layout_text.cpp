@@ -239,18 +239,21 @@ TEST(layout_text_ctm_scales_advances) {
   CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(1.5f));
 }
 
-TEST(layout_text_missing_deltax_yields_empty_advances) {
+TEST(layout_text_missing_deltax_advances_nothing) {
+  // 表 46 gives `DeltaX` no default: a character the document wrote no advance for does not move
+  // the pen, so the run carries one explicit zero per character rather than a measurement.
   const DisplayList list = layout_text(text_object({code("Hi", 0.0f, 0.0f)}));
 
   const GlyphRunItem* run = only_run(list);
   REQUIRE(run != nullptr);
-  CHECK(run->advances_dip.empty());
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(run->advances_dip[0], 0.0f);
+  CHECK_EQ(run->advances_dip[1], 0.0f);
 }
 
-TEST(layout_text_short_deltax_padded) {
-  // Three characters, one advance: the rest are marked unknown -- a value no rasteriser can draw
-  // -- so the font measures them. The length is the character count, not the six bytes these
-  // three letters occupy.
+TEST(layout_text_short_deltax_zeroes_the_rest) {
+  // Three characters, one advance: the two the list does not reach do not move. The length is the
+  // character count, not the six bytes these three letters occupy.
   ofd::schema::CT_TextCode text_code = code(kTwoByteChars, 0.0f, 0.0f);
   text_code.delta_x = std::vector<float>{2.0f};
   const DisplayList list = layout_text(text_object({text_code}));
@@ -259,8 +262,8 @@ TEST(layout_text_short_deltax_padded) {
   REQUIRE(run != nullptr);
   REQUIRE(run->advances_dip.size() == std::size_t{3});
   CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(2.0f));
-  CHECK(!std::isfinite(run->advances_dip[1]));
-  CHECK(!std::isfinite(run->advances_dip[2]));
+  CHECK_EQ(run->advances_dip[1], 0.0f);
+  CHECK_EQ(run->advances_dip[2], 0.0f);
 }
 
 TEST(layout_text_a_written_zero_advance_stays_zero) {
@@ -497,13 +500,13 @@ TEST(layout_vertical_label_does_not_advance) {
   REQUIRE(run->offsets_y_dip.size() == std::size_t{3});
   CHECK_EQ(run->offsets_y_dip[2], ofd::mm_to_dip(12.7f));
 
-  // A horizontal run keeps the font-metric reading of a zero advance.
+  // A horizontal run writes the same explicit advances: zero is the document's own value here.
   ofd::schema::CT_TextCode horizontal = code("Hi");
   horizontal.delta_x = std::vector<float>{2.0f};
   const DisplayList horizontal_list = layout_text(text_object({horizontal}));
   const GlyphRunItem* horizontal_run = only_run(horizontal_list);
   REQUIRE(horizontal_run != nullptr);
-  CHECK(!horizontal_run->advances_are_absolute);
+  CHECK(horizontal_run->advances_are_absolute);
 }
 
 TEST(layout_background_template_paints_first) {
@@ -543,6 +546,6 @@ TEST(layout_keeps_the_spaces_a_text_code_is_written_with) {
   CHECK_EQ(run->advances_dip[0], ofd::mm_to_dip(0.3f));
   CHECK_EQ(run->advances_dip[1], ofd::mm_to_dip(0.6f));
   CHECK_EQ(run->advances_dip[2], ofd::mm_to_dip(0.2f));
-  // The fourth character has no written advance: the font measures it.
-  CHECK(!std::isfinite(run->advances_dip[3]));
+  // The fourth character has no written advance, and therefore does not move.
+  CHECK_EQ(run->advances_dip[3], 0.0f);
 }

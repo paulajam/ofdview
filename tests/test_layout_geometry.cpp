@@ -720,9 +720,11 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
   CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
 }
 
-// A vertical label: `ReadDirection="90"` puts one character per row down the page, a size apart,
-// and none of them advances to the right. The row offsets are what the font provider folds into
-// per-glyph offsets, so the run stays a single item.
+// A vertical label: `ReadDirection="90"` reads a column downwards, and 表 46's `DeltaY` is what
+// says how far each row sits below the one before it. The offsets are what the font provider folds
+// into per-glyph offsets, so the run stays a single item; the `ReadDirection` itself adds no step --
+// a code that writes no `DeltaY` is not one character a row, it is every character where the code
+// put it.
 TEST(layout_vertical_text_stacks_one_character_per_row) {
   TextObject text = test::text_of();
   text.font = "10";
@@ -733,6 +735,7 @@ TEST(layout_vertical_text_stacks_one_character_per_row) {
   code.text = "竖排文字";
   code.x = 0.0f;
   code.y = 3.1f;
+  code.delta_y = std::vector<float>{3.6f, 3.6f, 3.6f};
   text.codes.push_back(code);
 
   const DisplayList list = layout_objects({text});
@@ -741,7 +744,7 @@ TEST(layout_vertical_text_stacks_one_character_per_row) {
   REQUIRE(run != nullptr);
   REQUIRE(run->offsets_y_dip.size() == std::size_t{4});
   REQUIRE(run->advances_dip.size() == std::size_t{4});
-  // One row per character, a size apart, and no sideways advance at all.
+  // One row per character, the `DeltaY` apart, and no sideways advance at all.
   const float size = ofd::mm_to_dip(3.6f);
   for (std::size_t i = 0; i < 4; ++i) {
     CHECK(near(run->offsets_y_dip[i], size * static_cast<float>(i)));
@@ -753,8 +756,28 @@ TEST(layout_vertical_text_stacks_one_character_per_row) {
   CHECK(near(run->origin_y, ofd::mm_to_dip(80.0f + 3.1f)));
 }
 
-// `ReadDirection="270"` is 表 47's other vertical direction: one character a row, a size apart,
-// but each row sits above the one before it, so the column reads from the bottom up.
+// The same code without `DeltaY`: no row is written, so none is made up. Every character stays on
+// the code's own baseline and the run advances nowhere.
+TEST(layout_vertical_text_without_deltay_keeps_one_baseline) {
+  TextObject text = test::text_of();
+  text.font = "10";
+  text.size = 3.6f;
+  text.read_direction = 90;
+  text.codes.push_back(ofd::schema::CT_TextCode{"\xE7\xAB\x96\xE6\x8E\x92", 0.0f, 3.1f});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  CHECK(run->offsets_y_dip.empty());
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(run->advances_dip[0], 0.0f);
+  CHECK_EQ(run->advances_dip[1], 0.0f);
+}
+
+// `ReadDirection="270"` is 表 47's other vertical direction: a column read upwards, which the
+// document writes as negative `DeltaY`. The `ReadDirection` does not flip the sign for it -- the
+// list is the step, as written.
 TEST(layout_vertical_text_read_upwards_stacks_rows_up) {
   TextObject text = test::text_of();
   text.font = "10";
@@ -765,6 +788,7 @@ TEST(layout_vertical_text_read_upwards_stacks_rows_up) {
   code.text = "竖排文字";
   code.x = 0.0f;
   code.y = 30.0f;
+  code.delta_y = std::vector<float>{-3.6f, -3.6f, -3.6f};
   text.codes.push_back(code);
 
   const DisplayList list = layout_objects({text});
@@ -780,9 +804,32 @@ TEST(layout_vertical_text_read_upwards_stacks_rows_up) {
 }
 
 // `ReadDirection="180"`: right to left. The glyphs stay upright and the run keeps its baseline;
-// what changes is that the pen walks leftwards, which is what the document's own DeltaX says when
-// it writes one and what the em supplies when it leaves the advances to the reader.
+// what the direction does is order the document's own `DeltaX` -- it does not turn the numbers
+// around and it does not supply a step of its own. A code that writes advances walks them; one
+// that writes none stands still.
 TEST(layout_read_direction_180_advances_leftwards) {
+  TextObject text = test::text_of();
+  text.font = "10";
+  text.size = 3.6f;
+  text.read_direction = 180;
+  // A right-to-left label writes its advances as negatives, the way the pen has to walk.
+  text.codes.push_back(
+      ofd::schema::CT_TextCode{"\xE5\x8F\xB3\xE5\x90\x91", 30.0f, 3.1f,
+                               std::vector<float>{-1.5f, -1.5f}, std::nullopt});
+
+  const DisplayList list = layout_objects({text});
+  REQUIRE(list.items.size() == std::size_t{1});
+  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
+  REQUIRE(run != nullptr);
+  REQUIRE(run->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(run->advances_dip[0], -ofd::mm_to_dip(1.5f));
+  CHECK_EQ(run->advances_dip[1], -ofd::mm_to_dip(1.5f));
+  CHECK(run->advances_are_absolute);
+  CHECK_EQ(run->offsets_y_dip.size(), std::size_t{0});
+}
+
+// The same label without `DeltaX`: nothing is negated and nothing is stepped in.
+TEST(layout_read_direction_180_without_deltax_stands_still) {
   TextObject text = test::text_of();
   text.font = "10";
   text.size = 3.6f;
@@ -794,13 +841,9 @@ TEST(layout_read_direction_180_advances_leftwards) {
   const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
   REQUIRE(run != nullptr);
   REQUIRE(run->advances_dip.size() == std::size_t{2});
-  const float size = ofd::mm_to_dip(3.6f);
-  CHECK_EQ(run->advances_dip[0], -size);
-  CHECK_EQ(run->advances_dip[1], -size);
-  CHECK(run->advances_are_absolute);
-  CHECK_EQ(run->offsets_y_dip.size(), std::size_t{0});
+  CHECK_EQ(run->advances_dip[0], 0.0f);
+  CHECK_EQ(run->advances_dip[1], 0.0f);
 }
-
 // `CharDirection="90"` turns each character on its row, a quarter clockwise: its top faces the
 // right. A run carries one transform for all of its glyphs, so each turned character is a run of
 // its own, placed where its row put it.
@@ -815,6 +858,7 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
   code.text = "竖排文字";
   code.x = 0.0f;
   code.y = 3.1f;
+  code.delta_y = std::vector<float>{3.6f, 3.6f, 3.6f};
   text.codes.push_back(code);
 
   const DisplayList list = layout_objects({text});
@@ -824,6 +868,7 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
     const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[i]);
     REQUIRE(run != nullptr);
     CHECK_EQ(run->offsets_y_dip.size(), std::size_t{0});
+    // The character is placed by its origin, so the run it was cut into carries no advance.
     CHECK_EQ(run->advances_dip.size(), std::size_t{0});
     // One character each, on its own row, at the same column.
     CHECK_EQ(run->utf8.size(), std::size_t{3});  // one CJK character is three UTF-8 bytes
@@ -839,22 +884,24 @@ TEST(layout_char_direction_turns_each_character_on_its_row) {
   }
 }
 
-// A run that carries `CharDirection` and neither `DeltaX` nor `DeltaY`: where each character starts
-// is the face's business, so the layout cannot split it into one run per character. The run keeps
-// its advances unmeasured and carries the turn instead, for the renderer to apply glyph by glyph.
-TEST(layout_char_direction_turns_a_run_whose_advances_are_measured) {
+// A run whose advances the document did write is placed on them: each turned character is a run of
+// its own, starting where its own advance puts it.
+TEST(layout_char_direction_places_each_character_on_its_advance) {
   TextObject text = text_object("ABCD", 0.0f, 0.0f);
   text.char_direction = 90;
+  text.codes.front().delta_x = std::vector<float>{2.0f, 2.0f, 2.0f, 2.0f};
 
   const DisplayList list = layout_objects({text});
-  REQUIRE(list.items.size() == std::size_t{1});
-  const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[0]);
-  REQUIRE(run != nullptr);
-  CHECK_EQ(run->utf8, std::string("ABCD"));
-  CHECK_EQ(run->turn, 90);
-  CHECK(run->advances_dip.empty());
-  CHECK(run->offsets_y_dip.empty());
-  CHECK(!run->sideways);
+  REQUIRE(list.items.size() == std::size_t{4});
+  for (std::size_t index = 0; index < 4; ++index) {
+    const GlyphRunItem* run = std::get_if<GlyphRunItem>(&list.items[index]);
+    REQUIRE(run != nullptr);
+    CHECK_EQ(run->utf8.size(), std::size_t{1});
+    CHECK(run->sideways);
+    CHECK(near(run->origin_x, ofd::mm_to_dip(2.0f) * static_cast<float>(index)));
+    CHECK(near(run->origin_y, 0.0f));
+    CHECK_EQ(run->turn, 0);
+  }
 }
 
 TEST(layout_hollow_text_carries_its_pen_through) {

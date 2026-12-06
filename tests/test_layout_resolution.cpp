@@ -223,7 +223,11 @@ TEST(resolution_parses_text_object) {
   CHECK_EQ(bare->utf8, std::string("bare"));
   CHECK_EQ(bare->origin_x, 0.0f);
   CHECK_EQ(bare->origin_y, 0.0f);
-  CHECK(bare->advances_dip.empty());
+  // 表 46 gives `DeltaX` no default: four characters, four written advances, none of them
+  // written here.
+  REQUIRE(bare->advances_dip.size() == std::size_t{4});
+  CHECK_EQ(bare->advances_dip[0], 0.0f);
+  CHECK_EQ(bare->advances_dip[3], 0.0f);
 }
 
 // 表 46's `DeltaX` is one advance per character. One unusable entry drops the whole list: keeping
@@ -248,7 +252,8 @@ TEST(resolution_text_deltax_list_parsed) {
 
   const GlyphRunItem* broken = run_at(list, 1);
   REQUIRE(broken != nullptr);
-  CHECK(broken->advances_dip.empty());
+  REQUIRE(broken->advances_dip.size() == std::size_t{3});
+  CHECK_EQ(broken->advances_dip[1], 0.0f);
 }
 
 TEST(resolution_parses_multiple_textcodes) {
@@ -274,12 +279,11 @@ TEST(resolution_parses_multiple_textcodes) {
   CHECK_EQ(first->utf8, std::string("one"));
   CHECK_EQ(first->origin_x, ofd::mm_to_dip(1.0f));
   CHECK_EQ(first->origin_y, ofd::mm_to_dip(5.0f));
-  // One written advance for three characters: the rest are left to font metrics, which the
-  // non-finite value marks.
+  // One written advance for three characters: the other two do not move the pen.
   REQUIRE(first->advances_dip.size() == std::size_t{3});
   CHECK_EQ(first->advances_dip[0], ofd::mm_to_dip(2.0f));
-  CHECK(!std::isfinite(first->advances_dip[1]));
-  CHECK(!std::isfinite(first->advances_dip[2]));
+  CHECK_EQ(first->advances_dip[1], 0.0f);
+  CHECK_EQ(first->advances_dip[2], 0.0f);
 
   CHECK_EQ(second->utf8, std::string("two"));
   CHECK_EQ(second->origin_x, ofd::mm_to_dip(9.0f));
@@ -287,12 +291,13 @@ TEST(resolution_parses_multiple_textcodes) {
   REQUIRE(second->advances_dip.size() == std::size_t{3});
   CHECK_EQ(second->advances_dip[0], ofd::mm_to_dip(3.0f));
   CHECK_EQ(second->advances_dip[1], ofd::mm_to_dip(4.0f));
-  CHECK(!std::isfinite(second->advances_dip[2]));
+  CHECK_EQ(second->advances_dip[2], 0.0f);
 
   // The second object keeps its own single code: codes never leak across objects.
   CHECK_EQ(third->utf8, std::string("three"));
   CHECK_EQ(third->origin_x, ofd::mm_to_dip(7.0f));
-  CHECK(third->advances_dip.empty());
+  REQUIRE(third->advances_dip.size() == std::size_t{5});
+  CHECK_EQ(third->advances_dip[0], 0.0f);
 }
 
 // 表 46: "当 X 不出现，则采用上一个 TextCode 的 X 值", and the same for Y. A block of text is written
@@ -367,7 +372,8 @@ TEST(resolution_expands_run_length_deltas) {
   for (std::size_t index = 1; index < 3; ++index) {
     const GlyphRunItem* broken = run_at(list, index);
     REQUIRE(broken != nullptr);
-    CHECK(broken->advances_dip.empty());
+    REQUIRE(broken->advances_dip.size() == std::size_t{2});
+    CHECK_EQ(broken->advances_dip[0], 0.0f);
   }
   const GlyphRunItem* tall = run_at(list, 3);
   REQUIRE(tall != nullptr);
@@ -414,16 +420,17 @@ TEST(resolution_keeps_the_spaces_around_a_text_code) {
   CHECK_EQ(run->utf8, std::string(" AI "));
 }
 
-// 表 47: 阅读方向 is the clockwise angle 0/90/180/270 -- 90 竖排向下, 180 从右往左, 270 从下往上.
-// The common generators also write `1` for the 90 case, which is read as what it plainly means. On
-// the run, 90 and 270 give the characters rows instead of advances, 180 walks the pen leftwards,
-// and `CharDirection` turns each character on its own row.
+// 表 47: 阅读方向 is 0/90/180/270 -- 90 竖排向下, 180 从右往左, 270 从下往上. It orders the deltas a
+// document writes; a code that writes none has no step to apply, so every character sits on the
+// code's own origin and nothing is stepped in from the size. `CharDirection` is not an offset but
+// a turn, so it still applies: each character is laid on its side where it stands.
 TEST(resolution_parses_read_and_char_direction) {
   const DisplayList list = layout_written(
       "<ofd:Layer>"
       "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\">"
       "<ofd:TextCode X=\"0\" Y=\"3.1\">竖排文字</ofd:TextCode></ofd:TextObject>"
-      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"1\" CharDirection=\"90\">"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\" "
+      "CharDirection=\"90\">"
       "<ofd:TextCode X=\"0\" Y=\"3.1\">竖排文字</ofd:TextCode></ofd:TextObject>"
       "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\" ReadDirection=\"180\">"
       "<ofd:TextCode X=\"30\" Y=\"3.1\">向右往左</ofd:TextCode></ofd:TextObject>"
@@ -433,71 +440,132 @@ TEST(resolution_parses_read_and_char_direction) {
       "<ofd:TextCode X=\"0\" Y=\"3.1\">横向文字</ofd:TextCode></ofd:TextObject>"
       "</ofd:Layer>");
 
-  // The first object is one run of four characters; the second turns each character on its own
-  // row, so it is four runs of one.
+  // Four upright runs of four characters, and four more of one character each for the turned
+  // object: eight items, none of them carrying a row or an advance the document did not write.
   REQUIRE(list.items.size() == std::size_t{8});
 
-  // ReadDirection 90 with no CharDirection: the characters keep their upright faces and sit one
-  // size below the last, and the run does not march to the right.
   const GlyphRunItem* degrees = run_at(list, 0);
   REQUIRE(degrees != nullptr);
   CHECK_EQ(degrees->utf8, std::string("竖排文字"));
   CHECK(!degrees->sideways);
   CHECK_EQ(degrees->turn, 0);
-  REQUIRE(degrees->offsets_y_dip.size() == std::size_t{4});
-  CHECK_EQ(degrees->offsets_y_dip[0], 0.0f);
-  CHECK(near(degrees->offsets_y_dip[1], ofd::mm_to_dip(3.6f)));
-  CHECK(near(degrees->offsets_y_dip[2], ofd::mm_to_dip(7.2f)));
-  CHECK(near(degrees->offsets_y_dip[3], ofd::mm_to_dip(10.8f)));
+  CHECK(degrees->offsets_y_dip.empty());
   REQUIRE(degrees->advances_dip.size() == std::size_t{4});
   CHECK(degrees->advances_are_absolute);
-  CHECK_EQ(degrees->advances_dip[0], 0.0f);
-  CHECK_EQ(degrees->advances_dip[3], 0.0f);
+  for (const float advance : degrees->advances_dip) {
+    CHECK_EQ(advance, 0.0f);
+  }
 
-  // ReadDirection `1` is the same 90, and CharDirection 90 lays each character on its side.
+  // CharDirection 90 lays each character on its side, where its code put it: with no `DeltaY` the
+  // four characters share one origin rather than a row apiece.
   for (std::size_t index = 1; index < 5; ++index) {
     const GlyphRunItem* sideways = run_at(list, index);
     REQUIRE(sideways != nullptr);
     CHECK(sideways->sideways);
-    CHECK_EQ(sideways->advances_dip.size(), std::size_t{0});
-    REQUIRE(sideways->offsets_y_dip.empty());
+    CHECK(sideways->offsets_y_dip.empty());
     CHECK(near(sideways->origin_x, ofd::mm_to_dip(0.0f)));
-    CHECK(near(sideways->origin_y, ofd::mm_to_dip(3.1f) +
-                                       ofd::mm_to_dip(3.6f) * static_cast<float>(index - 1)));
+    CHECK(near(sideways->origin_y, ofd::mm_to_dip(3.1f)));
   }
 
-  // ReadDirection 180 walks the pen leftwards by one em per character.
+  // 180 reads right to left, but it does not turn the document's `DeltaX` around: with none
+  // written, the pen stands still.
   const GlyphRunItem* right_to_left = run_at(list, 5);
   REQUIRE(right_to_left != nullptr);
   REQUIRE(right_to_left->advances_dip.size() == std::size_t{4});
-  CHECK(right_to_left->advances_are_absolute);
   for (const float advance : right_to_left->advances_dip) {
-    CHECK(near(advance, -ofd::mm_to_dip(3.6f)));
+    CHECK_EQ(advance, 0.0f);
   }
   CHECK(!right_to_left->sideways);
-  CHECK_EQ(right_to_left->turn, 0);
   CHECK_EQ(right_to_left->origin_x, ofd::mm_to_dip(30.0f));
 
-  // ReadDirection 270 is a column read upwards: the rows step the other way.
+  // 270 is a column read upwards: again, the rows are the ones the document writes.
   const GlyphRunItem* bottom_to_top = run_at(list, 6);
   REQUIRE(bottom_to_top != nullptr);
-  REQUIRE(bottom_to_top->offsets_y_dip.size() == std::size_t{4});
-  CHECK(near(bottom_to_top->offsets_y_dip[1], -ofd::mm_to_dip(3.6f)));
-  CHECK(near(bottom_to_top->offsets_y_dip[3], -ofd::mm_to_dip(10.8f)));
+  CHECK(bottom_to_top->offsets_y_dip.empty());
   REQUIRE(bottom_to_top->advances_dip.size() == std::size_t{4});
-  CHECK(bottom_to_top->advances_are_absolute);
+  CHECK_EQ(bottom_to_top->advances_dip[0], 0.0f);
   CHECK(!bottom_to_top->sideways);
   CHECK_EQ(bottom_to_top->origin_y, ofd::mm_to_dip(30.0f));
 
-  // Neither direction: horizontal text, whose advances the font measures.
+  // Neither direction: horizontal text with no deltas, and therefore no advance either.
   const GlyphRunItem* horizontal = run_at(list, 7);
   REQUIRE(horizontal != nullptr);
   CHECK_EQ(horizontal->utf8, std::string("横向文字"));
   CHECK(!horizontal->sideways);
   CHECK_EQ(horizontal->turn, 0);
-  CHECK(!horizontal->advances_are_absolute);
-  CHECK(horizontal->advances_dip.empty());
+  REQUIRE(horizontal->advances_dip.size() == std::size_t{4});
+  CHECK_EQ(horizontal->advances_dip[3], 0.0f);
   CHECK(horizontal->offsets_y_dip.empty());
+}
+
+// 表 46 gives `DeltaX`/`DeltaY` no default: a character the document wrote no advance for does
+// not move the pen, and one it wrote no row for stays on the code's own baseline. Nothing is filled
+// in from the face's metrics or from the object's `Size` -- the run carries an explicit advance for
+// every character, and the ones the document left out are zero.
+TEST(resolution_text_without_deltas_makes_no_offsets) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\">abc</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\">abc</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\" ReadDirection=\"180\">"
+      "<ofd:TextCode X=\"30\" Y=\"3.1\">abc</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  for (std::size_t index = 0; index < 3; ++index) {
+    const GlyphRunItem* run = run_at(list, index);
+    REQUIRE(run != nullptr);
+    REQUIRE(run->advances_dip.size() == std::size_t{3});
+    CHECK_EQ(run->advances_dip[0], 0.0f);
+    CHECK_EQ(run->advances_dip[1], 0.0f);
+    CHECK_EQ(run->advances_dip[2], 0.0f);
+    CHECK(run->offsets_y_dip.empty());
+  }
+}
+
+// What the document does write is used as written: a `ReadDirection` does not negate a `DeltaX`,
+// a `DeltaY` list is the per-character row step, and a list shorter than the text leaves the
+// characters after it where they are.
+TEST(resolution_written_deltas_are_used_as_written) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // Right-to-left text whose own DeltaX walks rightwards: the document's numbers stand.
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3.6\" ReadDirection=\"180\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\" DeltaX=\"2 1\">ab</ofd:TextCode></ofd:TextObject>"
+      // A column: its rows are the DeltaY the document wrote, four millimetres apart.
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3.6\" ReadDirection=\"90\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\" DeltaY=\"4 4\">abc</ofd:TextCode></ofd:TextObject>"
+      // A short DeltaX: the characters it does not reach do not move.
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3.6\">"
+      "<ofd:TextCode X=\"0\" Y=\"3.1\" DeltaX=\"2\">abc</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  const GlyphRunItem* right_to_left = run_at(list, 0);
+  REQUIRE(right_to_left != nullptr);
+  REQUIRE(right_to_left->advances_dip.size() == std::size_t{2});
+  CHECK_EQ(right_to_left->advances_dip[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(right_to_left->advances_dip[1], ofd::mm_to_dip(1.0f));
+
+  const GlyphRunItem* column = run_at(list, 1);
+  REQUIRE(column != nullptr);
+  REQUIRE(column->offsets_y_dip.size() == std::size_t{3});
+  CHECK_EQ(column->offsets_y_dip[0], 0.0f);
+  CHECK_EQ(column->offsets_y_dip[1], ofd::mm_to_dip(4.0f));
+  CHECK_EQ(column->offsets_y_dip[2], ofd::mm_to_dip(8.0f));
+  REQUIRE(column->advances_dip.size() == std::size_t{3});
+  CHECK_EQ(column->advances_dip[0], 0.0f);
+  CHECK_EQ(column->advances_dip[2], 0.0f);
+
+  const GlyphRunItem* short_list = run_at(list, 2);
+  REQUIRE(short_list != nullptr);
+  REQUIRE(short_list->advances_dip.size() == std::size_t{3});
+  CHECK_EQ(short_list->advances_dip[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(short_list->advances_dip[1], 0.0f);
+  CHECK_EQ(short_list->advances_dip[2], 0.0f);
 }
 
 // `HScale` is how far the glyphs are squeezed horizontally; the advances stay what the document

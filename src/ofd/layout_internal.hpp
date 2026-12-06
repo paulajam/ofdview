@@ -258,12 +258,11 @@ int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, fl
 struct TextNorm {
   float size;
   float hscale;
-  int read_direction;
   int char_direction;
 };
 
-// Appends one glyph run per TextCode of `text`, drawn at `norm`'s size and direction and painted
-// with `pen`. It takes the list it writes to because a clip area's text is laid out into a list of
+// Appends one glyph run per TextCode of `text`, drawn at `norm`'s size and turned by its
+// `CharDirection`, and painted with `pen`. It takes the list it writes to because a clip area's text is laid out into a list of
 // its own, so its glyph outlines never reach the page's.
 void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const ResolvedPen& pen,
                    FontStore& fonts, DisplayList& list, const Frame& frame);

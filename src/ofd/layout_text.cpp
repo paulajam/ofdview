@@ -119,20 +119,6 @@ std::vector<DecodedCode> decoded_codes(const schema::CT_Text& text) {
   return codes;
 }
 
-// `ReadDirection` as the clockwise angle 表 47 states; `1` is read as the 90 a generator means.
-int read_direction_of(int value) {
-  if (value == 1 || value == 90) {
-    return 90;
-  }
-  if (value == 180) {
-    return 180;
-  }
-  if (value == 270) {
-    return 270;
-  }
-  return 0;
-}
-
 // A quarter of a turn and its multiples are what `CharDirection` means; anything else leaves the
 // characters upright rather than turning them by an angle no reader agrees on.
 int char_direction_of(int value) {
@@ -213,11 +199,11 @@ std::uint32_t text_color(const Paint& fill, int alpha) {
 // is the character count, never the byte count. DeltaX is measured in the text object's own
 // millimetre space, so the same `scale` that sizes the em scales the advances; leaving it out
 // would draw a scaled run at its original spacing.
+// 表 46 gives `DeltaX` no default: the list is the only thing that moves the pen. A character the
+// document wrote no advance for does not move it, so the run carries one explicit value per
+// character -- the written ones as written, the rest zero -- and nothing is measured in.
 std::vector<float> advances(const DecodedCode& code, float scale) {
-  if (code.delta_x_mm.empty()) {
-    return {};
-  }
-  std::vector<float> result(utf8_length(code.text), std::numeric_limits<float>::quiet_NaN());
+  std::vector<float> result(utf8_length(code.text), 0.0f);
   const std::size_t given = std::min(result.size(), code.delta_x_mm.size());
   for (std::size_t i = 0; i < given; ++i) {
     result[i] = mm_to_dip(code.delta_x_mm[i] * scale);
@@ -409,10 +395,7 @@ struct TextShared {
   float scale;
   float size_dip;
   float hscale;
-  float row_step;
-  bool vertical;
   int turn;
-  int read_direction;
   bool fill_on;
   bool stroke_on;
 };
@@ -432,10 +415,7 @@ void paint_code(const DecodedCode& code, const TextShared& shared, int code_inde
   const Matrix& ctm = shared.ctm;
   const float scale = shared.scale;
   const float size_dip = shared.size_dip;
-  const float row_step = shared.row_step;
-  const bool vertical = shared.vertical;
   const int turn = shared.turn;
-  const int read_direction = shared.read_direction;
 
   const std::size_t code_length = utf8_length(code.text);
   GlyphRunItem run;
@@ -466,28 +446,10 @@ void paint_code(const DecodedCode& code, const TextShared& shared, int code_inde
     run.glyph_at = glyphs.at;
   }
   run.advances_dip = advances(code, scale);
-  // A TextCode that carries DeltaY and no DeltaX is a vertical column label: its
-  // characters each sit on their own row (the offsets below) and must not advance to the
-  // right, so the empty advance list becomes an explicit all-zero one. An object that says
-  // `ReadDirection="1"` is the same thing without the deltas: its rows are one size apart.
-  if ((!code.delta_y_mm.empty() || vertical) && run.advances_dip.empty()) {
-    run.advances_dip.assign(code_length, 0.0f);
-    run.advances_are_absolute = true;
-  }
+  // Every advance in the list is the document's own, so the run can be placed character by
+  // character without asking the face where each glyph starts.
+  run.advances_are_absolute = true;
   run.offsets_y_dip = rises(code, scale);
-  if (vertical && run.offsets_y_dip.empty() && code_length > 0) {
-    run.offsets_y_dip.assign(code_length, 0.0f);
-    for (std::size_t row = 1; row < code_length; ++row) {
-      run.offsets_y_dip[row] = row_step * static_cast<float>(row);
-    }
-  }
-  // 180 reads right to left, so the pen walks leftwards. A document that writes `DeltaX` says
-  // where each character goes itself; one that leaves the advances to the reader gets a step of
-  // one em to the left, the same size a `DeltaY` column steps with.
-  if (read_direction == 180 && run.advances_dip.empty() && code_length > 0) {
-    run.advances_dip.assign(code_length, -size_dip);
-    run.advances_are_absolute = true;
-  }
   // A text code's X/Y are the object's own coordinates, so the CTM maps them into the page's
   // and the Boundary origin then places the object: page = Boundary + CTM(code). Applying the
   // CTM to the Boundary as well would rotate the placement and throw a seal's curved text off
@@ -562,10 +524,6 @@ void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const Reso
 
   // `ReadDirection` (表 47): 90 and 270 run the characters down and up the page, one a row;
   // 180 walks the pen leftwards. `CharDirection` then turns each character on its row.
-  const int read_direction = norm.read_direction;
-  const bool vertical = read_direction == 90 || read_direction == 270;
-  // A row of a 270 column sits above the one before it, so its step is upwards.
-  const float row_step = read_direction == 270 ? -size_dip : size_dip;
   const int turn = norm.char_direction;
 
   // Designated, not positional: three references, three `std::uint32_t` and several `float` fields
@@ -583,10 +541,7 @@ void add_text_runs(const schema::CT_Text& text, const TextNorm& norm, const Reso
       .scale = scale,
       .size_dip = size_dip,
       .hscale = norm.hscale,
-      .row_step = row_step,
-      .vertical = vertical,
       .turn = turn,
-      .read_direction = read_direction,
       .fill_on = fill_on,
       .stroke_on = stroke_on,
   };
@@ -608,12 +563,13 @@ void PagePainter::paint_text(const schema::TextObject& text, const Frame& frame,
   const ResolvedPen pen =
       resolved_pen(text, text.stroke_color, text.fill_color, inherited, in_.res);
   // 表 45: a text object that names no `Size` is drawn at the standard's 3.5 mm; `HScale` is a
-  // horizontal squeeze in (0, 8], anything else no squeeze at all; and the two directions are the
-  // quarters of a turn 表 47 defines.
+  // horizontal squeeze in (0, 8], anything else no squeeze at all; and `CharDirection` is the
+  // quarter of a turn 表 47 defines. `ReadDirection` orders the deltas a document writes (a 90 or
+  // 270 column is a `DeltaY` list, and reading it upwards is a negative one): without them the
+  // layout has no step to apply and synthesises none.
   const TextNorm norm{
       text.size > 0.0f ? text.size : 3.5f,
       text.hscale > 0.0f && text.hscale <= 8.0f ? text.hscale : 1.0f,
-      read_direction_of(text.read_direction),
       char_direction_of(text.char_direction),
   };
   add_text_runs(text, norm, pen, fonts_, list_, frame);

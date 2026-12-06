@@ -296,7 +296,7 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
     // region is never painted, and the pen a clip area declares is not the one that cuts it.
     DisplayList runs;
     add_text_runs(*text,
-                  TextNorm{text->size, text->hscale, text->read_direction, text->char_direction},
+                  TextNorm{text->size, text->hscale, text->char_direction},
                   ResolvedPen{}, fonts_, runs, frame);
     for (auto& item : runs.items) {
       if (auto* run = std::get_if<GlyphRunItem>(&item)) {
