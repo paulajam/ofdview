@@ -1,8 +1,9 @@
 // The resolution side of the layout pass: what a document's spelling resolves to on the items the
 // page draws -- a TextCode's X/Y and advances, 表 45's escapes, 表 46's defaults, 表 47's
 // directions and 表 48's glyph lists on the run; 表 34's pen, 表 26/27's colours and the ramps a
-// gradient colour carries on the path and the run alike. A test that is about the spelling keeps
-// the XML; one that is about a resolved value builds the structs.
+// gradient colour carries on the path and the run alike; 8.4's clip areas, a Boundary's placement
+// and 表 43's images on the clip and image items. A test that is about the spelling keeps the XML;
+// one that is about a resolved value builds the structs.
 
 #include <cmath>
 #include <cstddef>
@@ -24,9 +25,11 @@
 #include "schema_objects.hpp"
 #include "test_framework.hpp"
 
+using ofd::ClipItem;
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
 using ofd::GradientItem;
+using ofd::ImageItem;
 using ofd::LayoutInput;
 using ofd::PathItem;
 using ofd::schema::Page;
@@ -138,6 +141,28 @@ const GradientItem* gradient_at(const DisplayList& list, int index) {
 // row is the run's size added up one step at a time, not one multiplication.
 bool near(float actual, float expected) {
   return std::fabs(static_cast<double>(actual) - static_cast<double>(expected)) <= 1e-3;
+}
+
+// The `index`-th clip push of a list, or nullptr -- the same bounds-checked lookup `path_at` gives an
+// item of another kind.
+const ClipItem* clip_at(const DisplayList& list, std::size_t index) {
+  if (index >= list.items.size()) {
+    return nullptr;
+  }
+  return std::get_if<ClipItem>(&list.items[index]);
+}
+
+// Whether the item at `index` is the pop that closes the clip push before it.
+bool clip_pop_at(const DisplayList& list, std::size_t index) {
+  return index < list.items.size() && std::holds_alternative<ofd::ClipPopItem>(list.items[index]);
+}
+
+// The `index`-th image of a list, or nullptr.
+const ImageItem* image_at(const DisplayList& list, std::size_t index) {
+  if (index >= list.items.size()) {
+    return nullptr;
+  }
+  return std::get_if<ImageItem>(&list.items[index]);
 }
 
 }  // namespace
@@ -1429,4 +1454,657 @@ TEST(resolution_reads_the_even_odd_fill_rule) {
   const PathItem* absent = path_at(list, 2);
   REQUIRE(absent != nullptr);
   CHECK(!absent->even_odd);
+}
+
+// 8.4: an object's `Clips` holds one or more `Clip`s, each of them one or more `Area`s, and an area
+// is a path or a text object whose glyph outlines are the region. `paint_object` pushes one item
+// per area around the object, so two areas intersect rather than union, and the pops close them in
+// reverse.
+TEST(resolution_parses_object_clips) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 10.722 0 L 10.722 7.803 L 0 7.803\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:Clips>"
+      "<ofd:Clip><ofd:Area CTM=\"0.3528 0 0 0.3528 0 0\">"
+      "<ofd:Path Boundary=\"0 0 10.722 7.803\" Rule=\"Even-Odd\" CTM=\"2 0 0 2 1 1\">"
+      "<ofd:AbbreviatedData>M 0 7.803 L 10.722 3.902 L 0 0 C</ofd:AbbreviatedData>"
+      "</ofd:Path></ofd:Area></ofd:Clip>"
+      // 8.4 lets an area be a text object: the region is the outline of its glyphs.
+      "<ofd:Clip><ofd:Area><ofd:Text Boundary=\"0 0 1 1\" Font=\"9\" Size=\"1\">"
+      "<ofd:TextCode X=\"0\" Y=\"1\">A</ofd:TextCode></ofd:Text></ofd:Area></ofd:Clip>"
+      "</ofd:Clips>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  // Two clips of one area each: push, push, the object, pop, pop.
+  REQUIRE(list.items.size() == std::size_t{5});
+
+  const ClipItem* path_area = clip_at(list, 0);
+  REQUIRE(path_area != nullptr);
+  // The area's own CTM scales the path's numbers into page DIP; `C` is OFD's close, so the data is
+  // a move, two lines and the close, in that order.
+  REQUIRE(path_area->segs.size() == std::size_t{4});
+  CHECK(path_area->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(path_area->segs[0].x[0], 0.0f);
+  CHECK_EQ(path_area->segs[0].x[1], ofd::mm_to_dip(0.3528f * 7.803f));
+  CHECK(path_area->segs[1].kind == ofd::PathSeg::Kind::LineTo);
+  CHECK_EQ(path_area->segs[1].x[0], ofd::mm_to_dip(0.3528f * 10.722f));
+  CHECK_EQ(path_area->segs[1].x[1], ofd::mm_to_dip(0.3528f * 3.902f));
+  CHECK(path_area->segs[2].kind == ofd::PathSeg::Kind::LineTo);
+  CHECK_EQ(path_area->segs[2].x[0], 0.0f);
+  CHECK_EQ(path_area->segs[2].x[1], 0.0f);
+  CHECK(path_area->segs[3].kind == ofd::PathSeg::Kind::Close);
+  // `Rule="Even-Odd"` travels as the region's own winding rule: it is what lets the renderer punch
+  // a ring's hole out instead of filling it.
+  CHECK(path_area->even_odd);
+  CHECK(path_area->texts.empty());
+
+  // The second clip is the one written as text: the area is kept as the run of glyphs it names, laid
+  // out where the document put it.
+  const ClipItem* text_area = clip_at(list, 1);
+  REQUIRE(text_area != nullptr);
+  CHECK(text_area->segs.empty());
+  REQUIRE(text_area->texts.size() == std::size_t{1});
+  CHECK_EQ(text_area->texts[0].utf8, std::string("A"));
+  CHECK_EQ(text_area->texts[0].size_dip, ofd::mm_to_dip(1.0f));
+  CHECK_EQ(text_area->texts[0].origin_x, 0.0f);
+  CHECK_EQ(text_area->texts[0].origin_y, ofd::mm_to_dip(1.0f));
+  // A text region is filled by glyph outlines, which no path's winding rule decides.
+  CHECK(!text_area->even_odd);
+
+  const PathItem* path = path_at(list, 2);
+  REQUIRE(path != nullptr);
+  REQUIRE(path->segs.size() == std::size_t{4});
+  CHECK_EQ(path->segs[1].x[0], ofd::mm_to_dip(10.722f));
+  CHECK_EQ(path->segs[2].x[1], ofd::mm_to_dip(7.803f));
+  REQUIRE(path->fill.has_value());
+  CHECK_EQ(*path->fill, 0xFF008CCFu);
+
+  CHECK(clip_pop_at(list, 3));
+  CHECK(clip_pop_at(list, 4));
+}
+
+// The same clip written the way GB/T 33190 writes it, and the way the documents in the wild carry
+// it: the area holds a `PathObject`, not a bare `Path`. Reading only `Path` left every such clip
+// unrecognised, so the object painted whole -- a timeline marker that should have been cut to a
+// circle came out a square, and a seal's paper covered the page it was stamped on.
+TEST(resolution_parses_object_clips_written_as_path_objects) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"0 140 207\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 10 0 L 10 10 L 0 10 C</ofd:AbbreviatedData>"
+      "<ofd:Clips><ofd:Clip><ofd:Area>"
+      "<ofd:PathObject ID=\"2\" Boundary=\"0 0 80 34\" LineWidth=\"0\">"
+      "<ofd:AbbreviatedData>M 40 3 B 51.8 3 61.6 10.5 61.6 17 C</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Area></ofd:Clip></ofd:Clips>"
+      "</ofd:PathObject></ofd:Layer>");
+
+  // One area: the push, the object, the pop.
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  const ClipItem* area = clip_at(list, 0);
+  REQUIRE(area != nullptr);
+  // `B` is the cubic -- two control points and the end point -- and `C` is OFD's close.
+  REQUIRE(area->segs.size() == std::size_t{3});
+  CHECK(area->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(area->segs[0].x[0], ofd::mm_to_dip(40.0f));
+  CHECK_EQ(area->segs[0].x[1], ofd::mm_to_dip(3.0f));
+  CHECK(area->segs[1].kind == ofd::PathSeg::Kind::CubicTo);
+  CHECK_EQ(area->segs[1].x[0], ofd::mm_to_dip(51.8f));
+  CHECK_EQ(area->segs[1].x[1], ofd::mm_to_dip(3.0f));
+  CHECK_EQ(area->segs[1].x[2], ofd::mm_to_dip(61.6f));
+  CHECK_EQ(area->segs[1].x[3], ofd::mm_to_dip(10.5f));
+  CHECK_EQ(area->segs[1].x[4], ofd::mm_to_dip(61.6f));
+  CHECK_EQ(area->segs[1].x[5], ofd::mm_to_dip(17.0f));
+  CHECK(area->segs[2].kind == ofd::PathSeg::Kind::Close);
+  CHECK(area->texts.empty());
+
+  REQUIRE(path_at(list, 1) != nullptr);
+  CHECK(clip_pop_at(list, 2));
+}
+
+// Review Focus 2: a clip area written as a text object is laid out with the raw `Size` the document
+// wrote, not with the 3.5 mm default painted text takes. A `Text` area that writes none therefore
+// names a zero-size region today: the clip item is still pushed and still carries its run, with
+// `size_dip` 0. That is today's behaviour, preserved on purpose -- the design records it as a likely
+// bug -- so a change to it has to be a deliberate one.
+TEST(resolution_text_clip_without_size_stays_empty) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Fill=\"true\" Data=\"M 0 0 L 10 10\">"
+      "<ofd:Clips><ofd:Clip><ofd:Area>"
+      "<ofd:Text Boundary=\"0 0 10 10\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">A</ofd:TextCode></ofd:Text>"
+      "</ofd:Area></ofd:Clip></ofd:Clips>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = clip_at(list, 0);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->texts.size() == std::size_t{1});
+  CHECK_EQ(clip->texts[0].size_dip, 0.0f);
+  CHECK_EQ(clip->texts[0].utf8, std::string("A"));
+  CHECK(path_at(list, 1) != nullptr);
+  CHECK(clip_pop_at(list, 2));
+}
+
+// CT_Text's `Fill` defaults to true and `Stroke` to false, so hollow letters are the one case a
+// document has to spell out: `Stroke="true" Fill="false"` with a pen width and a pen colour.
+TEST(resolution_parses_a_hollow_text_object) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"9\" Boundary=\"14 116 129 12\" "
+      "Stroke=\"true\" Fill=\"false\" LineWidth=\"0.35\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2.752\">HOLLOW</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3\" Boundary=\"0 0 10 4\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">solid</ofd:TextCode></ofd:TextObject>"
+      // 表 45: `StrokeColor` 默认为透明色. A hollow object that names no pen colour anywhere
+      // therefore paints nothing, instead of an outline the file never asked to be black.
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"9\" Boundary=\"0 0 10 9\" "
+      "Stroke=\"true\" Fill=\"false\">"
+      "<ofd:TextCode X=\"0\" Y=\"2\">pen</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{3});
+
+  const GlyphRunItem* hollow = run_at(list, 0);
+  REQUIRE(hollow != nullptr);
+  CHECK_EQ(hollow->utf8, std::string("HOLLOW"));
+  CHECK(!hollow->fill_text);
+  CHECK(hollow->stroke_text);
+  CHECK_EQ(hollow->stroke_width_dip, ofd::mm_to_dip(0.35f));
+  // The pen's colour is the object's own `StrokeColor`, black at the unit's own Alpha of 255.
+  CHECK_EQ(hollow->stroke_bgra, 0xFF000000u);
+
+  // A text object that says nothing is filled and not stroked -- the CT_Text defaults.
+  const GlyphRunItem* solid = run_at(list, 1);
+  REQUIRE(solid != nullptr);
+  CHECK(solid->fill_text);
+  CHECK(!solid->stroke_text);
+
+  const GlyphRunItem* colourless = run_at(list, 2);
+  REQUIRE(colourless != nullptr);
+  CHECK(colourless->stroke_text);
+  CHECK_EQ(colourless->stroke_bgra, 0x00000000u);
+}
+
+// 表 34 gives every 图元 the same pen: `Cap`, `Join`, `MiterLimit`, `DashPattern` and `DashOffset`
+// on the object, then the draw parameter it names, then the OFD default. A hollow title was drawn
+// with the width and colour alone, so a document's dashed or beveled outline came out solid and
+// square.
+TEST(resolution_reads_the_pen_a_hollow_text_is_stroked_with) {
+  const ofd::ResourceSet resources = resources_written(
+      "<ofd:DrawParams>"
+      "<ofd:DrawParam ID=\"3\" Cap=\"Square\" Join=\"Round\" MiterLimit=\"3\" "
+      "DashPattern=\"2 4\" DashOffset=\"0.2\"/>"
+      "</ofd:DrawParams>");
+
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"9\" Stroke=\"true\" Fill=\"false\" "
+      "Cap=\"Round\" Join=\"Bevel\" MiterLimit=\"2.5\" DashPattern=\"1 2\" "
+      "DashOffset=\"0.5\" DrawParam=\"3\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2\">one</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"9\" Stroke=\"true\" Fill=\"false\" "
+      "DrawParam=\"3\">"
+      "<ofd:StrokeColor Value=\"0 0 0\"/>"
+      "<ofd:TextCode X=\"0\" Y=\"2\">two</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>",
+      resources);
+
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const GlyphRunItem* own = run_at(list, 0);
+  REQUIRE(own != nullptr);
+  CHECK(own->cap == ofd::CapStyle::Round);
+  CHECK(own->join == ofd::JoinStyle::Bevel);
+  CHECK_EQ(own->miter_limit, 2.5f);
+  REQUIRE(own->dash.size() == std::size_t{2});
+  CHECK_EQ(own->dash[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(own->dash[1], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(own->dash_offset_dip, ofd::mm_to_dip(0.5f));
+
+  // Nothing on the object itself: the pen is the draw parameter's.
+  const GlyphRunItem* inherited = run_at(list, 1);
+  REQUIRE(inherited != nullptr);
+  CHECK(inherited->cap == ofd::CapStyle::Square);
+  CHECK(inherited->join == ofd::JoinStyle::Round);
+  CHECK_EQ(inherited->miter_limit, 3.0f);
+  REQUIRE(inherited->dash.size() == std::size_t{2});
+  CHECK_EQ(inherited->dash[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(inherited->dash[1], ofd::mm_to_dip(4.0f));
+  CHECK_EQ(inherited->dash_offset_dip, ofd::mm_to_dip(0.2f));
+}
+
+// A Boundary of zero sits on an object the document gave no area to; a missing Boundary is one it
+// gave no origin instead. Both arrive as the same four numbers, and the display list carries the
+// difference as where the run draws: a written Boundary places the run from its own origin, a missing
+// one leaves the object's own coordinates as the page position, and a written box with no size shows
+// nothing at all.
+TEST(resolution_tells_a_written_boundary_from_a_missing_one) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Font=\"10\" Size=\"3\" Boundary=\"110 191 30 5\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">a</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"2\" Font=\"10\" Size=\"3\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">b</ofd:TextCode></ofd:TextObject>"
+      "<ofd:TextObject ID=\"3\" Font=\"10\" Size=\"3\" Boundary=\"15 191 0 0\">"
+      "<ofd:TextCode X=\"0\" Y=\"2.58\">c</ofd:TextCode></ofd:TextObject>"
+      "</ofd:Layer>");
+
+  // The written-but-empty box drops its unit: the page draws the other two runs.
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const GlyphRunItem* written = run_at(list, 0);
+  REQUIRE(written != nullptr);
+  CHECK_EQ(written->utf8, std::string("a"));
+  CHECK_EQ(written->origin_x, ofd::mm_to_dip(110.0f));
+  CHECK_EQ(written->origin_y, ofd::mm_to_dip(191.0f + 2.58f));
+
+  const GlyphRunItem* missing = run_at(list, 1);
+  REQUIRE(missing != nullptr);
+  CHECK_EQ(missing->utf8, std::string("b"));
+  CHECK_EQ(missing->origin_x, 0.0f);
+  CHECK_EQ(missing->origin_y, ofd::mm_to_dip(2.58f));
+}
+
+// A Boundary the document wrote says the unit has an area; a value this layer cannot read leaves the
+// area empty. The layout then drops the unit -- a box with no size shows nothing -- instead of
+// drawing it at the origin, which is what a Boundary the file never wrote means.
+TEST(resolution_keeps_a_written_boundary_it_could_not_read) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Boundary=\"garbage\" Data=\"M 0 0 L 10 10\"/>"
+      "</ofd:Layer>");
+
+  // The path's own data is drawable, so an item here would be the unit placed at the origin: the
+  // written-but-unreadable box is what leaves the page empty.
+  CHECK(list.items.empty());
+}
+
+TEST(resolution_parses_object_boundary) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:TextObject ID=\"1\" Boundary=\"36 30 82.5 5.8\" Font=\"2\" Size=\"4\">"
+      "<ofd:TextCode X=\"0\" Y=\"4\">text</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "<ofd:PathObject ID=\"2\" Boundary=\"57.5 97.8 5 5\" Data=\"M 0 0 L 1 1\"/>"
+      // A Boundary whose pieces are not four numbers places nothing at all.
+      "<ofd:TextObject ID=\"3\" Boundary=\"1 2 3\">"
+      "<ofd:TextCode X=\"0\" Y=\"0\">bare</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>");
+
+  // A Boundary is the origin an object's own coordinates are measured from: the run starts at
+  // (36, 30 + 4) mm and the path at (57.5, 97.8) mm. The third object's box cannot be read, so it
+  // has no size and shows nothing.
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const GlyphRunItem* text = run_at(list, 0);
+  REQUIRE(text != nullptr);
+  CHECK_EQ(text->origin_x, ofd::mm_to_dip(36.0f));
+  CHECK_EQ(text->origin_y, ofd::mm_to_dip(30.0f + 4.0f));
+
+  const PathItem* path = path_at(list, 1);
+  REQUIRE(path != nullptr);
+  CHECK_EQ(path->transform[4], ofd::mm_to_dip(57.5f));
+  CHECK_EQ(path->transform[5], ofd::mm_to_dip(97.8f));
+}
+
+TEST(resolution_parses_image_object) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:ImageObject ID=\"9\" ResourceID=\"100\" Boundary=\"10 20 30 40\" "
+      "CTM=\"1 0 0 1 5 6\"/>"
+      "<ofd:ImageObject ID=\"10\" ResourceID=\"101\"/>"
+      "</ofd:Layer>");
+
+  // One request per resource: the renderer decodes each file once for the page.
+  REQUIRE(list.images.size() == std::size_t{2});
+  CHECK_EQ(list.images[0].resource_id, std::string("100"));
+  CHECK_EQ(list.images[1].resource_id, std::string("101"));
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const ImageItem* placed = image_at(list, 0);
+  REQUIRE(placed != nullptr);
+  CHECK_EQ(placed->image_index, 0);
+  CHECK_EQ(placed->mask_index, -1);
+  // A CTM that only translates leaves the picture filling its Boundary, so the box is the size; the
+  // Boundary origin and the CTM's translation add up in the item's own matrix -- `dest_x`/`dest_y`
+  // are the rectangle's own corner, and the placement is the transform's.
+  CHECK_EQ(placed->dest_w, ofd::mm_to_dip(30.0f));
+  CHECK_EQ(placed->dest_h, ofd::mm_to_dip(40.0f));
+  CHECK_EQ(placed->dest_x, 0.0f);
+  CHECK_EQ(placed->dest_y, 0.0f);
+  CHECK_EQ(placed->transform[0], 1.0f);
+  CHECK_EQ(placed->transform[1], 0.0f);
+  CHECK_EQ(placed->transform[2], 0.0f);
+  CHECK_EQ(placed->transform[3], 1.0f);
+  CHECK_EQ(placed->transform[4], ofd::mm_to_dip(15.0f));
+  CHECK_EQ(placed->transform[5], ofd::mm_to_dip(26.0f));
+  CHECK_EQ(placed->opacity, 1.0f);
+
+  // An image without a Boundary keeps a zero-sized box instead of vanishing, so the layout still
+  // sees the object and can count it; it carries no CTM, so its matrix is the identity.
+  const ImageItem* unsized = image_at(list, 1);
+  REQUIRE(unsized != nullptr);
+  CHECK_EQ(unsized->image_index, 1);
+  CHECK_EQ(unsized->dest_w, 0.0f);
+  CHECK_EQ(unsized->dest_h, 0.0f);
+  CHECK_EQ(unsized->transform[4], 0.0f);
+  CHECK_EQ(unsized->transform[5], 0.0f);
+}
+
+// `ImageMask` names the 二值图 that cuts the picture out (表 43): a resource of its own, read out of
+// the package like the picture is, and absent when the object has no mask.
+TEST(resolution_parses_an_image_mask) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:ImageObject ID=\"1\" ResourceID=\"301\" ImageMask=\"302\" Boundary=\"0 0 10 10\"/>"
+      "<ofd:ImageObject ID=\"2\" ResourceID=\"301\" Boundary=\"0 0 10 10\"/>"
+      "</ofd:Layer>");
+
+  // The mask is a picture of its own, and the picture both objects place is read once.
+  REQUIRE(list.images.size() == std::size_t{2});
+  CHECK_EQ(list.images[0].resource_id, std::string("301"));
+  CHECK_EQ(list.images[1].resource_id, std::string("302"));
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const ImageItem* masked = image_at(list, 0);
+  REQUIRE(masked != nullptr);
+  CHECK_EQ(masked->image_index, 0);
+  CHECK_EQ(masked->mask_index, 1);
+
+  const ImageItem* plain = image_at(list, 1);
+  REQUIRE(plain != nullptr);
+  CHECK_EQ(plain->image_index, 0);
+  CHECK_EQ(plain->mask_index, -1);
+}
+
+// `Type` decides the slot a layer paints in, and an image's `Alpha` is the opacity it is laid down
+// with. A slot is only visible as paint order, so each of the four layers the document writes is
+// given a mark of its own: the background's draws first, the body's two -- the plain layer and the
+// `Custom` one that has no slot but the body's -- in document order, and the foreground image last.
+TEST(resolution_parses_layer_type_and_image_alpha) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer Type=\"Foreground\">"
+      "<ofd:ImageObject ID=\"1\" ResourceID=\"7\" Boundary=\"0 0 10 10\" Alpha=\"64\"/>"
+      "</ofd:Layer>"
+      "<ofd:Layer Type=\"Background\"><ofd:PathObject ID=\"2\" Data=\"M 1 0 L 2 0\"/></ofd:Layer>"
+      "<ofd:Layer><ofd:PathObject ID=\"3\" Data=\"M 2 0 L 3 0\"/></ofd:Layer>"
+      "<ofd:Layer Type=\"Custom\"><ofd:PathObject ID=\"4\" Data=\"M 3 0 L 4 0\"/></ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{4});
+  // Each path's first point names the layer it came from.
+  for (std::size_t index = 0; index < 3; ++index) {
+    const PathItem* mark = path_at(list, index);
+    REQUIRE(mark != nullptr);
+    CHECK_EQ(mark->segs[0].x[0], ofd::mm_to_dip(static_cast<float>(index) + 1.0f));
+  }
+
+  const ImageItem* image = image_at(list, 3);
+  REQUIRE(image != nullptr);
+  CHECK_EQ(image->opacity, 64.0f / 255.0f);
+  CHECK_EQ(image->dest_w, ofd::mm_to_dip(10.0f));
+}
+
+TEST(resolution_skips_objects_marked_invisible) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"1\" Visible=\"false\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"2\" Visible=\"true\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:PathObject ID=\"3\" Data=\"M 0 0 L 1 1\"/>"
+      "<ofd:TextObject ID=\"4\" Visible=\"false\" Font=\"10\" Size=\"4\">"
+      "<ofd:TextCode>hidden</ofd:TextCode></ofd:TextObject>"
+      "<ofd:ImageObject ID=\"5\" Visible=\"false\" ResourceID=\"7\" Boundary=\"0 0 1 1\"/>"
+      "</ofd:Layer>");
+
+  // The invisible path, text and image are gone and the two paths that do not say are kept: two
+  // items, both paths. Neither the hidden text nor the hidden image reaches the list, and an image
+  // a unit hides is no file for the renderer to decode either.
+  REQUIRE(list.items.size() == std::size_t{2});
+  CHECK(path_at(list, 0) != nullptr);
+  CHECK(path_at(list, 1) != nullptr);
+  CHECK(list.images.empty());
+}
+
+// Page block groups are flattened into layers in document order; the page itself has no background of
+// its own in OFD. A block's Boundary travels with each of its layers as the implicit clip, and one
+// whose Boundary is not four numbers clips nothing.
+TEST(resolution_parses_nested_pageblock_layers) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer ID=\"1\"><ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\"/></ofd:Layer>"
+      "<ofd:PageBlock ID=\"2\" Boundary=\"5 6 100 200\">"
+      "<ofd:Layer ID=\"3\">"
+      "<ofd:TextObject ID=\"3\" Font=\"1\" Size=\"4\">"
+      "<ofd:TextCode X=\"1\" Y=\"1\">in block</ofd:TextCode>"
+      "</ofd:TextObject>"
+      "</ofd:Layer>"
+      "</ofd:PageBlock>"
+      // A page block whose Boundary is not four numbers clips nothing, and its layers
+      // must still reach the page.
+      "<ofd:PageBlock ID=\"4\" Boundary=\"1 2 3\">"
+      "<ofd:Layer ID=\"5\">"
+      "<ofd:ImageObject ID=\"5\" ResourceID=\"9\" Boundary=\"0 0 1 1\"/>"
+      "</ofd:Layer>"
+      "</ofd:PageBlock>");
+
+  // A page-level layer is not clipped; the page block's Boundary brackets its layer's run; the block
+  // with the unreadable Boundary brackets nothing at all.
+  REQUIRE(list.items.size() == std::size_t{5});
+  CHECK(path_at(list, 0) != nullptr);
+
+  const ClipItem* clip = clip_at(list, 1);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[2].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[2].x[1], ofd::mm_to_dip(206.0f));
+  CHECK_EQ(clip->segs[3].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[3].x[1], ofd::mm_to_dip(206.0f));
+  CHECK(clip->segs[4].kind == ofd::PathSeg::Kind::Close);
+
+  const GlyphRunItem* text = run_at(list, 2);
+  REQUIRE(text != nullptr);
+  CHECK_EQ(text->utf8, std::string("in block"));
+  CHECK_EQ(text->size_dip, ofd::mm_to_dip(4.0f));
+  CHECK(clip_pop_at(list, 3));
+
+  const ImageItem* image = image_at(list, 4);
+  REQUIRE(image != nullptr);
+  CHECK_EQ(image->image_index, 0);
+  REQUIRE(list.images.size() == std::size_t{1});
+  CHECK_EQ(list.images[0].resource_id, std::string("9"));
+}
+
+// CT_Layer extends CT_PageBlock, so a layer holds page blocks the same way a page block does: the
+// objects in them are the layer's objects, in document order. A walk that only reads the layer's
+// ascending objects throws away everything a generator grouped -- which is most of a page in some
+// files.
+TEST(resolution_collects_objects_nested_inside_a_layer_pageblock) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer ID=\"1\">"
+      "<ofd:TextObject ID=\"2\" Font=\"1\" Size=\"4\">"
+      "<ofd:TextCode X=\"1\" Y=\"1\">first</ofd:TextCode></ofd:TextObject>"
+      "<ofd:PageBlock ID=\"3\">"
+      "<ofd:ImageObject ID=\"4\" ResourceID=\"9\" Boundary=\"0 0 1 1\"/>"
+      "<ofd:PageBlock ID=\"5\">"
+      "<ofd:PathObject ID=\"6\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:PageBlock>"
+      "<ofd:TextObject ID=\"7\" Font=\"1\" Size=\"4\">"
+      "<ofd:TextCode X=\"1\" Y=\"1\">last</ofd:TextCode></ofd:TextObject>"
+      "</ofd:PageBlock>"
+      "<ofd:ImageObject ID=\"8\" ResourceID=\"10\" Boundary=\"0 0 2 2\"/>"
+      "</ofd:Layer>");
+
+  // One layer, not one per block: a block only groups. Its objects paint in document order, and a
+  // block inside a layer clips nothing, so no item here is bracketed.
+  REQUIRE(list.items.size() == std::size_t{5});
+
+  const GlyphRunItem* first = run_at(list, 0);
+  REQUIRE(first != nullptr);
+  CHECK_EQ(first->utf8, std::string("first"));
+
+  const ImageItem* grouped = image_at(list, 1);
+  REQUIRE(grouped != nullptr);
+  CHECK_EQ(grouped->image_index, 0);
+
+  CHECK(path_at(list, 2) != nullptr);
+
+  const GlyphRunItem* after = run_at(list, 3);
+  REQUIRE(after != nullptr);
+  CHECK_EQ(after->utf8, std::string("last"));
+
+  const ImageItem* sibling = image_at(list, 4);
+  REQUIRE(sibling != nullptr);
+  CHECK_EQ(sibling->image_index, 1);
+
+  REQUIRE(list.images.size() == std::size_t{2});
+  CHECK_EQ(list.images[0].resource_id, std::string("9"));
+  CHECK_EQ(list.images[1].resource_id, std::string("10"));
+}
+
+// A page block inside a page block inherits the clip its container states; only a block that writes
+// its own Boundary replaces it. Dropping the outer clip would paint a group's content outside the
+// group.
+TEST(resolution_nested_page_block_without_boundary_keeps_the_outer_clip) {
+  const DisplayList list = layout_written(
+      "<ofd:PageBlock ID=\"2\" Boundary=\"5 6 100 200\">"
+      "<ofd:PageBlock ID=\"3\"><ofd:Layer ID=\"4\">"
+      "<ofd:PathObject ID=\"5\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer></ofd:PageBlock></ofd:PageBlock>");
+
+  // The inner block writes no Boundary, so the layer keeps the outer one's box: push, object, pop.
+  REQUIRE(list.items.size() == std::size_t{3});
+  const ClipItem* clip = clip_at(list, 0);
+  REQUIRE(clip != nullptr);
+  REQUIRE(clip->segs.size() == std::size_t{5});
+  CHECK(clip->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(clip->segs[0].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[0].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[1].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[1].x[1], ofd::mm_to_dip(6.0f));
+  CHECK_EQ(clip->segs[2].x[0], ofd::mm_to_dip(105.0f));
+  CHECK_EQ(clip->segs[2].x[1], ofd::mm_to_dip(206.0f));
+  CHECK_EQ(clip->segs[3].x[0], ofd::mm_to_dip(5.0f));
+  CHECK_EQ(clip->segs[3].x[1], ofd::mm_to_dip(206.0f));
+  CHECK(path_at(list, 1) != nullptr);
+  CHECK(clip_pop_at(list, 2));
+}
+
+TEST(resolution_parses_path_object_data) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      "<ofd:PathObject ID=\"7\" Data=\"M 10 20 L 30 40 C 1 2 3 4 5 6 Z\" LineWidth=\"0.8\" "
+      "StrokeColor=\"#00FF00\" Fill=\"true\" FillColor=\"0.1 0.2 0.3\" Cap=\"Round\" "
+      "Join=\"Round\" "
+      "DashPattern=\"1 2\"/>"
+      // No usable LineWidth keeps the 0.353 mm default, Fill="false" turns the fill off
+      // even though FillColor is still written, and a CMYK stroke is read as four
+      // components.
+      "<ofd:PathObject ID=\"8\" Data=\"M 0 0 L 1 1\" LineWidth=\"wide\" Fill=\"false\" "
+      "FillColor=\"#FFFFFF\" StrokeColor=\"0 0 0 0\"/>"
+      // The `#RGB` shorthand repeats each digit, so #0F0 is full green.
+      "<ofd:PathObject ID=\"9\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"#0F0\"/>"
+      // A non-finite component is not a colour this layer can use. std::from_chars reads
+      // "nan" happily and a NaN component would survive any clamp, so the value as a whole
+      // falls back to opaque black.
+      "<ofd:PathObject ID=\"10\" Data=\"M 0 0 L 1 1\" Fill=\"true\" FillColor=\"nan 0 0\"/>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{4});
+
+  const PathItem* stroked = path_at(list, 0);
+  REQUIRE(stroked != nullptr);
+  // The operators keep their order and their coordinates, in the object's own millimetres: `C`
+  // closes the subpath in OFD -- `B` is the cubic -- so this data is a move, a line and the two
+  // closes the `C` and the `Z` write, and the six numbers after the `C` belong to no operator.
+  REQUIRE(stroked->segs.size() == std::size_t{4});
+  CHECK(stroked->segs[0].kind == ofd::PathSeg::Kind::MoveTo);
+  CHECK_EQ(stroked->segs[0].x[0], ofd::mm_to_dip(10.0f));
+  CHECK_EQ(stroked->segs[0].x[1], ofd::mm_to_dip(20.0f));
+  CHECK(stroked->segs[1].kind == ofd::PathSeg::Kind::LineTo);
+  CHECK_EQ(stroked->segs[1].x[0], ofd::mm_to_dip(30.0f));
+  CHECK_EQ(stroked->segs[1].x[1], ofd::mm_to_dip(40.0f));
+  CHECK(stroked->segs[2].kind == ofd::PathSeg::Kind::Close);
+  CHECK(stroked->segs[3].kind == ofd::PathSeg::Kind::Close);
+  REQUIRE(stroked->stroke.has_value());
+  CHECK_EQ(*stroked->stroke, 0xFF00FF00u);
+  REQUIRE(stroked->fill.has_value());
+  CHECK_EQ(*stroked->fill, 0xFF1A334Du);
+  CHECK_EQ(stroked->stroke_width_dip, ofd::mm_to_dip(0.8f));
+  REQUIRE(stroked->dash.size() == std::size_t{2});
+  CHECK_EQ(stroked->dash[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(stroked->dash[1], ofd::mm_to_dip(2.0f));
+  CHECK(stroked->cap == ofd::CapStyle::Round);
+  CHECK(stroked->join == ofd::JoinStyle::Round);
+  // No Boundary and no CTM: the object's own space is the page's.
+  CHECK_EQ(stroked->transform[0], 1.0f);
+  CHECK_EQ(stroked->transform[4], 0.0f);
+  CHECK_EQ(stroked->transform[5], 0.0f);
+
+  const PathItem* not_filled = path_at(list, 1);
+  REQUIRE(not_filled != nullptr);
+  CHECK_EQ(not_filled->stroke_width_dip, ofd::mm_to_dip(0.353f));
+  CHECK(!not_filled->fill.has_value());
+  REQUIRE(not_filled->stroke.has_value());
+  // CMYK 0 0 0 0 is white: no ink and no black coverage.
+  CHECK_EQ(*not_filled->stroke, 0xFFFFFFFFu);
+  CHECK(not_filled->cap == ofd::CapStyle::Butt);
+  CHECK(not_filled->join == ofd::JoinStyle::Miter);
+  CHECK(not_filled->dash.empty());
+
+  const PathItem* shorthand = path_at(list, 2);
+  REQUIRE(shorthand != nullptr);
+  REQUIRE(shorthand->fill.has_value());
+  CHECK_EQ(*shorthand->fill, 0xFF00FF00u);
+
+  const PathItem* not_a_number = path_at(list, 3);
+  REQUIRE(not_a_number != nullptr);
+  REQUIRE(not_a_number->fill.has_value());
+  CHECK_EQ(*not_a_number->fill, 0xFF000000u);
+}
+
+TEST(resolution_reads_abbreviated_data_element) {
+  const DisplayList list = layout_written(
+      "<ofd:Layer>"
+      // OFD's own spelling of path data is the element; the whitespace around it is not part
+      // of the data.
+      "<ofd:PathObject ID=\"1\" Boundary=\"68.5 17.8 73 0.4\">"
+      "<ofd:AbbreviatedData>M 0 0.2 L 73 0.2</ofd:AbbreviatedData>"
+      "</ofd:PathObject>"
+      // The Data attribute wins when an object carries both spellings.
+      "<ofd:PathObject ID=\"2\" Data=\"M 1 1 L 2 2\">"
+      "<ofd:AbbreviatedData>M 3 3 L 4 4</ofd:AbbreviatedData>"
+      "</ofd:PathObject>"
+      "</ofd:Layer>");
+
+  REQUIRE(list.items.size() == std::size_t{2});
+
+  const PathItem* element = path_at(list, 0);
+  REQUIRE(element != nullptr);
+  REQUIRE(element->segs.size() == std::size_t{2});
+  CHECK_EQ(element->segs[0].x[0], 0.0f);
+  CHECK_EQ(element->segs[0].x[1], ofd::mm_to_dip(0.2f));
+  CHECK_EQ(element->segs[1].x[0], ofd::mm_to_dip(73.0f));
+  CHECK_EQ(element->segs[1].x[1], ofd::mm_to_dip(0.2f));
+  // The Boundary places the path on the page: it is the item's translation.
+  CHECK_EQ(element->transform[4], ofd::mm_to_dip(68.5f));
+  CHECK_EQ(element->transform[5], ofd::mm_to_dip(17.8f));
+
+  const PathItem* attribute = path_at(list, 1);
+  REQUIRE(attribute != nullptr);
+  REQUIRE(attribute->segs.size() == std::size_t{2});
+  CHECK_EQ(attribute->segs[0].x[0], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(attribute->segs[0].x[1], ofd::mm_to_dip(1.0f));
+  CHECK_EQ(attribute->segs[1].x[0], ofd::mm_to_dip(2.0f));
+  CHECK_EQ(attribute->segs[1].x[1], ofd::mm_to_dip(2.0f));
 }
