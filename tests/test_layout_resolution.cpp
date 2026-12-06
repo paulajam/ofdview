@@ -1560,6 +1560,8 @@ TEST(resolution_parses_object_clips_written_as_path_objects) {
   CHECK_EQ(area->segs[1].x[5], ofd::mm_to_dip(17.0f));
   CHECK(area->segs[2].kind == ofd::PathSeg::Kind::Close);
   CHECK(area->texts.empty());
+  // The one area writes no `Rule`, so it fills by the non-zero winding rule.
+  CHECK(!area->even_odd);
 
   REQUIRE(path_at(list, 1) != nullptr);
   CHECK(clip_pop_at(list, 2));
@@ -1831,20 +1833,24 @@ TEST(resolution_parses_an_image_mask) {
 // given a mark of its own: the background's draws first, the body's two -- the plain layer and the
 // `Custom` one that has no slot but the body's -- in document order, and the foreground image last.
 TEST(resolution_parses_layer_type_and_image_alpha) {
+  // The document lists the layers in an order the slots do not paint in: the image's Foreground
+  // layer comes first and the Background layer comes last, so a mark out of place falsifies the
+  // slot of whichever layer it names.
   const DisplayList list = layout_written(
       "<ofd:Layer Type=\"Foreground\">"
       "<ofd:ImageObject ID=\"1\" ResourceID=\"7\" Boundary=\"0 0 10 10\" Alpha=\"64\"/>"
       "</ofd:Layer>"
-      "<ofd:Layer Type=\"Background\"><ofd:PathObject ID=\"2\" Data=\"M 1 0 L 2 0\"/></ofd:Layer>"
-      "<ofd:Layer><ofd:PathObject ID=\"3\" Data=\"M 2 0 L 3 0\"/></ofd:Layer>"
-      "<ofd:Layer Type=\"Custom\"><ofd:PathObject ID=\"4\" Data=\"M 3 0 L 4 0\"/></ofd:Layer>");
+      "<ofd:Layer><ofd:PathObject ID=\"2\" Data=\"M 1 0 L 2 0\"/></ofd:Layer>"
+      "<ofd:Layer Type=\"Custom\"><ofd:PathObject ID=\"3\" Data=\"M 2 0 L 3 0\"/></ofd:Layer>"
+      "<ofd:Layer Type=\"Background\"><ofd:PathObject ID=\"4\" Data=\"M 3 0 L 4 0\"/></ofd:Layer>");
 
   REQUIRE(list.items.size() == std::size_t{4});
-  // Each path's first point names the layer it came from.
+  // Each path's first point names the layer it came from: background, plain, custom.
+  const float marks[] = {3.0f, 1.0f, 2.0f};
   for (std::size_t index = 0; index < 3; ++index) {
     const PathItem* mark = path_at(list, index);
     REQUIRE(mark != nullptr);
-    CHECK_EQ(mark->segs[0].x[0], ofd::mm_to_dip(static_cast<float>(index) + 1.0f));
+    CHECK_EQ(mark->segs[0].x[0], ofd::mm_to_dip(marks[index]));
   }
 
   const ImageItem* image = image_at(list, 3);
