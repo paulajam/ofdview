@@ -1,5 +1,6 @@
 #include "render/gdiplus/gdiplus_fonts.hpp"
 
+#include "render/font_name.hpp"
 #include "render/font_style.hpp"
 
 #include <algorithm>
@@ -152,7 +153,7 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // different files sharing a family name and a size would be taken for one another, which is the
   // price of not re-parsing megabytes per frame.
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
-    if (held->bytes.size() == bytes.size() && equals_icase(held->family, family)) {
+    if (held->source_size == bytes.size() && equals_icase(held->family, family)) {
       held->indices.push_back(index);
       return;
     }
@@ -161,7 +162,18 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   auto loaded = std::make_unique<EmbeddedFont>();
   loaded->indices.push_back(index);
   loaded->family = std::string(family);
-  loaded->bytes.assign(bytes.begin(), bytes.end());
+  loaded->source_size = bytes.size();
+  // A subset can be stripped of its `name` table as well as its `cmap`, and then no text engine can
+  // look it up: `AddMemoryFont` answers Ok and adds no family, and every GDI+ text call needs a
+  // family to build a `Font` from. GDI+ draws such a file by glyph index happily -- the outlines are
+  // all a rasteriser wants -- so the family the document named is written into a copy of the file,
+  // and the copy is the one both GDI+ and GDI are handed. A file that names itself is left alone.
+  const std::vector<std::byte> named = ofd::render::font_with_family_name(bytes, family);
+  if (!named.empty()) {
+    loaded->bytes = named;
+  } else {
+    loaded->bytes.assign(bytes.begin(), bytes.end());
+  }
   // One collection per file: two subsets of one face report the same family name, and a face has
   // to be built from *this* file's collection to be that file at all.
   //

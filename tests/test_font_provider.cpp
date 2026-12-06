@@ -302,7 +302,7 @@ TEST_REQUIRES_BACKEND(Direct2D, font_provider_draws_a_nameless_subset_by_glyph_i
   // the document wrote are left, and they address the file itself -- which is why the file's own
   // face has to answer them, not a system family that was never named.
   FontProvider provider;
-  provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_cmap(), 0);
+  provider.add_embedded_font("Broken Sans", ofd::test::make_minimal_ttf_without_name(), 0);
 
   GlyphRunItem run = letter_run("Broken Sans");
   run.embedded_font = 0;

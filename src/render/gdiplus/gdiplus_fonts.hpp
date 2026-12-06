@@ -69,6 +69,9 @@ class GdiPlusFonts {
   // load is not registered at all; one that loads but adds no family to the collection is held and
   // never resolved, as is one GDI+ loads but GDI refuses, because a face no GDI call can see is one
   // no coverage check can vouch for -- the chain answers for the family, and the run is counted.
+  // A file that carries no family name of its own has the family `family` written into a copy of it
+  // before it is registered: GDI+ can draw such a subset by glyph index, but every text call it
+  // offers needs a `Font`, and a `Font` needs a family to be built for.
   // `index` is the file's position in the display list's embedded fonts. A document may ship
   // several subsets of one face, and they all report the same family; the index is what lets a
   // run be drawn with the file it names rather than with a same-named sibling whose glyphs are a
@@ -120,6 +123,9 @@ class GdiPlusFonts {
     std::vector<std::size_t> indices;
     std::string family;     // the name the document gave the file
     std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
+    // The size of the file as the document shipped it: what a second offer of the same file is
+    // recognised by. `bytes` may be a copy with a family name written into it, which is longer.
+    std::size_t source_size{0};
     std::vector<std::byte> bytes;  // pinned: the collection and GDI read the font out of this
     // What AddFontMemResourceEx returned for those same bytes: GDI's handle on the document's face,
     // and the only way the coverage check can ask about it. Null when GDI refused the file, which is

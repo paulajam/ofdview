@@ -168,6 +168,12 @@ std::vector<std::byte> read_installed_font(const wchar_t* file_name);
 // text can be drawn with it: DirectWrite refuses to load the file at all.
 std::vector<std::byte> make_minimal_ttf_without_cmap();
 
+// A subset in the state the hardest documents ship it: no `cmap`, so nothing can map a character,
+// and no `name`, so no family can be looked up -- only the glyph indices a document names, aimed at
+// the outlines (which is what the tables `glyf`, `loca` and `hmtx` still carry). Glyph 0 is
+// `.notdef` and glyph 1 is a filled square, so a run drawn by index has ink to find.
+std::vector<std::byte> make_minimal_ttf_without_name();
+
 // The image tests' fixtures, each written by the WIC encoder at test time: a 4 x 4 PNG of
 // one opaque red colour, an 8 x 8 JPEG of the same colour, and an 8 x 8 PNG in four 4 x 4
 // quadrants -- red, green / blue, and grey at half alpha -- whose four colours a pixel test

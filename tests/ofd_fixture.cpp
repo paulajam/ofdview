@@ -594,10 +594,12 @@ std::vector<std::byte> read_installed_font(const wchar_t* file_name) {
           reinterpret_cast<const std::byte*>(bytes.data()) + bytes.size()};
 }
 
-std::vector<std::byte> make_minimal_ttf_without_cmap() {
-  // Everything a text engine reads before it will treat the file as a font, and deliberately
-  // no `cmap`: a font with no character map cannot map a character, which is the state an
-  // embedded subset lands in when the tool that made it dropped the table.
+namespace {
+
+// The subset both fixtures are made of. `named` writes the `name` table, and the `OS/2` and `post`
+// tables that go with a font a text engine is meant to use; `boxed` gives the file a second glyph --
+// a filled square -- so a run drawn by glyph index has ink at index 1. Neither writes a `cmap`.
+std::vector<std::byte> minimal_subset(bool named, bool boxed) {
   std::vector<TtfTable> tables;
 
   // head: the font-wide geometry and the magic number every parser checks first.
@@ -612,10 +614,12 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
   append_be32(head, 0);           // created (low)
   append_be32(head, 0);           // modified (high)
   append_be32(head, 0);           // modified (low)
-  append_be16(head, 0);           // xMin
-  append_be16(head, 0);           // yMin
-  append_be16(head, 0);           // xMax
-  append_be16(head, 0);           // yMax
+  // The bounding box the font declares: the square when there is one, and empty otherwise. A font
+  // that says it covers nothing is one a rasteriser is free to draw nothing from.
+  append_be16(head, 0);                   // xMin
+  append_be16(head, 0);                   // yMin
+  append_be16(head, boxed ? 500 : 0);     // xMax
+  append_be16(head, boxed ? 500 : 0);     // yMax
   append_be16(head, 0);           // macStyle
   append_be16(head, 8);           // lowestRecPPEM
   append_be16(head, 2);           // fontDirectionHint
@@ -632,48 +636,87 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
   append_be16(hhea, 600);         // advanceWidthMax
   append_be16(hhea, 0);           // minLeftSideBearing
   append_be16(hhea, 0);           // minRightSideBearing
-  append_be16(hhea, 0);           // xMaxExtent
+  append_be16(hhea, boxed ? 500 : 0);  // xMaxExtent
   append_be16(hhea, 1);           // caretSlopeRise
   append_be16(hhea, 0);           // caretSlopeRun
   append_be16(hhea, 0);           // caretOffset
   for (int reserved = 0; reserved < 4; ++reserved) {
     append_be16(hhea, 0);
   }
-  append_be16(hhea, 0);  // metricDataFormat
-  append_be16(hhea, 1);  // numberOfHMetrics
+  append_be16(hhea, 0);            // metricDataFormat
+  append_be16(hhea, boxed ? 2 : 1);  // numberOfHMetrics
   tables.push_back(TtfTable{"hhea", std::move(hhea)});
 
-  // maxp 1.0: one glyph, .notdef, and no contours anywhere.
+  // maxp 1.0: .notdef, and one more glyph when a run needs something to draw. The maximums are the
+  // glyphs' own: a font whose `maxp` promises zero points is one a rasteriser sizes its buffers from,
+  // and the square has four points in one contour.
   std::vector<std::byte> maxp;
-  append_be32(maxp, 0x00010000);  // version 1.0
-  append_be16(maxp, 1);           // numGlyphs
-  for (int field = 0; field < 13; ++field) {
+  append_be32(maxp, 0x00010000);     // version 1.0
+  append_be16(maxp, boxed ? 2 : 1);  // numGlyphs
+  append_be16(maxp, boxed ? 4 : 0);  // maxPoints
+  append_be16(maxp, boxed ? 1 : 0);  // maxContours
+  append_be16(maxp, boxed ? 0 : 0);  // maxCompositePoints
+  append_be16(maxp, boxed ? 0 : 0);  // maxCompositeContours
+  append_be16(maxp, boxed ? 2 : 0);  // maxZones: the twilight zone and the glyph zone
+  for (int field = 0; field < 8; ++field) {
     append_be16(maxp, 0);
   }
   tables.push_back(TtfTable{"maxp", std::move(maxp)});
 
-  // hmtx: one longHorMetric -- the advance of .notdef -- and no side bearings after it.
+  // hmtx: one longHorMetric for .notdef, and a second one for the square.
   std::vector<std::byte> hmtx;
-  append_be16(hmtx, 600);  // advanceWidth
-  append_be16(hmtx, 0);    // leftSideBearing
+  append_be16(hmtx, 600);  // advanceWidth of .notdef
+  append_be16(hmtx, 0);    // its leftSideBearing
+  if (boxed) {
+    append_be16(hmtx, 500);  // advanceWidth of the square
+    append_be16(hmtx, 0);    // its leftSideBearing
+  }
   tables.push_back(TtfTable{"hmtx", std::move(hmtx)});
 
-  // loca: short offsets, in two-byte units, for .notdef and the end of the glyph data.
-  std::vector<std::byte> loca;
-  append_be16(loca, 0);  // .notdef starts here
-  append_be16(loca, 5);  // and the ten bytes below are its whole outline
-  tables.push_back(TtfTable{"loca", std::move(loca)});
-
-  // glyf: .notdef with no contours at all.
+  // glyf: .notdef with no contours at all, then -- when one is wanted -- a square from (0, 0) to
+  // (500, 500) in design units, four on-curve points and two-byte deltas so nothing is compressed.
   std::vector<std::byte> glyf;
   append_be16(glyf, 0);  // numberOfContours
   append_be16(glyf, 0);  // xMin
   append_be16(glyf, 0);  // yMin
   append_be16(glyf, 0);  // xMax
   append_be16(glyf, 0);  // yMax
+  const std::size_t box_start = (glyf.size() + 1) / 2;
+  if (boxed) {
+    append_be16(glyf, 1);    // numberOfContours
+    append_be16(glyf, 0);    // xMin
+    append_be16(glyf, 0);    // yMin
+    append_be16(glyf, 500);  // xMax
+    append_be16(glyf, 500);  // yMax
+    append_be16(glyf, 3);    // endPtsOfContours: the four points end at 3
+    append_be16(glyf, 0);    // instructionLength
+    for (int point = 0; point < 4; ++point) {
+      glyf.push_back(std::byte{0x01});  // on-curve, two-byte deltas
+    }
+    append_be16(glyf, 0);      // x: 0
+    append_be16(glyf, 500);    // x: 500
+    append_be16(glyf, 0);      // x: 0
+    append_be16(glyf, 0xFE0C);  // x: -500
+    append_be16(glyf, 0);      // y: 0
+    append_be16(glyf, 0);      // y: 0
+    append_be16(glyf, 500);    // y: 500
+    append_be16(glyf, 0);      // y: 0
+  }
+  const std::size_t box_end = glyf.size();
   tables.push_back(TtfTable{"glyf", std::move(glyf)});
 
-  tables.push_back(TtfTable{"name", name_table(L"Test Sans", L"Regular")});
+  // loca: short offsets, in two-byte units, for .notdef and for the square when there is one.
+  std::vector<std::byte> loca;
+  append_be16(loca, 0);  // .notdef starts here
+  append_be16(loca, static_cast<std::uint16_t>(box_start));  // and the square starts here
+  if (boxed) {
+    append_be16(loca, static_cast<std::uint16_t>(box_end / 2));
+  }
+  tables.push_back(TtfTable{"loca", std::move(loca)});
+
+  if (named) {
+    tables.push_back(TtfTable{"name", name_table(L"Test Sans", L"Regular")});
+  }
 
   // OS/2 version 0: weight, metrics and the unicode ranges a text engine reads before it
   // will treat the file as a usable font.
@@ -705,7 +748,9 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
   append_be16(os2, 0);       // sTypoLineGap
   append_be16(os2, 800);     // usWinAscent
   append_be16(os2, 200);     // usWinDescent
-  tables.push_back(TtfTable{"OS/2", std::move(os2)});
+  if (named) {
+    tables.push_back(TtfTable{"OS/2", std::move(os2)});
+  }
 
   // post version 3.0: no glyph names, only the three metrics every font carries.
   std::vector<std::byte> post;
@@ -717,7 +762,9 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
   for (int field = 0; field < 4; ++field) {
     append_be32(post, 0);
   }
-  tables.push_back(TtfTable{"post", std::move(post)});
+  if (named) {
+    tables.push_back(TtfTable{"post", std::move(post)});
+  }
 
 
   // The table directory is sorted by tag, and each record points at the table's padded offset.
@@ -739,7 +786,8 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
   append_be16(font, entry_selector);
   append_be16(font, range_shift);
 
-  std::uint32_t offset = static_cast<std::uint32_t>(12 + 12 * tables.size());
+  // A record is sixteen bytes -- tag, checksum, offset, length -- after the twelve-byte header.
+  std::uint32_t offset = static_cast<std::uint32_t>(12 + 16 * tables.size());
   for (const TtfTable& table : tables) {
     for (const char character : table.tag) {
       font.push_back(static_cast<std::byte>(character));
@@ -768,6 +816,21 @@ std::vector<std::byte> make_minimal_ttf_without_cmap() {
     }
   }
   return font;
+}
+
+}  // namespace
+
+std::vector<std::byte> make_minimal_ttf_without_cmap() {
+  // Everything a text engine reads before it will treat the file as a font, and deliberately
+  // no `cmap`: a font with no character map cannot map a character, which is the state an
+  // embedded subset lands in when the tool that made it dropped the table.
+  return minimal_subset(/*named=*/true, /*boxed=*/false);
+}
+
+std::vector<std::byte> make_minimal_ttf_without_name() {
+  // The same subset with its `name` gone and one glyph that draws: the state a protected document
+  // ships, where the only way in is the glyph index the document wrote.
+  return minimal_subset(/*named=*/false, /*boxed=*/true);
 }
 
 namespace {

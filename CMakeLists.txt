@@ -46,6 +46,7 @@ add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
                              src/render/d2d_factory.cpp
                              src/render/d2d_renderer.cpp src/render/font_provider.cpp
                              src/render/font_style.cpp src/render/system_module.cpp
+                             src/render/font_name.cpp
                              src/render/image_cache.cpp src/render/image_mask.cpp src/render/gradient_raster.cpp src/render/d2d_backend.cpp
                              src/render/gdiplus/gdiplus_backend.cpp
                              src/render/gdiplus/gdiplus_images.cpp
@@ -98,7 +99,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
-                           tests/test_gdiplus_text.cpp tests/test_no_d3d_imports.cpp)
+                           tests/test_gdiplus_text.cpp tests/test_font_name.cpp
+                           tests/test_no_d3d_imports.cpp)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml windowscodecs ole32)
 # One of the test cases runs the demo executable, so building the tests has to build it too.
 add_dependencies(ofdview_tests ofdview_demo)
