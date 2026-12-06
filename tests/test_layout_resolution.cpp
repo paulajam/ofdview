@@ -1776,13 +1776,20 @@ TEST(resolution_a_clip_area_ctm_places_the_numbers_it_holds) {
   const ClipItem* clip = clip_at(list, 1);
   REQUIRE(clip != nullptr);
   REQUIRE(clip->segs.size() == std::size_t{5});
-  // The area's numbers, turned by the area's own CTM and moved by the object's Boundary -- the
-  // object's CTM is the object's business, so the region lands 320 x 240 mm from the seal corner.
+  // Four steps, each the standard's: the numbers, moved by the area path's own Boundary corner, out
+  // of the area's own CTM, and finally placed by the object's Boundary. The object's CTM is the
+  // object's business and no part of this -- stacked in, the region landed 240 mm below the line it
+  // was written to cut. What comes out is the page box, which is what the converter meant.
   const auto near = [](float a, float b) { return std::abs(a - b) < 0.05f; };
-  CHECK(near(clip->segs[0].x[0], ofd::mm_to_dip(19.8f + 0.3528f * 0.0f)));
-  CHECK(near(clip->segs[0].x[1], ofd::mm_to_dip(95.4f + 0.3528f * 680.315f)));
-  CHECK(near(clip->segs[1].x[0], ofd::mm_to_dip(19.8f + 0.3528f * 907.087f)));
-  CHECK(near(clip->segs[2].x[1], ofd::mm_to_dip(95.4f + 0.3528f * 0.0f)));
+  CHECK(near(clip->segs[0].x[0], ofd::mm_to_dip(19.8f + 0.3528f * (0.0f - 56.1929f))));
+  CHECK(near(clip->segs[0].x[1], ofd::mm_to_dip(95.4f + 0.3528f * (680.315f - 270.3465f))));
+  CHECK(near(clip->segs[1].x[0], ofd::mm_to_dip(19.8f + 0.3528f * (907.087f - 56.1929f))));
+  CHECK(near(clip->segs[2].x[1], ofd::mm_to_dip(95.4f + 0.3528f * (0.0f - 270.3465f))));
+  // ...which the reader should read as the page: a hair under 0 mm from either edge.
+  CHECK(std::abs(clip->segs[0].x[0]) < ofd::mm_to_dip(0.1f));
+  CHECK(std::abs(clip->segs[2].x[1]) < ofd::mm_to_dip(0.1f));
+  CHECK(std::abs(clip->segs[1].x[0] - ofd::mm_to_dip(320.0f)) < ofd::mm_to_dip(0.2f));
+  CHECK(std::abs(clip->segs[0].x[1] - ofd::mm_to_dip(240.0f)) < ofd::mm_to_dip(0.2f));
 }
 
 // 表 35's graphic object is a unit like any other, so a `Path` an area holds may carry its own CTM,
@@ -1833,8 +1840,10 @@ TEST(resolution_a_clip_with_two_areas_is_one_region) {
       "<ofd:Area><ofd:Path Boundary=\"0 0 10 10\" Rule=\"Even-Odd\">"
       "<ofd:AbbreviatedData>M 2 2 L 8 2 L 8 8 L 2 8 C</ofd:AbbreviatedData>"
       "</ofd:Path></ofd:Area>"
+      // The second area's corner is (10, 0), so its own numbers count from there: written as the
+      // 2..8 square that lands at 12..18 in the object's space (8.1.4).
       "<ofd:Area><ofd:Path Boundary=\"10 0 10 10\">"
-      "<ofd:AbbreviatedData>M 12 2 L 18 2 L 18 8 L 12 8 C</ofd:AbbreviatedData>"
+      "<ofd:AbbreviatedData>M 2 2 L 8 2 L 8 8 L 2 8 C</ofd:AbbreviatedData>"
       "</ofd:Path></ofd:Area>"
       "</ofd:Clip></ofd:Clips>"
       "</ofd:PathObject>"
@@ -1917,8 +1926,10 @@ TEST(resolution_an_invisible_clip_area_does_not_clip) {
       "<ofd:Area><ofd:Path Visible=\"false\" Boundary=\"0 0 10 10\">"
       "<ofd:AbbreviatedData>M 2 2 L 8 2 L 8 8 L 2 8 C</ofd:AbbreviatedData>"
       "</ofd:Path></ofd:Area>"
+      // The second area's corner is (10, 0), so its own numbers count from there: written as the
+      // 2..8 square that lands at 12..18 in the object's space (8.1.4).
       "<ofd:Area><ofd:Path Boundary=\"10 0 10 10\">"
-      "<ofd:AbbreviatedData>M 12 2 L 18 2 L 18 8 L 12 8 C</ofd:AbbreviatedData>"
+      "<ofd:AbbreviatedData>M 2 2 L 8 2 L 8 8 L 2 8 C</ofd:AbbreviatedData>"
       "</ofd:Path></ofd:Area>"
       "</ofd:Clip></ofd:Clips></ofd:PathObject>"
       "</ofd:Layer>");

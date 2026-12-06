@@ -268,10 +268,17 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
       // a 43 mm ellipse written across an 80 mm area into the whole area, which is what a clipped
       // picture looked like next to a reader that draws it as written.
       //
+      // Its Boundary's corner is another matter: 8.1.4 has every unit placed by its own Boundary,
+      // so the corner moves the numbers and the box's size still does not scale them. A converter
+      // writes the page box as a 907 x 680 rectangle whose corner is the line's first x, and relies
+      // on that move; without it the region sat a page's width to the left of what it cuts.
+      //
       // The `Path` an area holds is a graphic unit like any other (表 35 extends 表 34), so its own
       // CTM turns its numbers inside the area. The area's own CTM then places the area, which is
       // the frame `paint_clip` hands down -- one turn each, not two of the same one.
       const Matrix area_ctm = path->ctm.value_or(Matrix{});
+      const float origin_x = path->has_boundary ? path->boundary.x : 0.0f;
+      const float origin_y = path->has_boundary ? path->boundary.y : 0.0f;
       even_odd = even_odd && path->rule == schema::FillRule::EvenOdd;
       for (PathSeg seg : segs) {
         // Close carries no coordinates; the other segments carry one point or, for a cubic, its
@@ -280,8 +287,10 @@ std::optional<ClipItem> PagePainter::clip_area_item(const schema::ClipArea& area
                                    : seg.kind == PathSeg::Kind::Close ? std::size_t{0}
                                                                       : std::size_t{2};
         for (std::size_t index = 0; index + 1 < values; index += 2) {
-          const float placed_x = transform_x(area_ctm, seg.x[index], seg.x[index + 1]);
-          const float placed_y = transform_y(area_ctm, seg.x[index], seg.x[index + 1]);
+          const float placed_x =
+              transform_x(area_ctm, seg.x[index], seg.x[index + 1]) + origin_x;
+          const float placed_y =
+              transform_y(area_ctm, seg.x[index], seg.x[index + 1]) + origin_y;
           // What is left is the area's place: its own CTM (the one `paint_clip` chose for it) and
           // the Boundary that put it in the object's space, carried by `frame`. A turned group
           // turns its clip with it.
