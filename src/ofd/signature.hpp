@@ -10,6 +10,7 @@
 // of scope for this viewer, and a seal is drawn whether or not its signature is good.
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,11 @@ struct SealStamp {
   std::string page_id;
   // Where the seal goes, in millimetres on that page.
   BBox boundary;
+  // `StampAnnot@Clip`, in millimetres from `boundary`'s top-left corner: the part of the impression
+  // this page shows. A 骑缝章 (a seal straddling the edge of a stack) stamps the same impression on
+  // every page but shows one narrow slice per page, so the slices join into one seal when the pages
+  // are stacked. Absent when the page shows the whole stamp.
+  std::optional<BBox> clip;
   // The seal's own OFD package (a ZIP holding OFD.xml), empty when the signature carries no
   // embedded package or the one it carries cannot be found.
   std::vector<std::byte> package;

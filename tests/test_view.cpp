@@ -13,11 +13,13 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <wrl/client.h>
 
+#include "layout_helpers.hpp"
 #include "ofd/units.hpp"
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
@@ -839,6 +841,112 @@ TEST(view_puts_a_seal_inside_the_page_it_is_stamped_on) {
   }
   CHECK_EQ(first_close, list.items.size() - 1);
   CHECK_EQ(depth, std::size_t{0});
+}
+
+TEST(view_cuts_a_seal_to_the_clip_its_stamp_declares) {
+  // A 骑缝章 (a seal straddling the stack edge) stamps the same impression on every page of a stack
+  // but shows only one narrow slice of it per page: `Boundary` says where the whole seal goes, and
+  // `Clip` says which part of it this page shows. Consecutive pages then lay their slices side by
+  // side and join into one seal. The slice is a box inside the seal, so its place on the page is
+  // `Boundary`'s corner plus `Clip`'s offset -- 90 + 6 mm here, four millimetres wide.
+  const std::vector<std::byte> sealed = ofd::test::make_sealed_ofd(
+      "<ofd:Layer><ofd:PathObject Boundary=\"1 1 28 18\" LineWidth=\"1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"255 0 0\" ColorSpace=\"5\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 28 0 L 28 18 L 0 18 Z</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Layer>",
+      "90 8 30 20", true, false, "6 0 4 20");
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  const ofd::DisplayList& list = view.core()->page_list(0);
+  const float k = ofd::kDipPerMm;
+  const std::vector<std::pair<float, float>> expected{{96.0f * k, 8.0f * k},
+                                                     {100.0f * k, 8.0f * k},
+                                                     {100.0f * k, 28.0f * k},
+                                                     {96.0f * k, 28.0f * k}};
+  // The seal is bracketed by the clip its stamp declares, and the bracket is the one the seal's own
+  // items sit in: the first clip that matches the box must close after them and before the page's.
+  std::size_t opened = list.items.size();
+  for (std::size_t index = 0; index < list.items.size(); ++index) {
+    if (const auto* clip = std::get_if<ofd::ClipItem>(&list.items[index])) {
+      const std::vector<std::pair<float, float>> corners = test::clip_corners(*clip);
+      if (corners.size() != 4) {
+        continue;
+      }
+      bool same = true;
+      for (std::size_t corner = 0; corner < 4; ++corner) {
+        same = same && std::abs(corners[corner].first - expected[corner].first) <= 0.5f &&
+               std::abs(corners[corner].second - expected[corner].second) <= 0.5f;
+      }
+      if (same) {
+        opened = index;
+        break;
+      }
+    }
+  }
+  REQUIRE(opened < list.items.size());
+  // Everything up to the matching pop is inside the slice, and the seal's own path is in there.
+  bool painted_inside = false;
+  std::size_t depth = 0;
+  for (std::size_t index = opened; index < list.items.size(); ++index) {
+    if (std::holds_alternative<ofd::ClipItem>(list.items[index])) {
+      ++depth;
+    } else if (std::holds_alternative<ofd::ClipPopItem>(list.items[index])) {
+      --depth;
+      if (depth == 0) {
+        break;
+      }
+    } else if (std::holds_alternative<ofd::PathItem>(list.items[index])) {
+      painted_inside = true;
+    }
+  }
+  CHECK(painted_inside);
+}
+
+TEST(view_paints_only_the_slice_of_the_seal_the_clip_names) {
+  // The same stamp, seen from the page: the seal's artwork covers its whole 30 x 20 mm page in red,
+  // but the page it is stamped on shows the four millimetres `Clip` names and nothing else.
+  const std::vector<std::byte> sealed = ofd::test::make_sealed_ofd(
+      "<ofd:Layer><ofd:PathObject Boundary=\"0 0 30 20\" LineWidth=\"1\" Fill=\"true\">"
+      "<ofd:FillColor Value=\"255 0 0\" ColorSpace=\"5\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 30 0 L 30 20 L 0 20 Z</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Layer>",
+      "90 8 30 20", true, false, "6 0 4 20");
+  TemporaryPackage package(sealed);
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  View view(host.get());
+  view.resize(800, 600);
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  PageBitmap bitmap;
+  REQUIRE(render_page(view, 0, 1.0f, &bitmap));
+  const float scale = static_cast<float>(bitmap.width) / 210.0f;
+  const auto at_mm = [&bitmap, scale](float x_mm, float y_mm) {
+    return bitmap.at(static_cast<int>(x_mm * scale), static_cast<int>(y_mm * scale));
+  };
+  const auto red = [](const std::uint8_t* pixel) {
+    return pixel != nullptr && pixel[2] > 200 && pixel[1] < 60 && pixel[0] < 60;
+  };
+  // The slice: x 96..100 mm, y 8..28 mm. Inside it the seal is red.
+  CHECK(red(at_mm(98.0f, 18.0f)));
+  CHECK(red(at_mm(96.5f, 9.0f)));
+  CHECK(red(at_mm(99.5f, 27.0f)));
+  // Either side of it the seal's own artwork is there but the page shows paper.
+  const std::uint8_t* left = at_mm(92.0f, 18.0f);
+  REQUIRE(left != nullptr);
+  CHECK(left[0] > 250);
+  CHECK(left[1] > 250);
+  CHECK(left[2] > 250);
+  const std::uint8_t* right = at_mm(112.0f, 18.0f);
+  REQUIRE(right != nullptr);
+  CHECK(right[0] > 250);
+  CHECK(right[1] > 250);
+  CHECK(right[2] > 250);
 }
 
 TEST(view_leaves_a_seal_picture_with_its_own_alpha_alone) {

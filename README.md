@@ -272,7 +272,9 @@ These are deliberate for this version, not gaps to be discovered later:
 
 - No text selection, copy, search, annotations other than seals, form fields, signature
   verification, multimedia or 3D. A signature's seal is drawn where its `StampAnnot` places
-  it, and the impression is read however the document carries it: a small OFD package embedded
+  it and cut to the `Clip` slice that stamp declares, which is how a 骑缝章 shows one narrow
+  strip of the same impression on every page of a stack; the impression is read however the
+  document carries it: a small OFD package embedded
   in the signed value, or a picture the DER wraps instead -- PNG, JPEG or the BMP a
   `SES_Seal` names (what iOFD and e-invoice signing software write). A picture that carries no
   alpha channel of its own has its near-white pixels keyed out, because a stamp's paper is not

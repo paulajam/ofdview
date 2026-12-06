@@ -656,9 +656,25 @@ void ViewCore::load_seals() {
   }
 }
 
+// A rectangle in page DIP as the clip region that cuts an impression down to the slice its stamp
+// names. The four corners walk the region the renderers fill, the same way a unit's own box does.
+ofd::ClipItem box_clip(float left, float top, float right, float bottom) {
+  ofd::ClipItem clip;
+  const float corners[4][2] = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+  for (int index = 0; index < 4; ++index) {
+    clip.segs.push_back(
+        ofd::PathSeg{index == 0 ? ofd::PathSeg::Kind::MoveTo : ofd::PathSeg::Kind::LineTo,
+                     {corners[index][0], corners[index][1]}});
+  }
+  clip.segs.push_back(ofd::PathSeg{ofd::PathSeg::Kind::Close, {}});
+  return clip;
+}
+
 // Puts the stamps that belong to page `index` on top of its list, each scaled to the Boundary
 // its signature declares. A seal whose package is its own page box scales by whichever of the
-// two axes is tighter, so a stamp is never stretched.
+// two axes is tighter, so a stamp is never stretched. A stamp that names a Clip shows only that
+// part of the impression, placed from the seal's own corner -- which is how a 骑缝章 shows one
+// slice per page of a stack.
 void ViewCore::append_seals(ofd::DisplayList& list, int index) const {
   if (!package || index < 0 || static_cast<std::size_t>(index) >= package->pages().size()) {
     return;
@@ -688,8 +704,27 @@ void ViewCore::append_seals(ofd::DisplayList& list, int index) const {
     if (!std::isfinite(scale) || !(scale > 0.0f)) {
       continue;
     }
+    // The slice `Clip` names is a box inside the impression, so it lands on the page from the
+    // seal's own corner: `Boundary` places the artwork, and `Clip` then cuts it. A slice the stamp
+    // did not write is no slice at all -- the whole impression shows.
+    bool cut = false;
+    if (seal.clip) {
+      const ofd::BBox& slice = *seal.clip;
+      // A box is not normalised, so an inverted one is folded the right way round, as a unit's own
+      // Boundary is.
+      const float left = seal.boundary.x + std::min(slice.x, slice.x + slice.w);
+      const float top = seal.boundary.y + std::min(slice.y, slice.y + slice.h);
+      const float right = seal.boundary.x + std::max(slice.x, slice.x + slice.w);
+      const float bottom = seal.boundary.y + std::max(slice.y, slice.y + slice.h);
+      list.items.push_back(box_clip(left * ofd::kDipPerMm, top * ofd::kDipPerMm,
+                                    right * ofd::kDipPerMm, bottom * ofd::kDipPerMm));
+      cut = true;
+    }
     ofd::append_transformed(list, seal_list, scale, seal.boundary.x * ofd::kDipPerMm,
                             seal.boundary.y * ofd::kDipPerMm);
+    if (cut) {
+      list.items.push_back(ofd::ClipPopItem{});
+    }
   }
   if (page_bracket) {
     list.items.push_back(ofd::ClipPopItem{});

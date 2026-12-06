@@ -276,6 +276,7 @@ void append_signature(const Package& package, std::string_view entry,
     SealStamp stamp;
     stamp.page_id = annot.page_ref;
     stamp.boundary = annot.boundary;
+    stamp.clip = annot.clip;
     if (!(stamp.boundary.w > 0.0f) || !(stamp.boundary.h > 0.0f)) {
       continue;
     }

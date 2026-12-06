@@ -275,7 +275,7 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                                        std::string_view stamp_boundary, bool with_seal,
-                                       bool relative_paths) {
+                                       bool relative_paths, std::string_view stamp_clip) {
   // The seal impression: a 30 x 20 mm page of its own, the size a StampAnnot usually covers.
   const std::string seal_box = "0 0 30 20";
   ZipWriter seal_writer;
@@ -337,8 +337,10 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
              std::string(kXmlDeclaration) + "<ofd:Signature " +
                  std::string(kOfdNsDeclaration) +
                  "><ofd:SignedInfo><ofd:StampAnnot ID=\"1\" PageRef=\"1\" Boundary=\"" +
-                 std::string(stamp_boundary) +
-                 "\"/></ofd:SignedInfo>"
+                 std::string(stamp_boundary) + "\"" +
+                 (stamp_clip.empty() ? std::string()
+                                     : " Clip=\"" + std::string(stamp_clip) + "\"") +
+                 "/></ofd:SignedInfo>"
                  "<ofd:SignedValue>" +
                  std::string(relative_paths ? "SignedValue.dat"
                                             : "/Doc_0/Signs/Sign_0/SignedValue.dat") +
