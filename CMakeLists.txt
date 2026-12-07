@@ -52,6 +52,7 @@ add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
                              src/render/gdiplus/gdiplus_images.cpp
                              src/render/gdiplus/gdiplus_fonts.cpp
                              src/render/gdiplus/gdiplus_renderer.cpp
+                             src/doc/doc_core.cpp
                              src/view/view.cpp src/api/ofdview_api.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
                                         ${CMAKE_CURRENT_SOURCE_DIR}/include)
