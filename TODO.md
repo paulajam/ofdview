@@ -74,10 +74,18 @@ encode through WIC (`IWICImagingFactory`, `windowscodecs.dll`), which is Windows
 XP `CoCreateInstance(CLSID_WICImagingFactory)` answers nothing, so a page with a picture draws
 without it and an export to PNG fails.
 
-The smallest fix: a decode path that does not need WIC, for the formats an OFD package carries.
-GDI+'s own `GdipLoadImageFromStream` handles PNG, JPEG and TIFF on XP and is already linked, so the
-fallback belongs in `src/render/image_cache.cpp` where the bytes and their mask arrive. PNG
-*encoding* has no GDI+ equivalent: `render_to_png` would need a minimal writer (zlib is already
-vendored) or would have to answer OFD_E_UNSUPPORTED on such a system. Neither is started: none of
-this has been run on a machine with XP, and the DPI and font paths have not been exercised there
-either.
+The smallest fix is two paths, and neither needs new code in a format:
+
+- Decoding: `src/render/gdiplus/gdiplus_images.cpp` already decodes with `GdipLoadImageFromStream`
+  over a memory stream -- GDI+ 1.0 carries its own PNG, JPEG, BMP, GIF and TIFF codecs and Windows
+  XP ships it -- so the GDI+ backend needs no WIC at all. Only `src/render/image_cache.cpp`, the
+  Direct2D backend's, does. A picture on XP therefore wants the GDI+ backend, which is what
+  OFD_BACKEND_AUTO already falls back to when Direct2D cannot be made.
+- Encoding: `include/ofdview/ofdview.hpp`'s `render_to_png` opens `CLSID_WICImagingFactory` itself
+  and never asks which backend drew, so it fails on XP even behind GDI+. GDI+ can write PNG on its
+  own -- `GdipSaveImageToStream` with the `image/png` codec from `GetImageEncoders`, present since
+  GDI+ 1.0 -- so the writer only has to pick the codec, and carry the DPI the export documents by
+  setting the `pHYs` chunk on the image before saving it.
+
+Neither is started: none of this has been run on a machine with XP, and the DPI and font paths
+have not been exercised there either.
