@@ -634,6 +634,61 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_clip_an_object_to_its_own_
   }
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_clip_a_rectangle_at_the_targets_scale) {
+  // A clip whose region is a rectangle needs no mask: Direct2D clips an axis-aligned rectangle
+  // without an intermediate surface, and a layer costs one. Every object Boundary is such a
+  // rectangle -- a page of converted text carries one per glyph -- so the fast path is the common
+  // case, and it has to place the rectangle in the target's own pixels: the box here is page DIP
+  // 20..60 and the target draws at 2x, so the ink stays inside device 40..120.
+  constexpr float kScale = 2.0f;
+  DisplayList list;
+  list.width_dip = 60.0f;
+  list.height_dip = 60.0f;
+
+  ofd::ClipItem clip;
+  clip.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {20.0f, 20.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {60.0f, 20.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {60.0f, 60.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {20.0f, 60.0f}},
+               ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  list.items.push_back(clip);
+
+  // The square runs past the clip's top and left edges, so a pixel outside the clip that would be
+  // red without it, and one inside it, is what the case asserts.
+  ofd::PathItem square;
+  square.segs = {ofd::PathSeg{ofd::PathSeg::Kind::MoveTo, {0.0f, 0.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {55.0f, 0.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {55.0f, 55.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::LineTo, {0.0f, 55.0f}},
+                 ofd::PathSeg{ofd::PathSeg::Kind::Close, {}}};
+  square.fill = 0xFFFF0000u;
+  list.items.push_back(square);
+  list.items.push_back(ofd::ClipPopItem{});
+
+  for (const ofd::render::BackendKind kind :
+       {ofd::render::BackendKind::Direct2D, ofd::render::BackendKind::GdiPlus}) {
+    const ofd::test::Bitmap bitmap = ofd::test::render_page_with(kind, list, kScale);
+    REQUIRE(bitmap.w == 120);
+    REQUIRE(bitmap.h == 120);
+    // Page DIP (30, 30) and (50, 50): inside the clip, which is 20..60 either way.
+    for (const int at : {60, 100}) {
+      const std::uint8_t* const inside = bitmap.at(at, at);
+      REQUIRE(inside != nullptr);
+      CHECK(inside[2] > 200);
+      CHECK(inside[0] < 60);
+    }
+    // Page DIP (10, 10) and (17, 30): inside the square, above and left of the clip.
+    const std::uint8_t* const above = bitmap.at(20, 20);
+    REQUIRE(above != nullptr);
+    CHECK(above[0] > 200);
+    CHECK(above[2] > 200);
+    const std::uint8_t* const left = bitmap.at(34, 60);
+    REQUIRE(left != nullptr);
+    CHECK(left[0] > 200);
+    CHECK(left[2] > 200);
+  }
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_stroke_the_closing_edge) {
   // A closed path's last edge is the one the `C` operator adds: the segment from the current
   // point back to where the subpath started. intro-数科 draws every card border that way, and

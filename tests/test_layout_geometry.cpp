@@ -1423,6 +1423,69 @@ TEST(layout_clips_a_unit_to_its_boundary) {
   CHECK(std::holds_alternative<ClipPopItem>(list.items[5]));
 }
 
+TEST(layout_a_boundary_that_covers_the_page_cuts_nothing) {
+  // A converted page writes its own page box as the Boundary of every glyph on it. Such a cut can
+  // only be the page's own bracket applied a second time, so it is not pushed: a backend that clips
+  // with a layer pays a mask the size of the page for each one, and a page of four thousand glyphs
+  // is four thousand of them. A box smaller than the page is a cut and stays one.
+  PathObject covered = path_object("M 10 10 L 20 40");
+  covered.boundary = BBox{0.0f, 0.0f, 210.0f, 297.0f};
+  covered.has_boundary = true;
+
+  const DisplayList whole = layout_objects({covered});
+  REQUIRE(whole.items.size() == std::size_t{1});
+  CHECK(std::get_if<ClipItem>(&whole.items[0]) == nullptr);
+  CHECK(std::get_if<PathItem>(&whole.items[0]) != nullptr);
+
+  PathObject inner = path_object("M 10 10 L 20 40");
+  inner.boundary = BBox{0.0f, 0.0f, 100.0f, 100.0f};
+  inner.has_boundary = true;
+
+  const DisplayList cut = layout_objects({inner});
+  REQUIRE(cut.items.size() == std::size_t{3});
+  CHECK(std::holds_alternative<ClipItem>(cut.items[0]));
+  CHECK(std::holds_alternative<PathItem>(cut.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(cut.items[2]));
+}
+
+TEST(layout_keeps_a_turned_boundary_that_holds_the_page) {
+  // A box a group turns is a quad, not a rectangle: here the rectangle that holds the turned box
+  // covers the page while the box itself leaves the page's corners out. Only a region that is
+  // axis-aligned on the page can be dismissed by its corners, so this one stays a cut.
+  PathObject child = path_object("M 0 0 L 10 0 L 10 10");
+  child.boundary = BBox{0.0f, 0.0f, 210.0f, 297.0f};
+  child.has_boundary = true;
+  Matrix turn;  // 45 degrees about the group's origin, then to the right
+  const float k = 0.70710678f;
+  turn.a = k;
+  turn.b = k;
+  turn.c = -k;
+  turn.d = k;
+  turn.e = 125.0f;
+  const auto group = composite_object(BBox{0.0f, 0.0f, 210.0f, 297.0f}, {child}, turn);
+
+  const DisplayList list = layout_objects({group});
+  CHECK(std::holds_alternative<ClipItem>(list.items.front()));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items.back()));
+}
+
+TEST(layout_keeps_a_page_covering_boundary_when_the_page_box_is_unknown) {
+  // With no `Area` there is no page bracket, so a Boundary that would have covered one is the only
+  // cut the page has: it stays, or the page would come out unclipped.
+  PathObject path = path_object("M 10 10 L 20 40");
+  path.boundary = BBox{0.0f, 0.0f, 210.0f, 297.0f};
+  path.has_boundary = true;
+  const ofd::schema::Page page = test::page_of(std::vector<PageObject>{path}, std::nullopt);
+  LayoutInput in;
+  in.content = &page;
+  const DisplayList list = ofd::layout_page(in);
+
+  REQUIRE(list.items.size() == std::size_t{3});
+  CHECK(std::holds_alternative<ClipItem>(list.items[0]));
+  CHECK(std::holds_alternative<PathItem>(list.items[1]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[2]));
+}
+
 TEST(layout_clips_a_unit_inside_a_composite_where_the_composite_put_it) {
   // A child's box is written in its group's space, so the group's own frame is what places the cut:
   // a box at (1, 2) inside a group at (20, 30) cuts at (21, 32), not at (1, 2) on the page.

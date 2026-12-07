@@ -1,5 +1,6 @@
 #include "ofd/layout_internal.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -101,6 +102,61 @@ bool object_visible(const schema::PageObject& object) {
   return true;
 }
 
+// Whether a clip region covers the page: a Boundary that does is the page's own box written
+// again, and the page's bracket already cuts there. Only a region that is still an axis-aligned
+// rectangle on the page can be judged by its corners -- a box a composite turned is a quad, and
+// the rectangle that holds it can cover the page while the region itself does not -- and a page
+// whose box is not known pushes no bracket at all, so nothing is skipped for one.
+bool covers_page(const DisplayList& list, const ClipItem& clip) {
+  if (!(list.width_dip > 0.0f) || !(list.height_dip > 0.0f) || !clip.texts.empty()) {
+    return false;
+  }
+  float x[4] = {};
+  float y[4] = {};
+  std::size_t corners = 0;
+  for (const PathSeg& seg : clip.segs) {
+    if (seg.kind == PathSeg::Kind::Close) {
+      continue;
+    }
+    if ((seg.kind != PathSeg::Kind::MoveTo && seg.kind != PathSeg::Kind::LineTo) || corners == 4 ||
+        !std::isfinite(seg.x[0]) || !std::isfinite(seg.x[1])) {
+      return false;
+    }
+    x[corners] = seg.x[0];
+    y[corners] = seg.x[1];
+    ++corners;
+  }
+  if (corners != 4) {
+    return false;
+  }
+  float left = x[0];
+  float right = x[0];
+  float top = y[0];
+  float bottom = y[0];
+  for (std::size_t index = 1; index < 4; ++index) {
+    left = x[index] < left ? x[index] : left;
+    right = x[index] > right ? x[index] : right;
+    top = y[index] < top ? y[index] : top;
+    bottom = y[index] > bottom ? y[index] : bottom;
+  }
+  if (!(right > left) || !(bottom > top)) {
+    return false;
+  }
+  bool corner_seen[2][2] = {};
+  for (std::size_t index = 0; index < 4; ++index) {
+    if ((x[index] != left && x[index] != right) || (y[index] != top && y[index] != bottom)) {
+      return false;  // off the box: a turned or sheared region, not a rectangle
+    }
+    const bool at_right = x[index] == right;
+    const bool at_bottom = y[index] == bottom;
+    if (corner_seen[at_bottom ? 1 : 0][at_right ? 1 : 0]) {
+      return false;
+    }
+    corner_seen[at_bottom ? 1 : 0][at_right ? 1 : 0] = true;
+  }
+  return left <= 0.0f && top <= 0.0f && right >= list.width_dip && bottom >= list.height_dip;
+}
+
 }  // namespace
 
 void PagePainter::paint_objects(const std::vector<schema::PageObject>& objects, const Frame& frame,
@@ -138,7 +194,15 @@ void PagePainter::paint_object(const schema::PageObject& object, const Frame& fr
   }
   const std::size_t first_item = list_.items.size();
   if (object_has_boundary(object)) {
-    list_.items.push_back(clip_item(boundary, frame));
+    ClipItem box = clip_item(boundary, frame);
+    // A box that covers the page cuts nothing: every item on a page is already inside the page's
+    // own bracket, so this cut can only be a no-op -- and it is not free. A converted page writes
+    // its page box as the Boundary of every glyph on it, and a backend that clips with a layer pays
+    // a mask the size of the page for each one, which is what drove a 4300-glyph page past the
+    // address space of a 32-bit process.
+    if (!covers_page(list_, box)) {
+      list_.items.push_back(std::move(box));
+    }
   }
   // An object's own `Clips` are written in its own space, and each area's own CTM turns the numbers
   // that area holds -- the object's CTM is no part of that, so the two are handed down separately
