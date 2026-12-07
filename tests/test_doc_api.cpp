@@ -62,6 +62,13 @@ constexpr char kLeftHalfPage[] =
     "Data=\"M 0 0 L 50 0 L 50 50 L 0 50 Z\"/>"
     "</ofd:Layer>";
 
+// A run of text whose font resource the package does not ship: both faces fall back to a system
+// font, and a text run is where the two backends stop agreeing pixel for pixel.
+constexpr char kTextLayer[] =
+    "<ofd:Layer><ofd:TextObject ID=\"2\" Font=\"10\" Size=\"8\" Boundary=\"60 10 30 10\" "
+    "FillColor=\"#102030\"><ofd:TextCode X=\"62\" Y=\"18\">OfdView</ofd:TextCode>"
+    "</ofd:TextObject></ofd:Layer>";
+
 constexpr std::uint32_t kInk = 0xFF000000u;       // opaque black, premultiplied BGRA
 constexpr std::uint32_t kPaper = 0xFFFFFFFFu;     // opaque white
 constexpr std::uint32_t kSentinel = 0xFF00FF00u;  // opaque green: what a render must not touch
@@ -333,8 +340,11 @@ TEST(doc_render_refuses_a_rotation_that_is_not_a_quarter) {
 
 TEST(doc_render_matches_the_control_export) {
   // The promise the two faces are one page path: the control's own export of a page and this
-  // API's render of it are the same pixels, at the same scale, on the same backend.
-  const std::vector<std::byte> bytes = ofd::test::make_page_ofd(kLeftHalfPage, 100.0f, 50.0f);
+  // API's render of it are the same pixels, at the same scale, on the same backend. The page has
+  // ink, paper and a text run in it, because text and antialiasing are where two backends stop
+  // agreeing and where a comparison of two different rasterisers would be a mistake.
+  const std::vector<std::byte> bytes =
+      ofd::test::make_page_ofd(std::string(kLeftHalfPage) + kTextLayer, 100.0f, 50.0f);
   const std::filesystem::path file =
       std::filesystem::temp_directory_path() / L"ofdview_doc_matches_control.ofd";
   {
@@ -354,10 +364,19 @@ TEST(doc_render_matches_the_control_export) {
   ofd_bitmap exported{};
   REQUIRE(ofd_view_render_to_bitmap(view, 0, 1.0f, &exported) == OFD_OK);
 
+  // The document is opened with the backend the control actually got, and no fallback: the two
+  // backends do not agree with each other, so comparing across them would test nothing.
+  ofd::doc::BackendRequest same_backend;
+  same_backend.kind = ofd_view_backend(view) == OFD_BACKEND_GDIPLUS
+                          ? ofd::render::BackendKind::GdiPlus
+                          : ofd::render::BackendKind::Direct2D;
+  same_backend.allow_fallback = false;
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_path(file.wstring(), any_backend());
+      ofd::doc::DocCore::open_path(file.wstring(), same_backend);
   REQUIRE(document != nullptr);
+  CHECK(document->backend_kind() == same_backend.kind);
   ofd::doc::PageCore page{document.get(), 0};
+  page.list = document->page_list(0, &page.report);
   OwnedSurface owned =
       make_surface(static_cast<int>(exported.width), static_cast<int>(exported.height), 0);
   std::string error;
@@ -561,6 +580,8 @@ TEST(doc_api_refuses_a_page_whose_document_closed) {
   double height_pt = 0.0;
   CHECK_EQ(ofd_page_size(page, &width_pt, &height_pt), OFD_E_INVALID_ARG);
   CHECK_EQ(ofd_page_report(page), std::string());
+  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+  CHECK(std::string(ofd_last_error_message()).find("closed") != std::string::npos);
 
   ofd_page_close(page);
   ofd_shutdown();
@@ -677,4 +698,164 @@ TEST(doc_api_readme_snippet_draws_a_page) {
 
   std::error_code ignored;
   std::filesystem::remove(file, ignored);
+}
+
+TEST(doc_api_handle_survives_its_document_but_not_its_life) {
+  // The promises of ofd_doc.h: a page whose document closed is refused, closing a document twice
+  // does nothing, and a stale document handle cannot reach the document that reuses its memory.
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> first = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  const std::vector<std::byte> second = page_ofd("0 0 100 50", "0 0 100 50", "");
+
+  ofd_doc* a = nullptr;
+  REQUIRE(ofd_doc_open_memory(first.data(), first.size(), &a) == OFD_OK);
+  ofd_page* page_a = nullptr;
+  REQUIRE(ofd_page_open(a, 0, &page_a) == OFD_OK);
+  ofd_doc_close(a);
+
+  // A second document, which the allocator may well place where the first one was.
+  ofd_doc* b = nullptr;
+  REQUIRE(ofd_doc_open_memory(second.data(), second.size(), &b) == OFD_OK);
+  CHECK_EQ(ofd_doc_page_count(b), 1);
+
+  // The page of the closed document is refused, not followed into b.
+  std::vector<std::uint8_t> pixels(100 * 50 * 4, 0);
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_init(&surface, pixels.data(), 100, 50, 0) == OFD_OK);
+  CHECK_EQ(ofd_page_render(page_a, &surface, 0, 0, 100, 50, 0), OFD_E_INVALID_ARG);
+  std::uint32_t untouched = 0;
+  std::memcpy(&untouched,
+              surface.pixels + static_cast<std::size_t>(25) * static_cast<std::size_t>(surface.stride) +
+                  static_cast<std::size_t>(25) * 4,
+              sizeof untouched);
+  CHECK_EQ(untouched, 0u);  // nothing was drawn
+
+  // And closing the stale document handle again leaves b alone: it is still open and drawable.
+  ofd_doc_close(a);
+  CHECK_EQ(ofd_doc_page_count(b), 1);
+  ofd_page* page_b = nullptr;
+  REQUIRE(ofd_page_open(b, 0, &page_b) == OFD_OK);
+  CHECK_EQ(ofd_page_render(page_b, &surface, 0, 0, 100, 50, 0), OFD_OK);
+
+  ofd_page_close(page_a);
+  ofd_page_close(page_b);
+  ofd_doc_close(b);
+  ofd_shutdown();
+}
+
+TEST(doc_page_handle_holds_its_own_layout) {
+  // A page handle is opened once and drawn many times: what it holds is that page's layout, whatever
+  // else the document lays out in between -- four pages, one more than the document keeps.
+  std::unique_ptr<ofd::doc::DocCore> document =
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(ofd::test::make_minimal_ofd(4, 100.0f, 50.0f)),
+                                    any_backend());
+  REQUIRE(document != nullptr);
+  CHECK_EQ(document->page_count(), 4);
+
+  std::vector<ofd::doc::PageCore> pages;
+  for (int index = 0; index < 4; ++index) {
+    ofd::doc::PageCore page{document.get(), index};
+    page.list = document->page_list(index, &page.report);
+    pages.push_back(std::move(page));
+  }
+  CHECK_EQ(document->layout_count(), 4);
+
+  OwnedSurface owned = make_surface(100, 50, 0);
+  std::string error;
+  for (const ofd::doc::PageCore& page : pages) {
+    for (int render = 0; render < 3; ++render) {
+      REQUIRE(ofd::doc::RenderResult::Drawn ==
+              ofd::doc::render_surface(*document, page, owned.view, 0, 0, 100, 50, 0, &error));
+    }
+  }
+  // Twelve renders later, still four layouts: the document's cache is not what a handle draws from.
+  CHECK_EQ(document->layout_count(), 4);
+}
+
+TEST(doc_api_surface_free_leaves_a_callers_buffer_alone) {
+  // A surface of the caller's own memory is the caller's to release: ofd_surface_free() forgets it
+  // and hands nothing to the allocator. Getting this wrong is a heap corruption, not a status.
+  std::vector<std::uint8_t> buffer(16 * 16 * 4, 0x5A);
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_init(&surface, buffer.data(), 16, 16, 0) == OFD_OK);
+  surface.pixels[0] = 0x11;
+  ofd_surface_free(&surface);
+  CHECK(surface.pixels == nullptr);
+  CHECK_EQ(surface.width, 0);
+  CHECK_EQ(buffer[0], 0x11);              // the buffer is still the test's
+  CHECK_EQ(buffer[buffer.size() - 1], 0x5A);
+
+  // A surface the library made is released, and releasing it twice does nothing.
+  ofd_surface owned{};
+  REQUIRE(ofd_surface_alloc(&owned, 8, 8) == OFD_OK);
+  void* const pixels = owned.pixels;
+  CHECK(pixels != nullptr);
+  ofd_surface_free(&owned);
+  CHECK(owned.pixels == nullptr);
+  ofd_surface_free(&owned);
+}
+
+TEST(doc_api_refuses_a_row_it_cannot_measure) {
+  std::vector<std::uint8_t> buffer(16);
+  ofd_surface surface{};
+  // Four bytes a pixel: this row is wider than an int can count, so it is refused rather than
+  // wrapped into a shorter stride a render would walk past.
+  CHECK_EQ(ofd_surface_init(&surface, buffer.data(), 600000000, 1, 0), OFD_E_INVALID_ARG);
+  CHECK_EQ(surface.pixels, nullptr);
+  CHECK_EQ(ofd_surface_init(&surface, buffer.data(), 4, 1, 15), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_surface_init(&surface, buffer.data(), 4, 1, 16), OFD_OK);
+  CHECK_EQ(surface.stride, 16);
+}
+
+TEST(doc_api_answers_the_threads_backend_before_a_document) {
+  CHECK_EQ(ofd_init_backend(), OFD_BACKEND_AUTO);   // nothing initialised on this thread
+  ofd_init_options options{};
+  options.struct_size = sizeof options;
+  options.backend = OFD_BACKEND_GDIPLUS;
+  REQUIRE(ofd_init(&options) == OFD_OK);
+  CHECK_EQ(ofd_init_backend(), OFD_BACKEND_GDIPLUS);
+  ofd_shutdown();
+  CHECK_EQ(ofd_init_backend(), OFD_BACKEND_AUTO);
+}
+
+TEST(doc_api_refuses_a_box_a_rasteriser_cannot_measure) {
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+
+  std::vector<std::uint8_t> pixels(4 * 4 * 4, 0);
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_init(&surface, pixels.data(), 4, 4, 0) == OFD_OK);
+  CHECK_EQ(ofd_page_render(page, &surface, 0, 0, 1 << 20, 4, 0), OFD_E_INVALID_ARG);
+  CHECK(std::string(ofd_last_error_message()).find("65536") != std::string::npos);
+
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_api_page_report_names_a_system_font_fallback) {
+  // A text object whose font resource the package does not ship: the run is drawn with a system
+  // font, and the page's report is the sentence the control raises about it.
+  const char* text_page =
+      "<ofd:Layer><ofd:TextObject ID=\"1\" Font=\"10\" Size=\"10\" "
+      "Boundary=\"10 10 80 20\" FillColor=\"#000000\">"
+      "<ofd:TextCode X=\"15\" Y=\"25\">Fallback</ofd:TextCode></ofd:TextObject></ofd:Layer>";
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", text_page);
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+
+  const std::string report(ofd_page_report(page));
+  CHECK(report.find("page 1:") == 0);
+  CHECK(report.find("fell back to a system font") != std::string::npos);
+
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_shutdown();
 }

@@ -49,4 +49,10 @@ void append_seals(DisplayList& list, const Package& package, const SealSet& seal
 DisplayList lay_out_page(const Package& package, const ResourceSet& resources, const SealSet& seals,
                          int index0, std::string* report);
 
+// The message a page's text produces when runs of it were drawn with a system font the document did
+// not name -- one sentence naming the page and how many runs, in the wording the control raises as
+// OFD_EVENT_ERROR -- or "" when every run was drawn with the face the document's font resource
+// names. `degraded` is the display list's own count.
+std::string font_fallback_report(int index0, int degraded);
+
 }  // namespace ofd

@@ -253,4 +253,12 @@ DisplayList lay_out_page(const Package& package, const ResourceSet& resources,
   return laid_out;
 }
 
+std::string font_fallback_report(int index0, int degraded) {
+  if (degraded <= 0) {
+    return {};
+  }
+  return "page " + std::to_string(index0 + 1) + ": " + std::to_string(degraded) +
+         " text run(s) fell back to a system font";
+}
+
 }  // namespace ofd

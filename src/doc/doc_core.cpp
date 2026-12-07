@@ -19,6 +19,11 @@ namespace {
 // open in display lists.
 constexpr std::size_t kPageCacheLimit = 3;
 
+// A box larger than this in either direction is refused rather than rendered: both backends size the
+// page's pixel bitmap from the fit scale in an int, so a box no rasteriser can measure is a
+// question about an overflow, not about a picture.
+constexpr int kMaxBoxSide = 1 << 16;
+
 // The document's bytes, because Package::open_file reports "cannot read the file" and "read it, and
 // it is not a package" with the same exception and the two are different answers to a caller.
 std::vector<std::byte> read_document(const std::wstring& path) {
@@ -182,6 +187,17 @@ const DisplayList& DocCore::page_list(int index0, std::string* report) {
 
   std::string message;
   DisplayList list = lay_out_page(package_, resources_, seals_, index0, &message);
+  ++layout_count_;
+  // A page's message is every sentence the control would raise for it, in its own words: the
+  // elements it could not read as the standard writes them, and the text it had to draw with a
+  // system font. A host that logs the page's report logs what the control's callback would say.
+  const std::string fallback = font_fallback_report(index0, list.degraded_font_count);
+  if (!fallback.empty()) {
+    if (!message.empty()) {
+      message += ' ';
+    }
+    message += fallback;
+  }
   if (cache_.size() >= kPageCacheLimit) {
     cache_.erase(cache_.begin());
   }
@@ -190,6 +206,10 @@ const DisplayList& DocCore::page_list(int index0, std::string* report) {
     *report = cache_.back().report;
   }
   return cache_.back().list;
+}
+
+const DisplayList& page_display_list(DocCore& document, const PageCore& page) {
+  return page.list.has_value() ? *page.list : document.page_list(page.index0);
 }
 
 void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
@@ -226,6 +246,9 @@ RenderResult render_surface(DocCore& document, const PageCore& page, const Surfa
   if (width <= 0 || height <= 0) {
     return fail("the box has no area");
   }
+  if (width > kMaxBoxSide || height > kMaxBoxSide) {
+    return fail("the box is larger than 65536 pixels either way");
+  }
   if (rotate < 0 || rotate > 270 || rotate % 90 != 0) {
     return fail("rotate must be 0, 90, 180 or 270");
   }
@@ -236,9 +259,12 @@ RenderResult render_surface(DocCore& document, const PageCore& page, const Surfa
     return fail("page index out of range");
   }
 
-  double page_w_pt = 0.0;
-  double page_h_pt = 0.0;
-  document.page_size_pt(page.index0, &page_w_pt, &page_h_pt);
+  // The page's own layout, which is also where its size comes from: asking the document for the
+  // size would lay the page out again, and a page handle is what a caller opens so that does not
+  // happen.
+  const DisplayList& list = page_display_list(document, page);
+  const double page_w_pt = static_cast<double>(dip_to_pt(list.width_dip));
+  const double page_h_pt = static_cast<double>(dip_to_pt(list.height_dip));
   if (!(page_w_pt > 0.0) || !(page_h_pt > 0.0)) {
     return fail("the page has no area");
   }
@@ -257,12 +283,15 @@ RenderResult render_surface(DocCore& document, const PageCore& page, const Surfa
 
   render::Bitmap bitmap;
   std::string reason;
-  const DisplayList& list = document.page_list(page.index0);
   if (!document.backend().render_page(list, scale_dip, dpi, &bitmap, &reason)) {
     if (error != nullptr) {
       *error = reason.empty() ? "the page could not be rendered" : reason;
     }
     return RenderResult::BackendFailed;
+  }
+  if (rotate == 0) {
+    copy_into(bitmap, surface, left, top);
+    return RenderResult::Drawn;
   }
   copy_into(turn_quarters(bitmap, rotate / 90), surface, left, top);
   return RenderResult::Drawn;

@@ -117,10 +117,12 @@ const char*  ofd_last_error_message(void);
 ```
 
 - `ofd_init` is per thread: it is the thread the COM apartment and the backend factories are made
-  on. Process-wide it is refcounted, and the first successful call settles the backend for the
-  process: `OFD_BACKEND_AUTO` reads `OFDVIEW_BACKEND` exactly as the control does, and a later
-  call naming a different backend that is already settled is `OFD_E_INVALID_ARG`, because two
-  rasterisers in one process is not something a caller should get by accident.
+  on. Its references are counted per thread, and the thread's first successful call settles that
+  thread's backend: `OFD_BACKEND_AUTO` reads `OFDVIEW_BACKEND` exactly as the control does, and a
+  later call on the same thread naming a different backend is `OFD_E_INVALID_ARG`, because the
+  documents it already has cannot have their rasteriser changed under them. It is per thread and
+  not per process because the rasteriser is: the COM apartment a backend is made on and the
+  factory behind it belong to one thread, and a control already picks a backend per view.
 - A document and its pages belong to the thread that opened them. Several documents may be open
   at once, on one thread or on several; a page must be closed before the document it came from.
 - `ofd_doc_page_size` and `ofd_page_size` answer **points** (1/72 inch), the unit pdfium reports a
@@ -178,4 +180,7 @@ in the path, and it is the one the control's own export makes.
 - The wording of `ofd_page_report`'s text, which should be the control's event text with the
   same sentences, so a host that reads both reads one thing.
 - How many laid-out pages `DocCore` keeps beyond the ones open page handles hold: a document-level
-  size call lays out a page, and the next call for the same page should not pay for it twice.
+  size call lays out a page, and the next call for the same page should not pay for it twice. Settled
+  as: a page handle holds its page's own display list, taken when it opened, so a handle's renders
+  never depend on the document's three-page cache; the document's cache only serves the
+  document-level size and report calls.

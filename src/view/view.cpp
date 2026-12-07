@@ -619,13 +619,10 @@ const ofd::DisplayList& ViewCore::page_list(int index) {
   // Text that fell back to another font is not the document as written, and the count the display
   // list carries is the one for this page: the font provider only keeps a running total for the
   // whole document, which says nothing about where the fallback is.
-  const int degraded = laid_out.degraded_font_count;
-  if (degraded == 0) {
+  const std::string reason = ofd::font_fallback_report(index, laid_out.degraded_font_count);
+  if (reason.empty()) {
     return laid_out;
   }
-  const std::string reason = "page " + std::to_string(index + 1) + ": " +
-                             std::to_string(degraded) +
-                             " text run(s) fell back to a system font";
   report_error(reason);
   // The host's callback may have re-entered the control -- jumped pages, resized it -- and every
   // layout goes into a three-page cache, so the page just laid out may be gone and the reference

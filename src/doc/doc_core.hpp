@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -70,6 +71,10 @@ class DocCore {
   int page_count() const noexcept;
   render::BackendKind backend_kind() const noexcept;
   render::Backend& backend() noexcept { return *backend_; }
+  // How many pages this document has laid out since it opened. Nothing draws differently for it: it
+  // is the one number that says whether a page handle reused the layout it opened with instead of
+  // asking the document for the page again.
+  int layout_count() const noexcept { return layout_count_; }
 
   // The page's laid-out size in points, 1/72 inch: the box its own content was measured with,
   // which beats the `PageArea` Document.xml declares. Lays the page out if it is not laid out
@@ -79,6 +84,9 @@ class DocCore {
   // The laid-out page, from the cache when it is there. `report`, when it is not null, receives
   // the page's one message -- what the control raises as an OFD_EVENT_ERROR for it -- and an empty
   // string when there is nothing to say. The reference is valid until the next page is laid out.
+  // The report is the page's whole message: what the schema layer could not read as the standard
+  // writes it, and the text that fell back to a system font, in the words the control raises for
+  // the same page.
   const DisplayList& page_list(int index0, std::string* report = nullptr);
 
  private:
@@ -97,6 +105,7 @@ class DocCore {
   ResourceSet resources_;
   SealSet seals_;
   std::unique_ptr<render::Backend> backend_;
+  int layout_count_{0};
   // The last few laid-out pages, newest last, the way the control keeps them: a host that renders
   // one page many times, or asks its size after drawing it, pays for the layout once.
   std::vector<CachedPage> cache_;
@@ -108,10 +117,18 @@ class DocCore {
 struct PageCore {
   DocCore* document{nullptr};
   int index0{0};
-  // The page's one message, kept here once a caller has asked for it, so the C API can answer a
-  // pointer that outlives the call.
+  // The page's own layout, taken when the handle opened, so that every render through the handle
+  // reuses it whatever else the document lays out in between. A handle costs one page's worth of
+  // display list, which is what an open page handle is for; a handle whose document laid the page
+  // out already copies that rather than laying it out again.
+  std::optional<DisplayList> list;
+  // The page's one message, kept here so the C API can answer a pointer that outlives the call.
   std::string report;
 };
+
+// The layout `page` draws from: its own when it holds one, and the document's cache otherwise (a
+// handle a caller built itself, which the C API never does).
+const DisplayList& page_display_list(DocCore& document, const PageCore& page);
 
 // What render_surface() did. The two failures are kept apart because the C API reports them with
 // different statuses: an argument the caller can fix, and a rasteriser that could not draw.
@@ -123,9 +140,11 @@ enum class RenderResult { Drawn, InvalidArgument, BackendFailed };
 // page covers are opaque white paper with the page's content on top; the rest of the surface is
 // left exactly as it was, so a caller may tile several pages into one buffer.
 //
-// False with `*error` set when the page cannot be drawn -- a box or a surface with no area, a
-// stride shorter than a row, a rotation that is not a quarter turn, a page of another document,
-// or a backend that failed. Throws PackageError when the page cannot be read at all.
+// RenderResult::InvalidArgument, with `*error` set, when the page cannot be drawn for a reason the
+// caller can fix -- a box or a surface with no area, a box larger than a rasteriser can measure, a
+// stride shorter than a row, a rotation that is not a quarter turn, a page of another document --
+// and RenderResult::BackendFailed when the rasteriser itself could not draw the page. Throws
+// PackageError when the page cannot be read at all.
 RenderResult render_surface(DocCore& document, const PageCore& page, const Surface& surface, int left,
                             int top, int width, int height, int rotate, std::string* error);
 

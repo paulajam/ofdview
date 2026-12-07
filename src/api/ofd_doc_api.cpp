@@ -7,10 +7,12 @@
 
 #include <objbase.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,6 +21,7 @@
 #include <vector>
 
 #include "doc/doc_core.hpp"
+#include "ofd/units.hpp"
 #include "ofd/schema/read.hpp"
 #include "ofdview/ofd_doc.h"
 #include "render/backend.hpp"
@@ -42,37 +45,49 @@ struct ThreadState {
 
 thread_local ThreadState g_thread;
 
-// The documents that are open, so that a page handle whose document has been closed is refused
-// rather than followed into freed memory, and so that closing a document twice does nothing. The
-// rule is still the header's -- pages are closed before their document -- but a caller that breaks
-// it gets a status instead of a crash. The container is process-wide because handles cross threads
-// only in the sense that they must not.
-std::mutex& live_mutex() {
+// A document's liveness: the flag its handle and every page handle it gave out read. Closing the
+// document clears it and frees the document, so a page that outlived its document is refused even
+// where an allocator has since put another document at the same address. It is a flag and not a
+// registry, so nothing is locked on the render path and threads do not queue behind each other's
+// lookups.
+struct Liveness {
+  std::atomic<bool> open{true};
+};
+
+// A document handle. It is heap-allocated and deliberately never freed: it is a few dozen bytes,
+// and keeping it is what makes closing a document twice a no-op instead of a read of freed memory.
+struct DocHandle {
+  DocCore* document{nullptr};  // null once the document is closed
+  std::shared_ptr<Liveness> liveness;
+};
+
+// A page handle: which page of which document, and the page's own layout.
+struct PageHandle {
+  std::shared_ptr<Liveness> liveness;
+  PageCore page;
+};
+
+// The pixels ofd_surface_alloc() made, so that ofd_surface_free() can tell its own allocation from
+// a caller's buffer and never hands a caller's memory to CoTaskMemFree. Only allocation and release
+// touch it; a render never does.
+std::mutex& allocated_mutex() {
   static std::mutex guard;
   return guard;
 }
 
-std::unordered_set<const DocCore*>& live_documents() {
-  static std::unordered_set<const DocCore*> live;
-  return live;
+std::unordered_set<const void*>& allocated_pixels() {
+  static std::unordered_set<const void*> allocated;
+  return allocated;
 }
 
-void register_document(const DocCore* document) {
-  const std::lock_guard<std::mutex> lock(live_mutex());
-  live_documents().insert(document);
+void remember_pixels(const void* pixels) {
+  const std::lock_guard<std::mutex> lock(allocated_mutex());
+  allocated_pixels().insert(pixels);
 }
 
-bool forget_document(const DocCore* document) {
-  const std::lock_guard<std::mutex> lock(live_mutex());
-  return live_documents().erase(document) != 0;
-}
-
-bool live(const DocCore* document) {
-  if (document == nullptr) {
-    return false;
-  }
-  const std::lock_guard<std::mutex> lock(live_mutex());
-  return live_documents().count(document) != 0;
+bool forget_pixels(const void* pixels) {
+  const std::lock_guard<std::mutex> lock(allocated_mutex());
+  return allocated_pixels().erase(pixels) != 0;
 }
 
 // Records a failure the way the API reports one: the status goes into the thread's last error and
@@ -156,21 +171,29 @@ std::uint32_t requested_backend(const ofd_init_options* options) noexcept {
   return options->backend;
 }
 
-DocCore* document_of(ofd_doc* handle) noexcept {
-  auto* const document = reinterpret_cast<DocCore*>(handle);
-  return live(document) ? document : nullptr;
+ofd_backend public_backend(ofd::render::BackendKind kind) noexcept {
+  return kind == ofd::render::BackendKind::GdiPlus ? OFD_BACKEND_GDIPLUS : OFD_BACKEND_DIRECT2D;
 }
 
-PageCore* page_of(ofd_page* handle) noexcept {
-  auto* const page = reinterpret_cast<PageCore*>(handle);
-  if (page == nullptr || !live(page->document)) {
+// The open document `handle` names, or null: a closed handle and a handle of a thread that never
+// initialised the library have no document behind them.
+DocHandle* doc_handle_of(ofd_doc* handle) noexcept {
+  auto* const doc = reinterpret_cast<DocHandle*>(handle);
+  if (doc == nullptr || doc->document == nullptr || !doc->liveness->open.load()) {
+    return nullptr;
+  }
+  return doc;
+}
+
+// The open page `handle` names, or null: one whose document closed is a handle, not a page.
+PageHandle* page_handle_of(ofd_page* handle) noexcept {
+  auto* const page = reinterpret_cast<PageHandle*>(handle);
+  if (page == nullptr || !page->liveness->open.load()) {
     return nullptr;
   }
   return page;
 }
 
-// A caller's surface as the renderer reads it. The caller's own area and stride are already
-// validated by ofd_surface_init(), so what is left is the copy.
 Surface surface_of(const ofd_surface& surface) noexcept {
   return Surface{surface.pixels, surface.width, surface.height, surface.stride};
 }
@@ -183,9 +206,10 @@ ofd_status open_document(std::unique_ptr<DocCore> document, ofd_doc** out) {
   if (g_thread.references <= 0) {
     return failure(OFD_E_INVALID_ARG, "ofd_init() has not been called on this thread");
   }
-  // Registered before it is handed out, so that a page handle it gives out later is answerable.
-  register_document(document.get());
-  *out = reinterpret_cast<ofd_doc*>(document.release());
+  std::unique_ptr<DocHandle> handle = std::make_unique<DocHandle>();
+  handle->liveness = std::make_shared<Liveness>();
+  handle->document = document.release();
+  *out = reinterpret_cast<ofd_doc*>(handle.release());
   return success();
 }
 
@@ -219,6 +243,13 @@ void ofd_shutdown(void) {
   if (g_thread.references > 0) {
     --g_thread.references;
   }
+}
+
+ofd_backend ofd_init_backend(void) {
+  if (g_thread.references <= 0) {
+    return OFD_BACKEND_AUTO;
+  }
+  return public_backend(g_thread.backend_kind);
 }
 
 ofd_status ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out) {
@@ -256,24 +287,30 @@ ofd_status ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out) 
 }
 
 void ofd_doc_close(ofd_doc* doc) {
-  // Forgetting it first is what makes a second close, and a page handle it handed out, answer
-  // rather than touch freed memory.
-  auto* const document = reinterpret_cast<DocCore*>(doc);
-  if (document != nullptr && forget_document(document)) {
-    delete document;
+  auto* const handle = reinterpret_cast<DocHandle*>(doc);
+  if (handle == nullptr) {
+    return;
   }
+  // Whoever clears the flag first owns the document; a second close of the same handle finds it
+  // clear and does nothing, which is what the header promises.
+  if (!handle->liveness->open.exchange(false)) {
+    return;
+  }
+  delete handle->document;
+  handle->document = nullptr;
 }
 
 int ofd_doc_page_count(const ofd_doc* doc) {
-  auto* const document = document_of(const_cast<ofd_doc*>(doc));
-  return document != nullptr ? document->page_count() : 0;
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  return handle != nullptr ? handle->document->page_count() : 0;
 }
 
 ofd_status ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt, double* height_pt) {
-  auto* const document = document_of(const_cast<ofd_doc*>(doc));
-  if (document == nullptr || width_pt == nullptr || height_pt == nullptr) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  if (handle == nullptr || width_pt == nullptr || height_pt == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no document, or no place to put the size");
   }
+  DocCore* const document = handle->document;
   if (index0 < 0 || index0 >= document->page_count()) {
     return failure(OFD_E_INVALID_ARG, "page index out of range");
   }
@@ -284,12 +321,11 @@ ofd_status ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt, d
 }
 
 ofd_backend ofd_doc_backend(const ofd_doc* doc) {
-  auto* const document = document_of(const_cast<ofd_doc*>(doc));
-  if (document == nullptr) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  if (handle == nullptr) {
     return OFD_BACKEND_AUTO;
   }
-  return document->backend_kind() == ofd::render::BackendKind::GdiPlus ? OFD_BACKEND_GDIPLUS
-                                                                     : OFD_BACKEND_DIRECT2D;
+  return public_backend(handle->document->backend_kind());
 }
 
 ofd_status ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
@@ -297,64 +333,64 @@ ofd_status ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
     return failure(OFD_E_INVALID_ARG, "no place to put the page");
   }
   *out = nullptr;
-  DocCore* const document = document_of(doc);
-  if (document == nullptr) {
+  DocHandle* const handle = doc_handle_of(doc);
+  if (handle == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no document to take a page from");
   }
+  DocCore* const document = handle->document;
   if (index0 < 0 || index0 >= document->page_count()) {
     return failure(OFD_E_INVALID_ARG, "page index out of range");
   }
-  return guard(OFD_E_PARSE_FAILED, [document, index0, out] {
-    // Laid out here, so that a page the package cannot read is refused at the open rather than at
-    // the first render, and so that the first render is not the one that pays for the layout.
-    document->page_list(index0);
-    auto page = std::make_unique<PageCore>(PageCore{document, index0});
+  return guard(OFD_E_PARSE_FAILED, [handle, document, index0, out] {
+    auto page = std::make_unique<PageHandle>();
+    page->liveness = handle->liveness;
+    page->page.document = document;
+    page->page.index0 = index0;
+    // The page's own layout and message, taken here: a page the package cannot read is refused at
+    // the open rather than at the first render, and every render through the handle reuses what it
+    // holds instead of asking the document again.
+    page->page.list = document->page_list(index0, &page->page.report);
     *out = reinterpret_cast<ofd_page*>(page.release());
     return success();
   });
 }
 
-void ofd_page_close(ofd_page* page) { delete reinterpret_cast<PageCore*>(page); }
+void ofd_page_close(ofd_page* page) { delete reinterpret_cast<PageHandle*>(page); }
 
 ofd_status ofd_page_size(const ofd_page* page, double* width_pt, double* height_pt) {
-  auto* const opened = page_of(const_cast<ofd_page*>(page));
+  PageHandle* const opened = page_handle_of(const_cast<ofd_page*>(page));
   if (opened == nullptr || width_pt == nullptr || height_pt == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no page, or no place to put the size");
   }
-  return guard(OFD_E_PARSE_FAILED, [opened, width_pt, height_pt] {
-    opened->document->page_size_pt(opened->index0, width_pt, height_pt);
-    return success();
-  });
+  const ofd::DisplayList& list = ofd::doc::page_display_list(*opened->page.document, opened->page);
+  *width_pt = static_cast<double>(ofd::dip_to_pt(list.width_dip));
+  *height_pt = static_cast<double>(ofd::dip_to_pt(list.height_dip));
+  return success();
 }
 
 const char* ofd_page_report(const ofd_page* page) {
-  auto* const opened = page_of(const_cast<ofd_page*>(page));
+  PageHandle* const opened = page_handle_of(const_cast<ofd_page*>(page));
   if (opened == nullptr) {
+    // A page whose document closed has nothing to say about how it was read, and saying so is the
+    // answer the rest of the API would give: a status and a message, not a silent "".
+    failure(OFD_E_INVALID_ARG, "the page's document is closed");
     return "";
   }
-  try {
-    opened->document->page_list(opened->index0, &opened->report);
-    success();
-  } catch (...) {
-    // A page that cannot be read has nothing to say about how it was read; the thread's last error
-    // is the answer, the way it is for every other call that cannot return one.
-    opened->report.clear();
-    g_thread.last_status = OFD_E_PARSE_FAILED;
-  }
-  return opened->report.c_str();
+  success();
+  return opened->page.report.c_str();
 }
 
 ofd_status ofd_page_render(ofd_page* page, ofd_surface* surface, int left, int top, int width,
                            int height, int rotate) {
-  auto* const opened = page_of(page);
+  PageHandle* const opened = page_handle_of(page);
   if (opened == nullptr || surface == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no page, or no surface to draw on");
   }
   return guard(OFD_E_RENDER_FAILED, [opened, surface, left, top, width, height, rotate] {
     std::string error;
     const ofd::doc::RenderResult drawn =
-        ofd::doc::render_surface(*opened->document, *opened, surface_of(*surface), left, top, width,
-                                 height, rotate, &error);
+        ofd::doc::render_surface(*opened->page.document, opened->page, surface_of(*surface), left,
+                                 top, width, height, rotate, &error);
     switch (drawn) {
       case ofd::doc::RenderResult::Drawn:
         return success();
@@ -374,14 +410,19 @@ ofd_status ofd_surface_init(ofd_surface* surface, void* pixels, int width, int h
   if (width <= 0 || height <= 0) {
     return failure(OFD_E_INVALID_ARG, "the surface has no area");
   }
-  const int row = stride > 0 ? stride : width * 4;
-  if (row < width * 4) {
+  // Four bytes a pixel, in 64-bit arithmetic: a width whose row does not fit an int is answered
+  // here rather than wrapped into a shorter stride the render would then walk past.
+  const std::uint64_t row_bytes = static_cast<std::uint64_t>(width) * 4u;
+  if (row_bytes > static_cast<std::uint64_t>((std::numeric_limits<int>::max)())) {
+    return failure(OFD_E_INVALID_ARG, "the surface row is longer than an int can measure");
+  }
+  if (stride > 0 && static_cast<std::uint64_t>(stride) < row_bytes) {
     return failure(OFD_E_INVALID_ARG, "the surface stride is shorter than a row");
   }
   surface->pixels = static_cast<std::uint8_t*>(pixels);
   surface->width = width;
   surface->height = height;
-  surface->stride = row;
+  surface->stride = stride > 0 ? stride : static_cast<int>(row_bytes);
   return success();
 }
 
@@ -394,11 +435,19 @@ ofd_status ofd_surface_alloc(ofd_surface* surface, int width, int height) {
     return failure(OFD_E_INVALID_ARG, "the surface has no area");
   }
   const auto bytes = static_cast<std::uint64_t>(width) * 4u * static_cast<std::uint64_t>(height);
-  if (bytes > static_cast<std::uint64_t>(SIZE_MAX)) {
+  if (bytes > static_cast<std::uint64_t>((std::numeric_limits<size_t>::max)())) {
     return failure(OFD_E_NO_MEMORY, "the surface is larger than this process can address");
   }
   void* const pixels = ::CoTaskMemAlloc(static_cast<SIZE_T>(bytes));
   if (pixels == nullptr) {
+    return failure(OFD_E_NO_MEMORY, "out of memory for the surface's pixels");
+  }
+  try {
+    remember_pixels(pixels);
+  } catch (...) {
+    // The registry is the only thing that knows these pixels are this library's to free, so a
+    // surface it cannot remember is released here rather than handed out unowned.
+    ::CoTaskMemFree(pixels);
     return failure(OFD_E_NO_MEMORY, "out of memory for the surface's pixels");
   }
   surface->pixels = static_cast<std::uint8_t*>(pixels);
@@ -412,7 +461,10 @@ void ofd_surface_free(ofd_surface* surface) {
   if (surface == nullptr) {
     return;
   }
-  if (surface->pixels != nullptr) {
+  // Only the pixels ofd_surface_alloc() made are this function's to free. A surface of a caller's
+  // own buffer -- what ofd_surface_init() points at -- is released by the caller, and all this does
+  // is forget it.
+  if (surface->pixels != nullptr && forget_pixels(surface->pixels)) {
     ::CoTaskMemFree(surface->pixels);
   }
   *surface = ofd_surface{};

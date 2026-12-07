@@ -25,9 +25,9 @@ typedef enum ofd_status {
   OFD_E_NO_MEMORY,
   OFD_E_RENDER_FAILED,
   // The graphics backend the caller asked for could not be made on this machine:
-  // ofd_view_create() and ofd_doc_open() say so instead of quietly handing back the other one. It
-  // leaves nothing behind, so the status is all a caller gets to report -- there is no last error
-  // to ask.
+  // ofd_view_create() and ofd_doc_open() say so instead of quietly handing back the other one. For
+  // the control's create it leaves nothing behind -- no view, and so no last error to ask -- while
+  // the document API's open records the reason like every other failure of a document call.
   OFD_E_BACKEND_UNAVAILABLE
 } ofd_status;
 

@@ -297,10 +297,10 @@ nothing is shared between threads but the package format.
 
 | Function group | What it does |
 | --- | --- |
-| `ofd_init` / `ofd_shutdown` | initialises the calling thread and settles its backend; the reference is counted per thread |
+| `ofd_init` / `ofd_shutdown` / `ofd_init_backend` | initialises the calling thread and settles its backend, which ofd_init_backend answers; the reference is counted per thread |
 | `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | opens a package from a UTF-16 path or from bytes, and closes it |
 | `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | the pages, a page's size in points, and the rasteriser drawing them |
-| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | one page, its layout kept for every render through it |
+| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | one page, holding its own layout for every render through the handle |
 | `ofd_page_report` | what the page has that was not read as the standard writes it, in the control's wording |
 | `ofd_page_render` | draws the page into a caller's surface, into a box, turned and clipped |
 | `ofd_surface_init` / `ofd_surface_alloc` / `ofd_surface_free` | the caller's own buffer, or one the library allocates |
