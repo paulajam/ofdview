@@ -32,3 +32,32 @@ keeping are now stated where the code applies them, not here:
 `src/ofd/schema/document.cpp` now reads `TemplatePage@ZOrder` the way `page.cpp` reads a page's
 `Template@ZOrder`: `Body` and an unknown slot are `Legacy` diagnostics, and an unknown slot is read
 as `Background`.
+
+## A masked layer per rectangular clip (2026-12-07) -- open
+
+`push_clip` in `src/render/d2d_renderer.cpp` implements every clip as a layer masked by the item's
+geometry: a mask the size of the page and a composite, per clip. A `Boundary` is always a rectangle
+(`clip_item` builds four corners and a `Close`), so Direct2D's `PushAxisAlignedClip` -- no mask, no
+intermediate surface -- would make the same cut for the overwhelming majority of clips.
+
+The layout no longer pushes a clip that covers the page (`covers_page` in
+`src/ofd/layout_composite.cpp`, pinned by `tests/test_layout_geometry.cpp`), which is what made
+`convert.ofd` -- 4283 glyphs on its first page, each carrying the page box as its `Boundary` -- cost
+4284 layers in every frame, 1.9 GB of commit in the 32-bit build, and the driver crash that started
+this. A document whose glyph boxes are *smaller* than the page still pays one layer per glyph, and
+still runs into that wall.
+
+The smallest fix: in `push_clip`, when the region is a rectangle that stays axis-aligned under the
+target's transform, push it with `PushAxisAlignedClip` -- the rectangle in the clip's own space, not
+scaled into pixels, because a render target applies its transform to the clip as it does to the
+drawing under it -- and pop it with `PopAxisAlignedClip`; the pop stack records which of the two was
+pushed. Anything else (a `Clip` of arbitrary path segments or glyph outlines, a group that turns or
+shears its children) keeps the masked layer.
+
+What holds it back is a test, not the code: it is implemented and measured, and it does fix the
+memory, but it breaks `doc_render_matches_the_control_export` (`tests/test_doc_api.cpp`). The
+control's export and the document API draw one page at scales that differ in the fourth decimal
+(`1.0000` against `1.0001`, because the API fits the page into the bitmap the control exported), and
+the masked layer's continuous antialiasing hides that difference; a pixel-snapped rectangle exposes
+it -- 377 pixels apart by up to 12. So the work is either that test learning a tolerance, or the two
+paths agreeing on one scale first.
