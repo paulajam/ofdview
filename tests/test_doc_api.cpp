@@ -623,3 +623,58 @@ TEST(doc_api_refuses_an_index_that_is_not_a_page) {
   ofd_doc_close(document);
   ofd_shutdown();
 }
+
+TEST(doc_api_readme_snippet_draws_a_page) {
+  // The README's sequence, in the order it gives it, on a package written to a file: a page at
+  // 144 DPI, allocated by the library and drawn into the caller's box.
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  const std::filesystem::path file =
+      std::filesystem::temp_directory_path() / L"ofdview_doc_readme_snippet.ofd";
+  {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    REQUIRE(static_cast<bool>(out));
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+  }
+
+  ofd_init_options options = {0};
+  options.struct_size = sizeof options;
+  options.backend = OFD_BACKEND_AUTO;
+  REQUIRE(ofd_init(&options) == OFD_OK);
+
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open(file.wstring().c_str(), &document) == OFD_OK);
+  REQUIRE(document != nullptr);
+
+  double width_pt = 0.0;
+  double height_pt = 0.0;
+  REQUIRE(ofd_doc_page_size(document, 0, &width_pt, &height_pt) == OFD_OK);
+
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+
+  ofd_surface flat = {0};
+  REQUIRE(ofd_surface_alloc(&flat, (int)(width_pt * 2.0), (int)(height_pt * 2.0)) == OFD_OK);
+  REQUIRE(ofd_page_render(page, &flat, 0, 0, (int)flat.width, (int)flat.height, 0) == OFD_OK);
+
+  // Twice the point size, so 144 DPI: the left half of the page is the ink and the right its paper.
+  const int middle = flat.height / 2;
+  const auto word_at = [&flat](int x, int y) {
+    std::uint32_t word = 0;
+    std::memcpy(&word,
+                flat.pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(flat.stride) +
+                    static_cast<std::size_t>(x) * 4,
+                sizeof word);
+    return word;
+  };
+  CHECK_EQ(word_at(flat.width / 4, middle), kInk);
+  CHECK_EQ(word_at(flat.width * 3 / 4, middle), kPaper);
+
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_surface_free(&flat);
+  ofd_shutdown();
+
+  std::error_code ignored;
+  std::filesystem::remove(file, ignored);
+}
