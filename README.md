@@ -10,7 +10,10 @@ test rig -- opens a package with the document API and draws a page into a buffer
 
 ## Requirements
 
-- Windows 10 1809 or newer, x64 or x86 (Win32)
+- Windows XP or newer, x64 or x86 (Win32). The binaries are linked for XP -- subsystem 5.01 on
+  x86, 5.02 on x64 -- and the entry points XP does not have are thunked by YY-Thunks, so they
+  load there. Pictures and the PNG export need WIC, which is Vista and newer: a page of paths and
+  text shows on XP, one with an image does not.
 - No runtime to install: the default build links the C runtime into `ofdview.dll` (`/MT`)
 - Visual Studio 2026 (MSVC toolset v145) with the Windows SDK
 - CMake 3.28 or newer (`cmake` must be on `PATH`)
@@ -28,9 +31,23 @@ Both are compiled as our own static targets instead of through `add_subdirectory
 their CMake options, install rules and shared-library targets never leak into this build
 and the CRT choice stays ours. Their warnings are off (`/W0`) and their include
 directories are `SYSTEM` (`/external:I`), so `/W4 /WX` applies to this project's code only.
-No package manager and no network access are needed to build.
+No package manager and no network access are needed for those two: a fresh checkout needs
+`git submodule update --init --recursive` once.
 
-A fresh checkout needs `git submodule update --init --recursive` once.
+One dependency is not vendored. [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) 1.2.3 answers
+for the entry points a Windows 10 SDK build imports that Windows XP never had -- `GetDpiForWindow`,
+`InitializeCriticalSectionEx`, the SRW lock and condition-variable calls the static CRT makes,
+`GetSystemTimePreciseAsFileTime`, `CreateFile2`, and the rest of that gap. It comes from NuGet,
+which is what upstream recommends and the artifact that links here: `Directory.Build.props` beside
+`CMakeLists.txt` carries the `PackageReference` and the oldest system
+(`WindowsTargetPlatformMinVersion` 5.1.2600), and since the projects CMake generates are `.vcxproj`
+files it reaches all of them -- the DLL, the demo and the tests alike. It also gives each generated
+project its own NuGet assets directory, because CMake points them all at one `obj/` where their
+restore files would otherwise overwrite each other.
+
+That is the one thing this project takes from the network, and only while a build directory is new:
+the restore leaves the package in the local NuGet cache, and the next section has the one command
+that runs it.
 
 ## Build and test
 
@@ -54,6 +71,18 @@ cmake --preset vs2026-x86
 cmake --build build-x86 --config Debug --parallel
 ctest --test-dir build-x86 -C Debug --output-on-failure
 ```
+
+A build directory needs the NuGet restore once. The trailing `-- -r` is MSBuild's restore passed
+through CMake, and the three targets named are the ones that link:
+
+```bash
+cmake --preset vs2026-x86
+cmake --build build-x86 --config Debug --target ofdview ofdview_demo ofdview_tests -- -r
+```
+
+After that the package sits in the local NuGet cache and a plain build needs nothing. A build that
+skips it fails at the link with the thunks' entry point unresolved, which says plainly what is
+missing.
 
 The CRT is selected once for every target, the vendored ones included. The default is the static
 runtime (`/MT`, `/MTd` in Debug): `ofdview.dll` carries its own C runtime and names no DLL from

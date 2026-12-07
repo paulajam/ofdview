@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -70,8 +71,15 @@ std::string lower(std::string text) {
   return text;
 }
 
-// The DLL names in an image's import directory, lower case.
-std::vector<std::string> imported_modules(const std::filesystem::path& exe) {
+// One imported function: the DLL the loader has to find, and the name it looks up in it. An import
+// by ordinal has no name and reads as "", which still names the DLL a module check is about.
+struct ImportedName {
+  std::string module;
+  std::string function;
+};
+
+// Everything an image imports, module by module in the order the import directory lists it.
+std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
   const Bytes bytes = read_file(exe);
 
   const IMAGE_DOS_HEADER dos = load_at<IMAGE_DOS_HEADER>(bytes, 0);
@@ -116,8 +124,15 @@ std::vector<std::string> imported_modules(const std::filesystem::path& exe) {
     }
     throw std::runtime_error(exe.string() + ": an import RVA points outside every section");
   };
+  auto text_at = [&](std::size_t at) {
+    std::string text;
+    for (std::size_t cursor = at; cursor < bytes.size() && bytes[cursor] != 0; ++cursor) {
+      text.push_back(static_cast<char>(bytes[cursor]));
+    }
+    return text;
+  };
 
-  std::vector<std::string> modules;
+  std::vector<ImportedName> names;
   for (std::size_t at = offset_of(imports.VirtualAddress);; at += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
     const IMAGE_IMPORT_DESCRIPTOR descriptor = load_at<IMAGE_IMPORT_DESCRIPTOR>(bytes, at);
     if (descriptor.Name == 0) {
@@ -127,14 +142,43 @@ std::vector<std::string> imported_modules(const std::filesystem::path& exe) {
     if (name_at >= bytes.size()) {
       throw std::runtime_error(exe.string() + ": an import name starts past the end");
     }
-    std::string name;
-    for (std::size_t cursor = name_at; cursor < bytes.size() && bytes[cursor] != 0; ++cursor) {
-      name.push_back(static_cast<char>(bytes[cursor]));
+    const std::string module = lower(text_at(name_at));
+    // The functions of that DLL, walked through its lookup table: by name where the table carries
+    // one, and by ordinal where it does not.
+    const std::size_t lookup = descriptor.OriginalFirstThunk;
+    if (lookup == 0) {
+      continue;
     }
-    modules.push_back(lower(std::move(name)));
+    const std::size_t width = magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 8 : 4;
+    for (std::size_t entry = offset_of(lookup);; entry += width) {
+      const std::uint64_t thunk = width == 8 ? load_at<std::uint64_t>(bytes, entry)
+                                             : load_at<std::uint32_t>(bytes, entry);
+      if (thunk == 0) {
+        break;
+      }
+      const std::uint64_t ordinal_flag = width == 8 ? IMAGE_ORDINAL_FLAG64 : IMAGE_ORDINAL_FLAG32;
+      if ((thunk & ordinal_flag) != 0) {
+        names.push_back(ImportedName{module, {}});
+        continue;
+      }
+      const std::size_t import_at = offset_of(static_cast<std::uint32_t>(thunk));
+      names.push_back(ImportedName{module, text_at(import_at + sizeof(WORD))});
+    }
+  }
+  return names;
+}
+
+// The DLL names in an image's import directory, lower case.
+std::vector<std::string> imported_modules(const std::filesystem::path& exe) {
+  std::vector<std::string> modules;
+  for (const ImportedName& import : imported_names(exe)) {
+    if (modules.empty() || modules.back() != import.module) {
+      modules.push_back(import.module);
+    }
   }
   return modules;
 }
+
 
 std::filesystem::path current_executable() {
   std::vector<wchar_t> buffer(MAX_PATH);
@@ -259,4 +303,40 @@ TEST(the_dll_needs_no_c_runtime) {
     CHECK(module != "msvcrtd.dll");
     CHECK(module.find("api-ms-win-crt-") == std::string::npos);
   }
+}
+// An "API set" DLL is a Windows 7 and newer indirection: `api-ms-win-core-*`. Windows XP has no
+// such module, so an import of one is a module that cannot load there however much of its body is
+// thunked -- the loader fails before any code runs.
+TEST(the_dll_imports_no_api_set_module) {
+  const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
+  if (!std::filesystem::exists(dll)) {
+    return;
+  }
+  for (const std::string& module : imported_modules(dll)) {
+    CHECK(module.find("api-ms-win-") == std::string::npos);
+  }
+}
+
+// The entry points this build asks Windows for that Windows XP never had: the list YY-Thunks stands
+// in for, and what a module loses when a thunk stops covering one. Reading it is the only way to see
+// from a modern machine that the older one would be asked for something it cannot answer.
+TEST(the_dll_asks_windows_xp_for_nothing_it_never_had) {
+  const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
+  if (!std::filesystem::exists(dll)) {
+    return;
+  }
+  const std::set<std::string> after_xp = {
+      "acquiresrwlockexclusive",     "releasesrwlockexclusive",  "tryacquiresrwlockexclusive",
+      "sleepconditionvariablesrw",   "wakeallconditionvariable", "initializecriticalsectionex",
+      "getsystemtimepreciseasfiletime", "createfile2",           "copyfile2",
+      "getfileinformationbyhandleex", "setfileinformationbyhandle", "getfinalpathnamebyhandlew",
+      "getlocaleinfoex",             "lcmapstringex",             "comparestringex",
+      "createsymboliclinkw",         "getdpiforwindow",          "getdpiforsystem",
+      "setprocessdpiawarenesscontext"};
+  bool saw_any = false;
+  for (const ImportedName& import : imported_names(dll)) {
+    saw_any = saw_any || !import.function.empty();
+    CHECK(after_xp.count(lower(import.function)) == 0);
+  }
+  CHECK(saw_any);
 }

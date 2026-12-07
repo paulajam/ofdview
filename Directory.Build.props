@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  YY-Thunks (https://github.com/Chuyu-Team/YY-Thunks), the compatibility layer that lets a binary
+  built with today's Windows SDK and CRT start on Windows XP. It is taken from NuGet, as upstream
+  recommends, and this file is the CMake arrangement their readme documents (section 2.3): the
+  projects CMake generates are vcxproj files, so a PackageReference in a Directory.Build.props
+  beside them reaches every one of them, the DLL, the demo and the test executable alike.
+
+  WindowsTargetPlatformMinVersion is the oldest system the binaries may be loaded on. It is what
+  makes the package choose its Windows XP object and write the matching subsystem version, and for
+  a DLL the thunks' own entry point, into the image headers.
+
+  A restore is part of the build: pass MSBuild's restore switch (-r) as the trailing argument of
+  the build command, as in `cmake build-x86 [config] [target] -r` written in the usual CMake form.
+  Without it the package is not there and the link fails on the entry point, which is the failure
+  worth having.
+-->
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">
+    <ProjectCapability Include="PackageReferences" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">
+    <!-- Each generated project keeps its NuGet assets beside itself: CMake points them all at one
+         obj directory, where their restore files would overwrite each other. -->
+    <MSBuildProjectExtensionsPath>$(MSBuildProjectDirectory)\obj\$(MSBuildProjectName)\</MSBuildProjectExtensionsPath>
+    <NuGetTargetMoniker Condition="'$(NuGetTargetMoniker)' == ''">native,Version=v0.0</NuGetTargetMoniker>
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == ''">win;win-x86;win-x64;win-arm;win-arm64</RuntimeIdentifiers>
+    <WindowsTargetPlatformMinVersion>5.1.2600</WindowsTargetPlatformMinVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">
+    <PackageReference Include="YY-Thunks">
+      <Version>1.2.3</Version>
+    </PackageReference>
+  </ItemGroup>
+  <!-- Keep walking up, so a Directory.Build.props of a directory above this one is still imported. -->
+  <PropertyGroup>
+    <DirectoryBuildPropsPath>$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))</DirectoryBuildPropsPath>
+  </PropertyGroup>
+  <Import Project="$(DirectoryBuildPropsPath)" Condition="'$(DirectoryBuildPropsPath)' != ''"/>
+</Project>

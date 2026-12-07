@@ -61,3 +61,23 @@ control's export and the document API draw one page at scales that differ in the
 the masked layer's continuous antialiasing hides that difference; a pixel-snapped rectangle exposes
 it -- 377 pixels apart by up to 12. So the work is either that test learning a tolerance, or the two
 paths agreeing on one scale first.
+
+
+## Windows XP needs an image path that does not want WIC (2026-12-07) -- open
+
+The binaries are linked for Windows XP now: subsystem 5.01 on x86 and 5.02 on x64, and YY-Thunks
+(NuGet, `Directory.Build.props`) stands in for the entry points a Windows 10 SDK build imports that
+XP never had. Loading `ofdview.dll` there is no longer the blocker; the pictures are.
+
+`src/render/gdiplus/gdiplus_images.cpp` and `include/ofdview/ofdview.hpp`'s PNG writer decode and
+encode through WIC (`IWICImagingFactory`, `windowscodecs.dll`), which is Windows Vista and newer. On
+XP `CoCreateInstance(CLSID_WICImagingFactory)` answers nothing, so a page with a picture draws
+without it and an export to PNG fails.
+
+The smallest fix: a decode path that does not need WIC, for the formats an OFD package carries.
+GDI+'s own `GdipLoadImageFromStream` handles PNG, JPEG and TIFF on XP and is already linked, so the
+fallback belongs in `src/render/image_cache.cpp` where the bytes and their mask arrive. PNG
+*encoding* has no GDI+ equivalent: `render_to_png` would need a minimal writer (zlib is already
+vendored) or would have to answer OFD_E_UNSUPPORTED on such a system. Neither is started: none of
+this has been run on a machine with XP, and the DPI and font paths have not been exercised there
+either.
