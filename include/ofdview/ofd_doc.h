@@ -85,17 +85,17 @@ typedef struct ofd_surface {
 // differently, and nothing is initialised by the failed call. Whether the backend can be made on
 // this machine is not asked here -- there is nothing to draw yet -- so a machine with neither
 // rasteriser answers at the first ofd_doc_open() with OFD_E_BACKEND_UNAVAILABLE instead.
-ofd_status ofd_init(const ofd_init_options* options);
+ofd_status OFD_API ofd_init(const ofd_init_options* options);
 
 // Drops one reference the calling thread holds. Calling it on a thread that was never initialised,
 // or more times than it initialised, does nothing.
-void ofd_shutdown(void);
+void OFD_API ofd_shutdown(void);
 
 // The backend the calling thread settled on: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS once
 // ofd_init() has succeeded on it, and OFD_BACKEND_AUTO before that -- the answer of a query with
 // nothing to report, not a signal. Which rasteriser a document actually got is ofd_doc_backend()'s,
 // because a machine forced a fallback the request did not expect.
-ofd_backend ofd_init_backend(void);
+ofd_backend OFD_API ofd_init_backend(void);
 
 // Opens the OFD package at `utf16_path`, or the one `bytes` of `length` hold, as a document. On
 // success `*out` is the new document; on failure it is null. Each failure class has its own status:
@@ -108,8 +108,8 @@ ofd_backend ofd_init_backend(void);
 //     made, which is the answer ofd_init() did not have to give because it does not draw.
 //
 // The bytes are copied, so a caller may free its own copy when the call returns.
-ofd_status ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out);
-ofd_status ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out);
+ofd_status OFD_API ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out);
+ofd_status OFD_API ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out);
 
 // Closes the document and everything it holds: its pages, fonts and images. Every page of it must
 // have been closed first -- a page handle whose document is closed answers OFD_E_INVALID_ARG and
@@ -117,10 +117,10 @@ ofd_status ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out);
 //
 // The handle itself stays allocated, a few dozen bytes per closed document: that is what makes a
 // second close a no-op and a page that outlived its document answerable. Passing null does nothing.
-void ofd_doc_close(ofd_doc* doc);
+void OFD_API ofd_doc_close(ofd_doc* doc);
 
 // How many pages the document has; 0 for a null handle.
-int ofd_doc_page_count(const ofd_doc* doc);
+int OFD_API ofd_doc_page_count(const ofd_doc* doc);
 
 // The size of page `index0`, counted from 0, in points: 1/72 inch, the unit pdfium reports a page
 // in, so a page 210 mm wide is 595.28 points and an existing pipeline's arithmetic carries over.
@@ -129,23 +129,24 @@ int ofd_doc_page_count(const ofd_doc* doc);
 //
 // Fails with OFD_E_INVALID_ARG for a null handle or output pointer and an index that is not a page
 // of this document, and with OFD_E_PARSE_FAILED for a page that cannot be read.
-ofd_status ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt, double* height_pt);
+ofd_status OFD_API ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt,
+                                     double* height_pt);
 
 // The rasteriser this document's pages are drawn with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS,
 // never OFD_BACKEND_AUTO. A null handle has no document behind it and answers OFD_BACKEND_AUTO --
 // the answer of a query with nothing to report, not a signal -- and a handle that has been closed
 // is undefined.
-ofd_backend ofd_doc_backend(const ofd_doc* doc);
+ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc);
 
 // Opens page `index0` of `doc`. The page holds the layout of that page -- its own copy, taken here
 // -- so every render through the handle reuses it, whatever else the document lays out in between,
 // and a page the package cannot read is refused at this call rather than at the first render. It
 // does not extend the document's own life: it must be closed before its document.
-ofd_status ofd_page_open(ofd_doc* doc, int index0, ofd_page** out);
-void ofd_page_close(ofd_page* page);
+ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out);
+void OFD_API ofd_page_close(ofd_page* page);
 
 // The page's size in points, as ofd_doc_page_size() answers it.
-ofd_status ofd_page_size(const ofd_page* page, double* width_pt, double* height_pt);
+ofd_status OFD_API ofd_page_size(const ofd_page* page, double* width_pt, double* height_pt);
 
 // What this page has that was not read as the standard writes it -- an attribute that fell back to
 // a default, a required one the document left out, text that had to be drawn with a system font --
@@ -153,7 +154,7 @@ ofd_status ofd_page_size(const ofd_page* page, double* width_pt, double* height_
 // "" when the page is as the document wrote it. It is the same message the control raises, so a host
 // that reads both reads one thing. The pointer is valid until the page's next call, and a page whose
 // document is closed answers "" with OFD_E_INVALID_ARG as the thread's last error.
-const char* ofd_page_report(const ofd_page* page);
+const char* OFD_API ofd_page_report(const ofd_page* page);
 
 // Draws the page into `surface`: the page's paper and its ink, scaled uniformly -- one factor for
 // both axes -- to fit the `width` x `height` box whose top-left pixel is (`left`, `top`), rotated
@@ -176,31 +177,32 @@ const char* ofd_page_report(const ofd_page* page);
 // when the backend could not draw it, an allocation failure inside the backend's own rasterising
 // included -- the backends report a failure they cannot name as one status, which is the one this
 // call has for them.
-ofd_status ofd_page_render(ofd_page* page, ofd_surface* surface, int left, int top, int width,
-                           int height, int rotate);
+ofd_status OFD_API ofd_page_render(ofd_page* page, ofd_surface* surface, int left, int top,
+                                   int width, int height, int rotate);
 
 // Points `surface` at `pixels` -- the caller's own buffer -- as `width` x `height` pixels with rows
 // `stride` bytes apart; a `stride` of 0 means `width * 4`, and any stride of at least that is
 // accepted, padded rows included. Fails with OFD_E_INVALID_ARG for a null pointer, an area that is
 // not positive, or a stride shorter than a row -- and leaves the surface as it was.
-ofd_status ofd_surface_init(ofd_surface* surface, void* pixels, int width, int height, int stride);
+ofd_status OFD_API ofd_surface_init(ofd_surface* surface, void* pixels, int width, int height,
+                                    int stride);
 
 // Makes a `width` x `height` surface, tightly packed, the pixels of the calling thread's COM heap
 // (CoTaskMemAlloc, so a host that keeps them in a COM object of its own can take them over). Fails
 // with OFD_E_NO_MEMORY when they cannot be allocated, leaving the surface zeroed.
-ofd_status ofd_surface_alloc(ofd_surface* surface, int width, int height);
+ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height);
 
 // Releases the pixels ofd_surface_alloc() made and zeroes the structure. A surface ofd_surface_init()
 // pointed at a caller's own buffer is not this function's to free: it zeroes the structure and
 // leaves the buffer alone, because the memory it was given is the caller's. Either way calling it on
 // a zeroed structure, or twice, does nothing.
-void ofd_surface_free(ofd_surface* surface);
+void OFD_API ofd_surface_free(ofd_surface* surface);
 
 // The status of the calling thread's most recent failed call, OFD_OK when nothing has failed since
 // the thread started or since it was last successful, and the UTF-8 text of the reason -- "" when
 // there is none. Both are per thread, and the text stays valid until the next call on the thread.
-ofd_status ofd_last_error(void);
-const char* ofd_last_error_message(void);
+ofd_status OFD_API ofd_last_error(void);
+const char* OFD_API ofd_last_error_message(void);
 
 #ifdef __cplusplus
 }  // extern "C"

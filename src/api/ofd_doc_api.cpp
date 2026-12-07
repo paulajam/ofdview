@@ -217,7 +217,7 @@ ofd_status open_document(std::unique_ptr<DocCore> document, ofd_doc** out) {
 
 extern "C" {
 
-ofd_status ofd_init(const ofd_init_options* options) {
+ofd_status OFD_API ofd_init(const ofd_init_options* options) {
   const std::uint32_t requested = requested_backend(options);
   const ofd::render::BackendChoice choice = ofd::render::choose_backend(requested);
   const bool named = requested == static_cast<std::uint32_t>(OFD_BACKEND_DIRECT2D) ||
@@ -239,20 +239,20 @@ ofd_status ofd_init(const ofd_init_options* options) {
   return success();
 }
 
-void ofd_shutdown(void) {
+void OFD_API ofd_shutdown(void) {
   if (g_thread.references > 0) {
     --g_thread.references;
   }
 }
 
-ofd_backend ofd_init_backend(void) {
+ofd_backend OFD_API ofd_init_backend(void) {
   if (g_thread.references <= 0) {
     return OFD_BACKEND_AUTO;
   }
   return public_backend(g_thread.backend_kind);
 }
 
-ofd_status ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out) {
+ofd_status OFD_API ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out) {
   if (out == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no place to put the document");
   }
@@ -268,7 +268,7 @@ ofd_status ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out) {
   });
 }
 
-ofd_status ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out) {
+ofd_status OFD_API ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out) {
   if (out == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no place to put the document");
   }
@@ -286,7 +286,7 @@ ofd_status ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc** out) 
   });
 }
 
-void ofd_doc_close(ofd_doc* doc) {
+void OFD_API ofd_doc_close(ofd_doc* doc) {
   auto* const handle = reinterpret_cast<DocHandle*>(doc);
   if (handle == nullptr) {
     return;
@@ -300,12 +300,13 @@ void ofd_doc_close(ofd_doc* doc) {
   handle->document = nullptr;
 }
 
-int ofd_doc_page_count(const ofd_doc* doc) {
+int OFD_API ofd_doc_page_count(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
   return handle != nullptr ? handle->document->page_count() : 0;
 }
 
-ofd_status ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt, double* height_pt) {
+ofd_status OFD_API ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt,
+                                     double* height_pt) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
   if (handle == nullptr || width_pt == nullptr || height_pt == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no document, or no place to put the size");
@@ -320,7 +321,7 @@ ofd_status ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt, d
   });
 }
 
-ofd_backend ofd_doc_backend(const ofd_doc* doc) {
+ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
   if (handle == nullptr) {
     return OFD_BACKEND_AUTO;
@@ -328,7 +329,7 @@ ofd_backend ofd_doc_backend(const ofd_doc* doc) {
   return public_backend(handle->document->backend_kind());
 }
 
-ofd_status ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
+ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
   if (out == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no place to put the page");
   }
@@ -355,9 +356,9 @@ ofd_status ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
   });
 }
 
-void ofd_page_close(ofd_page* page) { delete reinterpret_cast<PageHandle*>(page); }
+void OFD_API ofd_page_close(ofd_page* page) { delete reinterpret_cast<PageHandle*>(page); }
 
-ofd_status ofd_page_size(const ofd_page* page, double* width_pt, double* height_pt) {
+ofd_status OFD_API ofd_page_size(const ofd_page* page, double* width_pt, double* height_pt) {
   PageHandle* const opened = page_handle_of(const_cast<ofd_page*>(page));
   if (opened == nullptr || width_pt == nullptr || height_pt == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no page, or no place to put the size");
@@ -368,7 +369,7 @@ ofd_status ofd_page_size(const ofd_page* page, double* width_pt, double* height_
   return success();
 }
 
-const char* ofd_page_report(const ofd_page* page) {
+const char* OFD_API ofd_page_report(const ofd_page* page) {
   PageHandle* const opened = page_handle_of(const_cast<ofd_page*>(page));
   if (opened == nullptr) {
     // A page whose document closed has nothing to say about how it was read, and saying so is the
@@ -380,8 +381,8 @@ const char* ofd_page_report(const ofd_page* page) {
   return opened->page.report.c_str();
 }
 
-ofd_status ofd_page_render(ofd_page* page, ofd_surface* surface, int left, int top, int width,
-                           int height, int rotate) {
+ofd_status OFD_API ofd_page_render(ofd_page* page, ofd_surface* surface, int left, int top,
+                                   int width, int height, int rotate) {
   PageHandle* const opened = page_handle_of(page);
   if (opened == nullptr || surface == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no page, or no surface to draw on");
@@ -403,7 +404,8 @@ ofd_status ofd_page_render(ofd_page* page, ofd_surface* surface, int left, int t
   });
 }
 
-ofd_status ofd_surface_init(ofd_surface* surface, void* pixels, int width, int height, int stride) {
+ofd_status OFD_API ofd_surface_init(ofd_surface* surface, void* pixels, int width, int height,
+                                    int stride) {
   if (surface == nullptr || pixels == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no surface, or no pixels to point it at");
   }
@@ -426,7 +428,7 @@ ofd_status ofd_surface_init(ofd_surface* surface, void* pixels, int width, int h
   return success();
 }
 
-ofd_status ofd_surface_alloc(ofd_surface* surface, int width, int height) {
+ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height) {
   if (surface == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no surface to fill");
   }
@@ -457,7 +459,7 @@ ofd_status ofd_surface_alloc(ofd_surface* surface, int width, int height) {
   return success();
 }
 
-void ofd_surface_free(ofd_surface* surface) {
+void OFD_API ofd_surface_free(ofd_surface* surface) {
   if (surface == nullptr) {
     return;
   }
@@ -470,8 +472,8 @@ void ofd_surface_free(ofd_surface* surface) {
   *surface = ofd_surface{};
 }
 
-ofd_status ofd_last_error(void) { return g_thread.last_status; }
+ofd_status OFD_API ofd_last_error(void) { return g_thread.last_status; }
 
-const char* ofd_last_error_message(void) { return g_thread.last_message.c_str(); }
+const char* OFD_API ofd_last_error_message(void) { return g_thread.last_message.c_str(); }
 
 }  // extern "C"

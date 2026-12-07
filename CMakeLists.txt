@@ -6,11 +6,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # The CRT, chosen once for the whole build: the vendored zlib and pugixml are compiled here, so
-# they must agree with ofdview, and an executable cannot link one library built against the
-# static runtime and another against the DLL one. OFF links the DLL runtime (/MD, the default)
-# and needs the VC++ redistributable on the target machine; ON links it statically (/MT) and the
-# demo.exe stands alone. CMAKE_MSVC_RUNTIME_LIBRARY seeds every target defined below.
-option(OFDVIEW_STATIC_RUNTIME "Link the Visual C++ runtime statically (/MT)" OFF)
+# they must agree with ofdview, and a module cannot link one of them against the static runtime and
+# another against the DLL one. ON links it statically (/MT, the default): ofdview.dll then carries
+# its own runtime and a host ships the DLL with no VC++ redistributable to install. OFF links the
+# DLL runtime (/MD) and leaves that dependence to the host. Both work for a DLL here because the
+# public boundary passes no CRT-owned memory: a surface's and a bitmap's pixels are the caller's or
+# CoTaskMemAlloc's, and the error text stays inside the DLL until the next call.
+# CMAKE_MSVC_RUNTIME_LIBRARY seeds every target defined below.
+option(OFDVIEW_STATIC_RUNTIME "Link the Visual C++ runtime statically (/MT)" ON)
 if(MSVC)
   if(OFDVIEW_STATIC_RUNTIME)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -30,33 +33,63 @@ target_include_directories(ofd_zlib SYSTEM PUBLIC third_party/zlib)
 add_library(ofd_pugixml STATIC third_party/pugixml/src/pugixml.cpp)
 target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 
-add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
-                             src/ofd/schema/res.cpp src/ofd/schema/document.cpp
-                             src/ofd/schema/ofd.cpp src/ofd/schema/signature.cpp
-                             src/ofd/schema/extended.cpp
-                             src/ofd/inflate.cpp src/ofd/zip.cpp
-                             src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
-                             src/ofd/color.cpp src/ofd/paint.cpp
-                             src/ofd/path_data.cpp
-                             src/ofd/layout.cpp src/ofd/layout_text.cpp
-                             src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
-                             src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
-                             src/ofd/display_list.cpp src/ofd/page_layout.cpp
-                             src/ofd/signature.cpp src/render/backend.cpp
-                             src/render/d2d_factory.cpp
-                             src/render/d2d_renderer.cpp src/render/font_provider.cpp
-                             src/render/font_style.cpp src/render/system_module.cpp
-                             src/render/font_name.cpp
-                             src/render/image_cache.cpp src/render/image_mask.cpp src/render/gradient_raster.cpp src/render/d2d_backend.cpp
-                             src/render/gdiplus/gdiplus_backend.cpp
-                             src/render/gdiplus/gdiplus_images.cpp
-                             src/render/gdiplus/gdiplus_fonts.cpp
-                             src/render/gdiplus/gdiplus_renderer.cpp
-                             src/doc/doc_core.cpp
-                             src/view/view.cpp src/api/ofdview_api.cpp
-                             src/api/ofd_doc_api.cpp)
-target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+# The library's own code, compiled once and linked twice: into ofdview.dll and into the static
+# ofdview_static.lib the test suite links. The tests reach the parser, the layout pass and the two
+# backends directly -- they are the project's own units -- and a DLL exports only the C API, so
+# keeping a static target beside it is what lets them go on doing that. Both are built from these
+# same objects, so what the tests exercise and what the DLL runs cannot drift apart.
+add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.cpp
+                                    src/ofd/schema/res.cpp src/ofd/schema/document.cpp
+                                    src/ofd/schema/ofd.cpp src/ofd/schema/signature.cpp
+                                    src/ofd/schema/extended.cpp
+                                    src/ofd/inflate.cpp src/ofd/zip.cpp
+                                    src/ofd/xml.cpp src/ofd/package.cpp src/ofd/resources.cpp
+                                    src/ofd/color.cpp src/ofd/paint.cpp
+                                    src/ofd/path_data.cpp
+                                    src/ofd/layout.cpp src/ofd/layout_text.cpp
+                                    src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
+                                    src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
+                                    src/ofd/display_list.cpp src/ofd/page_layout.cpp
+                                    src/ofd/signature.cpp src/render/backend.cpp
+                                    src/render/d2d_factory.cpp
+                                    src/render/d2d_renderer.cpp src/render/font_provider.cpp
+                                    src/render/font_style.cpp src/render/system_module.cpp
+                                    src/render/font_name.cpp
+                                    src/render/image_cache.cpp src/render/image_mask.cpp
+                                    src/render/gradient_raster.cpp src/render/d2d_backend.cpp
+                                    src/render/gdiplus/gdiplus_backend.cpp
+                                    src/render/gdiplus/gdiplus_images.cpp
+                                    src/render/gdiplus/gdiplus_fonts.cpp
+                                    src/render/gdiplus/gdiplus_renderer.cpp
+                                    src/doc/doc_core.cpp
+                                    src/view/view.cpp src/api/ofdview_api.cpp
+                                    src/api/ofd_doc_api.cpp)
+target_include_directories(ofdview_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
                                         ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ofdview_objects PRIVATE ofd_pugixml ofd_zlib windowscodecs ole32
+                                          user32 gdi32 gdiplus shlwapi)
+
+# The deliverable: ofdview.dll. Only the C API is exported, through a module-definition file, so
+# every exported name is the one its header declares -- `ofd_view_open`, never `_ofd_view_open@8`
+# on x86 and never a mangled C++ symbol. The list writes those names undecorated and lets the
+# linker find the decorated symbol (see the comment in the .def), so one file serves both
+# architectures; the linker fails on an entry whose symbol does not exist, and
+# tests/test_exports.cpp fails a list that lost one the headers declare.
+add_library(ofdview SHARED $<TARGET_OBJECTS:ofdview_objects>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/src/api/ofdview.def)
+# Everything the DLL links is its own business: a host imports the API and nothing else, so the
+# rasterisers, COM and the two vendored libraries stay PRIVATE. A host that also passes these
+# libraries to its own link is unaffected; one that does not still gets a working ofdview.dll.
+target_link_libraries(ofdview PRIVATE ofd_pugixml ofd_zlib windowscodecs ole32 user32 gdi32
+                                    gdiplus shlwapi)
+target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# The static form, built from the same objects and carrying the same public interface the library
+# had before it became a DLL: the test suite and any caller that wants the internals link this.
+add_library(ofdview_static STATIC $<TARGET_OBJECTS:ofdview_objects>)
+target_include_directories(ofdview_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+                                                 ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
 # WIC is the imaging system library; ole32 is COM, which WIC and the imaging formats need. user32
 # and gdi32 are the window itself, gdi32 the BeginPaint/EndPaint pair around a frame. gdiplus is the
@@ -64,24 +97,25 @@ target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 # SHCreateMemStream, the stream a picture is decoded from when its bytes are already in memory.
 # Direct2D and DirectWrite are deliberately *not* here: the two entry points this project calls
 # (`D2D1CreateFactory`, `DWriteCreateFactory`) are resolved through LoadLibrary, so a host that only
-# ever paints through GDI+ never maps either DLL (src/render/system_module.hpp, and the import
+# ever paints through GDI+ never maps either library (src/render/system_module.hpp, and the import
 # tables tests/test_no_d3d_imports.cpp reads). No d3d11 or dxgi either: the Direct2D backend is
 # written against 1.0 render targets, so nothing this project compiles calls Direct3D.
-target_link_libraries(ofdview PUBLIC ofd_pugixml windowscodecs ole32
-                              user32 gdi32 gdiplus PRIVATE ofd_zlib shlwapi)
+target_link_libraries(ofdview_static PUBLIC ofd_pugixml windowscodecs ole32
+                                     user32 gdi32 gdiplus PRIVATE ofd_zlib shlwapi)
 if(MSVC)
   # /utf-8: sources are pure ASCII, but the compiler's default code page would still
   # turn one stray non-ASCII byte into a C4819 diagnostic that /WX rejects.
-  target_compile_options(ofdview PRIVATE /W4 /WX /permissive- /utf-8)
+  target_compile_options(ofdview_objects PRIVATE /W4 /WX /permissive- /utf-8)
   target_compile_options(ofd_zlib PRIVATE /W0)
   target_compile_options(ofd_pugixml PRIVATE /W0)
 endif()
 
 # The demo host: a plain Win32 application, WIN32 so it has WinMain and no console. comdlg32 is
 # the file open dialog, shell32 the drag-and-drop the frame accepts. Everything else -- the
-# control, its renderer and the export -- comes through the ofdview target.
+# control, its renderer and the export -- comes through ofdview.dll, which is what a host ships;
+# windowscodecs and ole32 are here because ofdview.hpp writes its PNG with WIC itself.
 add_executable(ofdview_demo WIN32 demo/main.cpp demo/demo.rc)
-target_link_libraries(ofdview_demo PRIVATE ofdview comdlg32 shell32)
+target_link_libraries(ofdview_demo PRIVATE ofdview comdlg32 shell32 windowscodecs ole32)
 if(MSVC)
   target_compile_options(ofdview_demo PRIVATE /W4 /WX /permissive- /utf-8)
 endif()
@@ -103,8 +137,16 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
                            tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
+                           tests/test_exports.cpp
                            tests/doc_header_is_c.c)
-target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml windowscodecs ole32)
+# The suite is the project's own units under test, not the DLL's clients: it links the static
+# form so it reaches the parser, the layout pass and both backends directly. What the DLL is,
+# and what it exports, is checked separately -- tests/test_no_d3d_imports.cpp reads the import
+# table of ofdview.dll, and tests/test_exports.cpp compares its .def with the public headers.
+target_link_libraries(ofdview_tests PRIVATE ofdview_static ofd_zlib ofd_pugixml windowscodecs ole32)
+# Where the sources are, so a case can read the headers and the .def this build linked, which
+# are not files beside the executable.
+target_compile_definitions(ofdview_tests PRIVATE OFDVIEW_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 # One of the test cases runs the demo executable, so building the tests has to build it too.
 add_dependencies(ofdview_tests ofdview_demo)
 if(MSVC)

@@ -1,16 +1,17 @@
 # ofdview
 
 An embeddable OFD document viewer for Windows (C++20): a platform-independent parsing/layout
-static library, a render backend of your choice (Direct2D/DirectWrite or GDI+), and two C APIs
-over it -- a Win32 child-window control with a header-only C++ wrapper, and a windowless
-document API shaped like pdfium's. A host creates the control as a child of its own window,
-hands it an OFD package and gets a scrolling, zoomable, DPI-aware page view; printing or saving
-a page is one more call. A host with no window -- a converter, a service, a test rig -- opens a
-package with the document API and draws a page into a buffer it owns.
+library, a render backend of your choice (Direct2D/DirectWrite or GDI+), and two C APIs over it
+-- a Win32 child-window control with a header-only C++ wrapper, and a windowless document API
+shaped like pdfium's -- packaged as one `ofdview.dll`. A host creates the control as a child of
+its own window, hands it an OFD package and gets a scrolling, zoomable, DPI-aware page view;
+printing or saving a page is one more call. A host with no window -- a converter, a service, a
+test rig -- opens a package with the document API and draws a page into a buffer it owns.
 
 ## Requirements
 
-- Windows 10 1809 or newer, x64
+- Windows 10 1809 or newer, x64 or x86 (Win32)
+- No runtime to install: the default build links the C runtime into `ofdview.dll` (`/MT`)
 - Visual Studio 2026 (MSVC toolset v145) with the Windows SDK
 - CMake 3.28 or newer (`cmake` must be on `PATH`)
 
@@ -39,17 +40,34 @@ cmake --build build --config Debug --parallel
 ctest --test-dir build -C Debug --output-on-failure
 ```
 
-The preset configures a multi-config Visual Studio build in `./build`; artifacts land in
-`build/Debug` (or `build/Release`) as `ofdview.lib`, `ofdview_tests.exe` and
-`ofdview_demo.exe`. Nothing is installed and no DLL is produced: the static library, the
-two vendored libraries and the headers are the whole deliverable.
-
-The CRT is selected once for every target, the vendored ones included. The default links the
-DLL runtime (`/MD`), so a host needs the Visual C++ redistributable; `-DOFDVIEW_STATIC_RUNTIME=ON`
-links it statically (`/MT`, `/MTd` in Debug) and the demo and tests stand alone:
+The presets configure a multi-config Visual Studio build: `vs2026-x64` in `./build` and
+`vs2026-x86` in `./build-x86`. Artifacts land in `build/Debug` (or `build/Release`) as
+`ofdview.dll`, the import library `ofdview.lib` a host links, `ofdview_tests.exe` and
+`ofdview_demo.exe`, and the same under `build-x86` for a 32-bit host. Nothing is installed:
+the DLL, its import library, the headers and one PDB per binary are the whole deliverable.
+The build also makes `ofdview_static.lib`, the same code as a static library; the test suite
+links that one, because it reaches the parser, the layout pass and both backends directly,
+which the DLL deliberately does not export.
 
 ```bash
-cmake --preset vs2026-x64 -DOFDVIEW_STATIC_RUNTIME=ON
+cmake --preset vs2026-x86
+cmake --build build-x86 --config Debug --parallel
+ctest --test-dir build-x86 -C Debug --output-on-failure
+```
+
+The CRT is selected once for every target, the vendored ones included. The default is the static
+runtime (`/MT`, `/MTd` in Debug): `ofdview.dll` carries its own C runtime and names no DLL from
+the VC++ redistributable in its import table, so a host ships the DLL and the headers and installs
+nothing. That is sound for a DLL here because no CRT-owned memory crosses the public boundary --
+a surface's and a bitmap's pixels are the caller's or `CoTaskMemAlloc`'s, and a failure's text stays
+inside the DLL until the next call -- and `tests/test_no_d3d_imports.cpp` fails the build's tests
+if a runtime DLL ever appears in the import table again.
+
+`-DOFDVIEW_STATIC_RUNTIME=OFF` links the DLL runtime (`/MD`) instead, which makes for a smaller
+DLL and leaves the redistributable to the host:
+
+```bash
+cmake --preset vs2026-x64 -DOFDVIEW_STATIC_RUNTIME=OFF
 cmake --build build --config Release --parallel
 ```
 
@@ -74,7 +92,8 @@ the cases of another backend adds a line after it saying how many.
 
 ## Integrating the control
 
-Link the `ofdview` target in CMake and include `ofdview/ofdview.h`:
+Link the `ofdview` target in CMake and include `ofdview/ofdview.h`. It builds `ofdview.dll`, so
+the host ships that DLL beside its executable (the import library is what the link uses):
 
 ```cmake
 add_subdirectory(ofdview)                       # or point at the built ofdview.lib
@@ -101,6 +120,21 @@ never creates a thread and never destroys itself.
 Every call belongs to the thread that owns the control's window. Nothing throws: a failure
 comes back as an `ofd_status` (`OFD_OK` is 0, every failure is positive) and the readable
 text of the most recent one is `ofd_view_last_error()`, in UTF-8.
+
+Every function in the two C headers has the `__stdcall` calling convention, spelled `OFD_API`
+and defined once in `include/ofdview/ofd_status.h`: nothing on x64, where there is one
+convention, and `__stdcall` on x86, where caller and library have to agree. A host that declares
+the functions itself, or builds an import library from these headers, gets the convention from
+the header. The event callback `ofd_event_cb` is a caller's own function and keeps the default
+convention.
+
+What the DLL exports, on the other hand, is undecorated on both architectures: `src/api/ofdview.def`
+lists the C API by the names the headers declare, so `GetProcAddress(L"ofdview.dll",
+L"ofd_view_open")` answers on a 32-bit build too, where the linker finds the `_ofd_view_open@8`
+symbol behind the plain entry itself. The import library still carries the decorated name a
+caller built against the headers links against, so a host needs no `dllimport` and no hand-made
+declaration. Nothing else is exported: no C++ symbol of the parser, the layout pass or the
+backends leaves the DLL.
 
 `include/ofdview/ofdview.hpp` is the same control as a C++ value: `ofd::View` is
 move-only, destroys the window with its lifetime, throws `ofd::Error` (a
@@ -163,15 +197,17 @@ in the field; it is not a switch either, since it is read when the control is cr
 
 The Direct2D side is written against the 1.0 render targets: the window is an
 `ID2D1HwndRenderTarget`, a page is exported through an `ID2D1WicBitmapRenderTarget` over a WIC
-bitmap, and nothing in this project creates a Direct3D device or a DXGI swap chain. So neither
-`ofdview_demo.exe` nor `ofdview_tests.exe` imports `d3d11.dll` or `dxgi.dll` -- the test suite
-asserts that against the executables' own import tables. What `d2d1.dll` does inside itself is
-Microsoft's business; the requirement here is that this project does not depend on Direct3D.
+bitmap, and nothing in this project creates a Direct3D device or a DXGI swap chain. So
+`ofdview.dll`, `ofdview_demo.exe` and `ofdview_tests.exe` import neither `d3d11.dll` nor
+`dxgi.dll` -- the test suite asserts that against their own import tables, the DLL's included,
+because that is the image a host ships. What `d2d1.dll` does inside itself is Microsoft's
+business; the requirement here is that this project does not depend on Direct3D.
 
 `d2d1.dll` and `DWrite.dll` are not imported either. The two entry points this library needs,
 `D2D1CreateFactory` and `DWriteCreateFactory`, are resolved through `LoadLibrary` the first time a
 run actually builds that backend, so a host that paints through GDI+ never maps `d2d1.dll` at all
--- `tests/test_no_d3d_imports.cpp` reads both executables' import tables, and the demo reports what
+-- `tests/test_no_d3d_imports.cpp` reads the DLL's and both executables' import tables, and the
+demo reports what
 a run really loaded with `--report-modules`. GDI+ pulls `DWrite.dll` in by itself as soon as it
 creates a font family (measured on Windows 11), so a page with text has that DLL in the process
 whichever backend drew it; what this project guarantees is that it does not ask for it. A machine
@@ -467,7 +503,7 @@ These are deliberate for this version, not gaps to be discovered later:
   template, then the Background layers, a Body template, the Body layers, a Foreground template
   and finally the Foreground layers. `Layer/@Type` decides the slot (`Custom` paints with
   `Body`), and a `Template`'s `ZOrder` decides its own; a page may carry any number of each.
-- Windows only, x64, and the control is single-threaded: every call belongs to the thread
+- Windows only, and the control is single-threaded: every call belongs to the thread
   that owns its window.
 - The backend is fixed when the control is created: there is no switching one for another
   afterwards, and the two do not paint identical pixels (see "Render backends"). A GDI+ page is

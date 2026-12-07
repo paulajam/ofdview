@@ -202,11 +202,11 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode(std::span<const std::byte>
                                 &mask_data) == Gdiplus::Ok) {
         const PixelView picture_view{static_cast<std::uint8_t*>(data.Scan0),
                                      static_cast<int>(width), static_cast<int>(height),
-                                     static_cast<std::size_t>(data.Stride)};
+                                     static_cast<std::ptrdiff_t>(data.Stride)};
         const MaskView mask_view{static_cast<const std::uint8_t*>(mask_data.Scan0),
                                  static_cast<int>(mask_rect.Width),
                                  static_cast<int>(mask_rect.Height),
-                                 static_cast<std::size_t>(mask_data.Stride)};
+                                 static_cast<std::ptrdiff_t>(mask_data.Stride)};
         static_cast<void>(apply_binary_mask(picture_view, mask_view));
         mask_pixels->UnlockBits(&mask_data);
       }

@@ -145,7 +145,8 @@ GdiPlusFonts::~GdiPlusFonts() {
 
 void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::byte> bytes,
                                std::size_t index) {
-  if (family.empty() || bytes.empty() || bytes.size() > (std::numeric_limits<INT>::max)()) {
+  if (family.empty() || bytes.empty() ||
+      bytes.size() > static_cast<std::size_t>((std::numeric_limits<INT>::max)())) {
     return;
   }
   // A renderer hands a page's fonts over on every draw, so the same file offered again has to be

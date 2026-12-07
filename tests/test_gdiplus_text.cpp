@@ -298,7 +298,7 @@ std::unique_ptr<GdiPlusFonts> store_holding(std::string_view family,
     store->add_embedded(family, bytes, index);
     bool fell_back = true;
     if (store->face_for(run, run.utf8, &fell_back, glyphs_are_explicit) != nullptr && !fell_back &&
-        store->degraded_count() == 0) {
+        store->degraded_count() == std::size_t{0}) {
       return store;
     }
   }
@@ -623,7 +623,7 @@ TEST(gdiplus_text_embedded_font_renders) {
   Gdiplus::Font* const face = store->face_for(run, run.utf8, &fell_back);
   REQUIRE(face != nullptr);
   CHECK(!fell_back);
-  CHECK_EQ(store->degraded_count(), 0);
+  CHECK_EQ(store->degraded_count(), std::size_t{0});
 
   // Repainting the same page registers the same font again, which must leave the same picture
   // instead of stacking up a second collection.
@@ -677,7 +677,7 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
   fell_back = false;
   REQUIRE(store->face_for(run, run.utf8, &fell_back) != nullptr);
   CHECK(fell_back);
-  CHECK(store->degraded_count() > 0);
+  CHECK(store->degraded_count() > std::size_t{0});
 }
 
 TEST(gdiplus_fonts_a_refused_file_is_decided_once) {
@@ -818,7 +818,7 @@ TEST(gdiplus_text_draws_a_nameless_subset_by_glyph_index) {
   // The document's own file answered, not a substitute, and nothing was counted as degraded.
   CHECK(exact_file);
   CHECK(!fell_back);
-  CHECK_EQ(store.degraded_count(), 0);
+  CHECK_EQ(store.degraded_count(), std::size_t{0});
   // A family GDI+ added but cannot measure would leave the run with nowhere to sit.
   CHECK(store.ascent_dip(face) > 20.0f);
 
@@ -855,7 +855,7 @@ TEST(gdiplus_text_missing_glyphs_fall_back) {
   Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
   REQUIRE(face != nullptr);
   CHECK(fell_back);
-  CHECK(store.degraded_count() > 0);
+  CHECK(store.degraded_count() > std::size_t{0});
   // The face that answered is not the one the run asked for.
   CHECK(family_of(face) != std::wstring(L"Consolas"));
 
@@ -941,7 +941,7 @@ TEST(gdiplus_text_survives_reset_document) {
     REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
     // The document's face when GDI+ takes the bytes, the chain's face when it does not; the count says
     // which, and the run is drawn either way.
-    CHECK_EQ(fell_back, store.degraded_count() > 0);
+    CHECK_EQ(fell_back, store.degraded_count() > std::size_t{0});
 
     // Dropped, not merely forgotten: the family is unknown again, so the chain answers for it and the
     // run is counted -- which is also the check that nothing was left pointing at the destroyed
@@ -951,14 +951,14 @@ TEST(gdiplus_text_survives_reset_document) {
     fell_back = false;
     REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
     CHECK(fell_back);
-    CHECK(store.degraded_count() > 0);
+    CHECK(store.degraded_count() > std::size_t{0});
 
     // The next document's font registers like the first one did, with nothing left of the first.
     store.reset();
     store.add_embedded(next_family, next_font, 0);
     fell_back = true;
     REQUIRE(store.face_for(run_of(next_family), "WWW", &fell_back) != nullptr);
-    CHECK_EQ(fell_back, store.degraded_count() > 0);
+    CHECK_EQ(fell_back, store.degraded_count() > std::size_t{0});
   }
 
   // Registering a family again after a reset still draws, whether or not GDI+ adds the family a second
@@ -973,7 +973,7 @@ TEST(gdiplus_text_survives_reset_document) {
     REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
     // The document's face when GDI+ takes the bytes a second time, the chain's when it does not; the
     // count says which, and the run is drawn either way.
-    CHECK_EQ(fell_back, store.degraded_count() > 0);
+    CHECK_EQ(fell_back, store.degraded_count() > std::size_t{0});
     // A process that has registered a good many embedded fonts is one where GDI+ sometimes declines a
     // draw for a face it has just taken; the store's own answers above are this test's subject.
     if (count_ink(render_page_with(BackendKind::GdiPlus, page_of(store_family, store_font),

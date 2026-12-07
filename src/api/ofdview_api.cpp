@@ -109,7 +109,7 @@ void note_failure(ViewCore* core, const char* fallback) noexcept {
 
 extern "C" {
 
-ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out) {
+ofd_status OFD_API ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out) {
   if (out == nullptr) {
     return OFD_E_INVALID_ARG;
   }
@@ -133,7 +133,7 @@ ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_vie
   }
 }
 
-void ofd_view_destroy(ofd_view* view) {
+void OFD_API ofd_view_destroy(ofd_view* view) {
   try {
     ViewCore* const core = ofd::ui::core_of(view);
     if (core == nullptr) {
@@ -158,12 +158,12 @@ void ofd_view_destroy(ofd_view* view) {
   }
 }
 
-HWND ofd_view_hwnd(ofd_view* view) {
+HWND OFD_API ofd_view_hwnd(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   return core != nullptr ? core->hwnd : nullptr;
 }
 
-ofd_backend ofd_view_backend(ofd_view* view) {
+ofd_backend OFD_API ofd_view_backend(ofd_view* view) {
   const ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr || core->backend == nullptr) {
     // No control, no backend: the value that means nothing was chosen is what a null handle gets.
@@ -173,7 +173,7 @@ ofd_backend ofd_view_backend(ofd_view* view) {
   return public_backend(core->backend->kind());
 }
 
-ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path) {
+ofd_status OFD_API ofd_view_open(ofd_view* view, const wchar_t* utf16_path) {
   try {
     return open_view(ofd::ui::core_of(view), utf16_path);
   } catch (...) {
@@ -181,7 +181,7 @@ ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path) {
   }
 }
 
-void ofd_view_close(ofd_view* view) {
+void OFD_API ofd_view_close(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr) {
     return;
@@ -195,12 +195,12 @@ void ofd_view_close(ofd_view* view) {
   }
 }
 
-int ofd_view_page_count(ofd_view* view) {
+int OFD_API ofd_view_page_count(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   return core != nullptr ? core->page_count() : 0;
 }
 
-ofd_status ofd_view_go_to_page(ofd_view* view, int index0) {
+ofd_status OFD_API ofd_view_go_to_page(ofd_view* view, int index0) {
   ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr) {
     return OFD_E_INVALID_ARG;
@@ -220,12 +220,12 @@ ofd_status ofd_view_go_to_page(ofd_view* view, int index0) {
   }
 }
 
-int ofd_view_current_page(ofd_view* view) {
+int OFD_API ofd_view_current_page(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   return core != nullptr ? core->current_page : 0;
 }
 
-void ofd_view_set_zoom(ofd_view* view, float zoom) {
+void OFD_API ofd_view_set_zoom(ofd_view* view, float zoom) {
   ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr) {
     return;
@@ -237,12 +237,12 @@ void ofd_view_set_zoom(ofd_view* view, float zoom) {
   }
 }
 
-float ofd_view_zoom(ofd_view* view) {
+float OFD_API ofd_view_zoom(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   return core != nullptr ? core->zoom : 1.0f;
 }
 
-ofd_status ofd_view_fit(ofd_view* view, ofd_fit_mode mode) {
+ofd_status OFD_API ofd_view_fit(ofd_view* view, ofd_fit_mode mode) {
   ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr) {
     return OFD_E_INVALID_ARG;
@@ -259,12 +259,12 @@ ofd_status ofd_view_fit(ofd_view* view, ofd_fit_mode mode) {
   }
 }
 
-const char* ofd_view_last_error(ofd_view* view) {
+const char* OFD_API ofd_view_last_error(ofd_view* view) {
   ViewCore* const core = ofd::ui::core_of(view);
   return core != nullptr ? core->last_error.c_str() : "";
 }
 
-void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user) {
+void OFD_API ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user) {
   ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr) {
     return;
@@ -272,7 +272,8 @@ void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* us
   core->set_event_callback(callback, user);
 }
 
-ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd_bitmap* out) {
+ofd_status OFD_API ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom,
+                                             ofd_bitmap* out) {
   if (out == nullptr) {
     return OFD_E_INVALID_ARG;
   }
@@ -329,7 +330,7 @@ ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd
   }
 }
 
-void ofd_view_free_bitmap(ofd_bitmap* bitmap) {
+void OFD_API ofd_view_free_bitmap(ofd_bitmap* bitmap) {
   if (bitmap == nullptr) {
     return;
   }

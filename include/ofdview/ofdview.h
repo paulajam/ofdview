@@ -115,17 +115,17 @@ typedef void (*ofd_event_cb)(void* user, const ofd_event* event);
 // made is no control at all. A request for OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS that cannot
 // be served is OFD_E_BACKEND_UNAVAILABLE, never the other backend; OFD_BACKEND_AUTO decides for
 // itself and is OFD_E_BACKEND_UNAVAILABLE only when neither backend can be made.
-ofd_status ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out);
+ofd_status OFD_API ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out);
 
 // Destroys the control and its window. Passing null does nothing. Any pointer previously
 // returned for this view, ofd_view_hwnd() included, is invalid afterwards. A view whose
 // window is already gone (the host destroyed the parent) is still freed here, and its
 // window is not touched.
-void ofd_view_destroy(ofd_view* view);
+void OFD_API ofd_view_destroy(ofd_view* view);
 
 // The control's window, so the host can size, place and show it. Null once the window is
 // gone, which is what a host that destroyed its own window sees.
-HWND ofd_view_hwnd(ofd_view* view);
+HWND OFD_API ofd_view_hwnd(ofd_view* view);
 
 // The rasteriser this control paints with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS, the value
 // the control was created with, for as long as it lives -- a backend that has stopped working is
@@ -133,7 +133,7 @@ HWND ofd_view_hwnd(ofd_view* view);
 // answers the backend fixed when it was created and never OFD_BACKEND_AUTO, while a null handle
 // has no control behind it and answers OFD_BACKEND_AUTO -- the answer a query with nothing to
 // report gives, not a signal -- and passing a handle that has been destroyed is undefined.
-ofd_backend ofd_view_backend(ofd_view* view);
+ofd_backend OFD_API ofd_view_backend(ofd_view* view);
 
 // Opens the OFD package at `utf16_path`, replacing whatever document was open. Each failure
 // class has its own status:
@@ -155,38 +155,38 @@ ofd_backend ofd_view_backend(ofd_view* view);
 // would hand the first document's reports to the second. A callback that reacts to
 // OFD_EVENT_DOC_OPENED should let the open it is hearing about finish before it opens or closes
 // anything; changing the document from a report that arrived later is what the API expects.
-ofd_status ofd_view_open(ofd_view* view, const wchar_t* utf16_path);
+ofd_status OFD_API ofd_view_open(ofd_view* view, const wchar_t* utf16_path);
 
 // Closes the open document, freeing its pages, fonts and images, and returns the zoom to 1.0
 // and the fit mode to OFD_FIT_WIDTH: a control with no document has no page size to fit, so it
 // starts over and the next document is fitted the way the first one was. The control stays
 // usable and reports no pages until another document is opened.
-void ofd_view_close(ofd_view* view);
+void OFD_API ofd_view_close(ofd_view* view);
 
 // How many pages the open document has; 0 when none is open.
-int ofd_view_page_count(ofd_view* view);
+int OFD_API ofd_view_page_count(ofd_view* view);
 
 // Shows page `index0`, counted from 0. An index outside the document is OFD_E_INVALID_ARG and
 // leaves the current page alone.
-ofd_status ofd_view_go_to_page(ofd_view* view, int index0);
+ofd_status OFD_API ofd_view_go_to_page(ofd_view* view, int index0);
 
 // The page being shown, counted from 0; 0 when no document is open.
-int ofd_view_current_page(ofd_view* view);
+int OFD_API ofd_view_current_page(ofd_view* view);
 
 // Sets the zoom, 1.0 meaning 100%. The value is clamped to [0.1, 8.0], and setting it stops
 // any fit mode from resizing the page again on the next WM_SIZE.
-void ofd_view_set_zoom(ofd_view* view, float zoom);
+void OFD_API ofd_view_set_zoom(ofd_view* view, float zoom);
 
 // The zoom the control paints with, 1.0 meaning 100%.
-float ofd_view_zoom(ofd_view* view);
+float OFD_API ofd_view_zoom(ofd_view* view);
 
 // Sizes the page the way `mode` says and keeps it that way across resizes. OFD_FIT_ACTUAL
 // clears that behaviour and returns the zoom to 1.0. An unknown mode is OFD_E_INVALID_ARG.
-ofd_status ofd_view_fit(ofd_view* view, ofd_fit_mode mode);
+ofd_status OFD_API ofd_view_fit(ofd_view* view, ofd_fit_mode mode);
 
 // The readable text of the most recent failure, in UTF-8, or "" when nothing has failed. It
 // stays valid until the next call that fails on this view.
-const char* ofd_view_last_error(ofd_view* view);
+const char* OFD_API ofd_view_last_error(ofd_view* view);
 
 // Registers `callback` -- or removes it, when it is null -- to be called for every event the
 // control raises: on the thread that raised it, inside the call that changed the state, and
@@ -207,7 +207,7 @@ const char* ofd_view_last_error(ofd_view* view);
 // by a C++ callback never reaches the caller of the API: the view is left consistent and the
 // failure is reported by ofd_view_last_error(). The callback stays registered, across documents,
 // until it is replaced or the view is destroyed.
-void ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user);
+void OFD_API ofd_view_set_event_callback(ofd_view* view, ofd_event_cb callback, void* user);
 
 // One page as ofd_view_render_to_bitmap() hands it over: what a host saves, prints or hands to
 // its own imaging code.
@@ -262,12 +262,13 @@ typedef struct ofd_bitmap {
 // allocated; and with OFD_E_RENDER_FAILED when the page could not be drawn. A failed call
 // leaves *out zeroed, so there is nothing to free, and the reason is in
 // ofd_view_last_error().
-ofd_status ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom, ofd_bitmap* out);
+ofd_status OFD_API ofd_view_render_to_bitmap(ofd_view* view, int index0, float zoom,
+                                             ofd_bitmap* out);
 
 // Frees the pixels of a bitmap ofd_view_render_to_bitmap() filled, and zeroes the structure so
 // the same one may be rendered into again. Passing null, or a bitmap that holds no pixels, does
 // nothing.
-void ofd_view_free_bitmap(ofd_bitmap* bitmap);
+void OFD_API ofd_view_free_bitmap(ofd_bitmap* bitmap);
 
 #ifdef __cplusplus
 }  // extern "C"

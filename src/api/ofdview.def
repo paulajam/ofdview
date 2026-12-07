@@ -1,0 +1,52 @@
+; What ofdview.dll exports: the C API of ofdview.h and ofd_doc.h, under the names those headers
+; declare, and nothing else. Everything behind it -- the parser, the layout pass, the two
+; backends, the control's core -- stays inside the DLL, so a host sees no C++ symbol at all.
+;
+; The names are written undecorated, which is what a host reads with GetProcAddress and what a
+; debugger, a binding generator or a host whose compiler is not Microsoft's expects. The linker
+; finds the symbol on x86 anyway, where a __stdcall function is really called
+; _ofd_view_open@8: an entry that names no internal symbol is searched for as the name as written,
+; with the C convention's leading underscore, and with the __stdcall @<parameter bytes> suffix. So
+; this one list serves both architectures, and the import library still carries the decorated name
+; a caller built against the headers links against.
+;
+; An entry the library cannot satisfy is a link error, not a silent omission, so this file has to
+; keep step with the headers. tests/test_exports.cpp fails the build's tests when it does not: a
+; function a header declares and this list lost is a symbol a host cannot link.
+
+EXPORTS
+  ofd_view_create
+  ofd_view_destroy
+  ofd_view_hwnd
+  ofd_view_backend
+  ofd_view_open
+  ofd_view_close
+  ofd_view_page_count
+  ofd_view_go_to_page
+  ofd_view_current_page
+  ofd_view_set_zoom
+  ofd_view_zoom
+  ofd_view_fit
+  ofd_view_last_error
+  ofd_view_set_event_callback
+  ofd_view_render_to_bitmap
+  ofd_view_free_bitmap
+  ofd_init
+  ofd_shutdown
+  ofd_init_backend
+  ofd_doc_open
+  ofd_doc_open_memory
+  ofd_doc_close
+  ofd_doc_page_count
+  ofd_doc_page_size
+  ofd_doc_backend
+  ofd_page_open
+  ofd_page_close
+  ofd_page_size
+  ofd_page_report
+  ofd_page_render
+  ofd_surface_init
+  ofd_surface_alloc
+  ofd_surface_free
+  ofd_last_error
+  ofd_last_error_message

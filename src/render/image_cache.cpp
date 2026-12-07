@@ -290,7 +290,8 @@ ComPtr<IWICBitmap> ImageCache::decode(std::span<const std::byte> encoded,
   if (!mask_encoded.empty()) {
     const ComPtr<IWICBitmap> mask = decode(mask_encoded, false, {});
     if (mask != nullptr) {
-      PixelView picture_view{data, static_cast<int>(width), static_cast<int>(height), stride};
+      PixelView picture_view{data, static_cast<int>(width), static_cast<int>(height),
+                            static_cast<std::ptrdiff_t>(stride)};
       WICRect mask_rect{0, 0, 0, 0};
       UINT mask_width = 0;
       UINT mask_height = 0;
@@ -306,7 +307,8 @@ ComPtr<IWICBitmap> ImageCache::decode(std::span<const std::byte> encoded,
           if (SUCCEEDED(mask_lock->GetStride(&mask_stride)) &&
               SUCCEEDED(mask_lock->GetDataPointer(&mask_available, &mask_data))) {
             const MaskView mask_view{mask_data, static_cast<int>(mask_width),
-                                     static_cast<int>(mask_height), mask_stride};
+                                     static_cast<int>(mask_height),
+                                     static_cast<std::ptrdiff_t>(mask_stride)};
             static_cast<void>(apply_binary_mask(picture_view, mask_view));
           }
         }

@@ -1,9 +1,9 @@
-// Guards the reason this backend was moved back to Direct2D 1.0 render targets: the executables
-// must not import a Direct3D DLL. The check reads the PE import directory of the running
-// executable and of the demo beside it, so it fails the day something links Direct3D again --
-// whatever the runtime path it sits on. What it cannot see is a LoadLibrary at run time, which
-// would leave the import directory untouched; the requirement is about linkage, and that is what
-// this reads.
+// Guards what the shipped binaries import, which is what a host ends up deploying beside its own
+// executable: no Direct3D DLL behind this backend's Direct2D 1.0 render targets, no Direct2D or
+// DirectWrite (both are reached through LoadLibrary), and no C runtime (/MT links it in). The check
+// reads the PE import directory of the running executable, of the demo and of ofdview.dll itself.
+// What it cannot see is a LoadLibrary at run time, which would leave the import directory
+// untouched; the requirement is about linkage, and that is what this reads.
 
 #include <windows.h>
 
@@ -85,14 +85,18 @@ std::vector<std::string> imported_modules(const std::filesystem::path& exe) {
   const IMAGE_FILE_HEADER file = load_at<IMAGE_FILE_HEADER>(bytes, nt + 4);
   const std::size_t optional = nt + 4 + sizeof(IMAGE_FILE_HEADER);
   const WORD magic = load_at<WORD>(bytes, optional);
-  // x64 is what this project builds; a 32-bit image would mean the guard stopped looking at the
-  // executables this build makes.
-  if (magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-    throw std::runtime_error(exe.string() + " is not a 64-bit image");
+  // Either width: the x64 and the x86 build both make executables this guard has to read, and the
+  // optional headers of the two are laid out differently, so each is read as its own structure.
+  IMAGE_DATA_DIRECTORY imports{};
+  if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+    imports = load_at<IMAGE_OPTIONAL_HEADER64>(bytes, optional)
+                  .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  } else if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+    imports = load_at<IMAGE_OPTIONAL_HEADER32>(bytes, optional)
+                  .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  } else {
+    throw std::runtime_error(exe.string() + " is not a PE32 or PE32+ image");
   }
-  const IMAGE_OPTIONAL_HEADER64 header = load_at<IMAGE_OPTIONAL_HEADER64>(bytes, optional);
-  const IMAGE_DATA_DIRECTORY imports =
-      header.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
   if (imports.VirtualAddress == 0 || imports.Size == 0) {
     return {};
   }
@@ -186,8 +190,8 @@ TEST(the_demo_does_not_import_direct2d_or_directwrite) {
 }
 
 TEST(the_demo_imports_no_direct3d) {
-  // The demo links the same library and nothing else that draws: it is the executable a host
-  // ships, so it is worth looking at separately.
+  // The demo links the library and nothing else that draws: it is the executable a host ships,
+  // so it is worth looking at separately.
   const std::filesystem::path demo = current_executable().parent_path() / "ofdview_demo.exe";
   if (!std::filesystem::exists(demo)) {
     return;  // a test run whose demo was not built beside it
@@ -198,5 +202,61 @@ TEST(the_demo_imports_no_direct3d) {
     CHECK(module != "d3d11.dll");
     CHECK(module != "d3d12.dll");
     CHECK(module != "dxgi.dll");
+  }
+}
+
+// The DLL is where these imports now live -- the suite links the static form, so the library's own
+// import table is only read here. It is the artifact a host ships, so it is the one that matters.
+TEST(the_dll_imports_no_direct3d) {
+  const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
+  if (!std::filesystem::exists(dll)) {
+    return;  // a build that did not make the DLL beside the suite
+  }
+  const std::vector<std::string> modules = imported_modules(dll);
+  REQUIRE(!modules.empty());
+  for (const std::string& module : modules) {
+    CHECK(module != "d3d11.dll");
+    CHECK(module != "d3d12.dll");
+    CHECK(module != "dxgi.dll");
+  }
+}
+
+TEST(the_dll_does_not_import_direct2d_or_directwrite) {
+  const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
+  if (!std::filesystem::exists(dll)) {
+    return;
+  }
+  const std::vector<std::string> modules = imported_modules(dll);
+  REQUIRE(!modules.empty());
+  for (const std::string& module : modules) {
+    CHECK(module != "d2d1.dll");
+    CHECK(module != "dwrite.dll");
+  }
+}
+
+// The CRT is linked statically (OFDVIEW_STATIC_RUNTIME, the default), so the DLL stands alone: a
+// host installs no VC++ redistributable and ships no runtime beside it. A name from the
+// redistributable or the UCRT in this table is that promise broken.
+TEST(the_dll_needs_no_c_runtime) {
+  const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
+  if (!std::filesystem::exists(dll)) {
+    return;
+  }
+  const std::vector<std::string> modules = imported_modules(dll);
+  REQUIRE(!modules.empty());
+  for (const std::string& module : modules) {
+    CHECK(module != "vcruntime140.dll");
+    CHECK(module != "vcruntime140_1.dll");
+    CHECK(module != "vcruntime140d.dll");
+    CHECK(module != "vcruntime140_1d.dll");
+    CHECK(module != "msvcp140.dll");
+    CHECK(module != "msvcp140_1.dll");
+    CHECK(module != "msvcp140_2.dll");
+    CHECK(module != "msvcp140d.dll");
+    CHECK(module != "ucrtbase.dll");
+    CHECK(module != "ucrtbased.dll");
+    CHECK(module != "msvcrt.dll");
+    CHECK(module != "msvcrtd.dll");
+    CHECK(module.find("api-ms-win-crt-") == std::string::npos);
   }
 }

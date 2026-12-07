@@ -1,4 +1,5 @@
 build/
+build-x86/
 vcpkg_installed/
 .worktrees/
 .superpowers/

@@ -10,6 +10,25 @@
 
 #include <stdint.h>
 
+// The calling convention of every function in the two public C headers: __stdcall, written once
+// here and spelled out on each of them as OFD_API.
+//
+// It matters only on a 32-bit target. There the two conventions produce different machine code
+// -- who pops the arguments -- and different decorated names -- `_ofd_view_open@8` rather than
+// `_ofd_view_open` -- so a caller that builds an import library or declares these functions
+// itself has to agree with the library, and __stdcall is what a Win32 host or a non-Microsoft
+// compiler's default expects. On x64 there is one convention per platform and this expands to
+// nothing, which is also what Windows' own WINAPI does.
+//
+// A host may define OFD_API before including these headers to override it, as it may for WINAPI.
+#if !defined(OFD_API)
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+#define OFD_API __stdcall
+#else
+#define OFD_API
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
