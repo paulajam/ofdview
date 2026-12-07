@@ -10,9 +10,11 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "doc/doc_core.hpp"
+#include "ofdview/ofd_doc.h"
 #include "ofdview/ofdview.h"
 #include "ofd/page_layout.hpp"
 #include "ofd/package.hpp"
@@ -200,7 +202,7 @@ TEST(doc_render_draws_the_ink_and_the_paper_and_nothing_beyond_the_box) {
 
   OwnedSurface owned = make_surface(128, 128, 0);
   std::string error;
-  REQUIRE(ofd::doc::render_surface(*document, page, owned.view, 0, 0, 100, 50, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 0, 0, 100, 50, 0, &error));
   CHECK_EQ(error, std::string());
 
   // 100 x 50 mm at a 100 x 50 pixel box is one pixel per millimetre: the left half is the ink,
@@ -223,7 +225,7 @@ TEST(doc_render_respects_a_padded_stride_and_the_box_origin) {
   // box's left 10 columns.
   OwnedSurface owned = make_surface(64, 64, 16);
   std::string error;
-  REQUIRE(ofd::doc::render_surface(*document, page, owned.view, 10, 7, 20, 10, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 10, 7, 20, 10, 0, &error));
 
   // The box's columns 0-9 are the page's left half -- the ink -- and 10-19 its paper.
   CHECK_EQ(pixel_of(owned.view, 10, 7), kInk);
@@ -260,7 +262,7 @@ TEST(doc_render_clips_a_box_that_runs_off_the_surface) {
   std::string error;
   // A box 100 x 50 pixels at (-20, -10): its top-left corner is off the surface, and what fits is
   // drawn. Source (20, 10) lands on the surface's (0, 0) and is ink; source (65, 40) is paper.
-  REQUIRE(ofd::doc::render_surface(*document, page, owned.view, -20, -10, 100, 50, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, -20, -10, 100, 50, 0, &error));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kInk);
   CHECK_EQ(pixel_of(owned.view, 10, 0), kInk);
   // Destination (29, 0) is source (49, 10): still the page's left half, and ink.
@@ -280,7 +282,8 @@ TEST(doc_render_refuses_a_box_with_no_size) {
 
   OwnedSurface owned = make_surface(16, 16, 0);
   std::string error;
-  CHECK(!ofd::doc::render_surface(*document, page, owned.view, 0, 0, 0, 10, 0, &error));
+  CHECK(ofd::doc::RenderResult::InvalidArgument ==
+        ofd::doc::render_surface(*document, page, owned.view, 0, 0, 0, 10, 0, &error));
   CHECK_EQ(error, std::string("the box has no area"));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kSentinel);
 }
@@ -296,19 +299,19 @@ TEST(doc_render_rotates_clockwise_by_a_quarter) {
 
   OwnedSurface owned = make_surface(64, 128, 0);
   std::string error;
-  REQUIRE(ofd::doc::render_surface(*document, page, owned.view, 0, 0, 50, 100, 90, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 0, 0, 50, 100, 90, &error));
   CHECK_EQ(pixel_of(owned.view, 25, 10), kInk);
   CHECK_EQ(pixel_of(owned.view, 25, 90), kPaper);
   CHECK_EQ(pixel_of(owned.view, 55, 50), kSentinel);
 
   // A half turn puts the ink on the right and a three-quarter turn on the bottom.
   OwnedSurface half = make_surface(128, 64, 0);
-  REQUIRE(ofd::doc::render_surface(*document, page, half.view, 0, 0, 100, 50, 180, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, half.view, 0, 0, 100, 50, 180, &error));
   CHECK_EQ(pixel_of(half.view, 25, 25), kPaper);
   CHECK_EQ(pixel_of(half.view, 75, 25), kInk);
 
   OwnedSurface three_quarters = make_surface(64, 128, 0);
-  REQUIRE(ofd::doc::render_surface(*document, page, three_quarters.view, 0, 0, 50, 100, 270, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, three_quarters.view, 0, 0, 50, 100, 270, &error));
   CHECK_EQ(pixel_of(three_quarters.view, 25, 10), kPaper);
   CHECK_EQ(pixel_of(three_quarters.view, 25, 90), kInk);
 }
@@ -322,7 +325,8 @@ TEST(doc_render_refuses_a_rotation_that_is_not_a_quarter) {
 
   OwnedSurface owned = make_surface(32, 32, 0);
   std::string error;
-  CHECK(!ofd::doc::render_surface(*document, page, owned.view, 0, 0, 32, 32, 45, &error));
+  CHECK(ofd::doc::RenderResult::InvalidArgument ==
+        ofd::doc::render_surface(*document, page, owned.view, 0, 0, 32, 32, 45, &error));
   CHECK_EQ(error, std::string("rotate must be 0, 90, 180 or 270"));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kSentinel);
 }
@@ -357,7 +361,7 @@ TEST(doc_render_matches_the_control_export) {
   OwnedSurface owned =
       make_surface(static_cast<int>(exported.width), static_cast<int>(exported.height), 0);
   std::string error;
-  REQUIRE(ofd::doc::render_surface(*document, page, owned.view, 0, 0,
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 0, 0,
                                    static_cast<int>(exported.width),
                                    static_cast<int>(exported.height), 0, &error));
 
@@ -401,4 +405,221 @@ TEST(doc_render_matches_the_control_export) {
   ofd_view_free_bitmap(&exported);
   std::error_code ignored;
   std::filesystem::remove(file, ignored);
+}
+
+TEST(doc_api_init_is_per_thread_and_refcounted) {
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  ofd_shutdown();
+  ofd_shutdown();
+
+  // Still one reference: the thread is initialised and a document opens.
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  REQUIRE(document != nullptr);
+  CHECK_EQ(ofd_doc_page_count(document), 1);
+  ofd_doc_close(document);
+  ofd_shutdown();
+
+  // The last reference is gone, so there is no library for an open to open into.
+  ofd_doc* refused = nullptr;
+  CHECK_EQ(ofd_doc_open_memory(bytes.data(), bytes.size(), &refused), OFD_E_INVALID_ARG);
+  CHECK(refused == nullptr);
+  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+  CHECK(std::string(ofd_last_error_message()).find("ofd_init") != std::string::npos);
+}
+
+TEST(doc_api_refuses_a_thread_that_never_initialised) {
+  std::thread worker([] {
+    ofd_doc* document = nullptr;
+    CHECK_EQ(ofd_doc_open(L"whatever.ofd", &document), OFD_E_INVALID_ARG);
+    CHECK(document == nullptr);
+    CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+    CHECK_EQ(ofd_last_error_message()[0] == '\0' ? 1 : 0, 0);
+  });
+  worker.join();
+}
+
+TEST(doc_api_settles_the_threads_backend) {
+  // GDI+ is on every Windows there is, so naming it makes the case independent of what this
+  // machine can make of Direct2D.
+  ofd_init_options options{};
+  options.struct_size = sizeof options;
+  options.backend = OFD_BACKEND_GDIPLUS;
+  REQUIRE(ofd_init(&options) == OFD_OK);
+  REQUIRE(ofd_init(&options) == OFD_OK);
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+
+  options.backend = OFD_BACKEND_DIRECT2D;
+  CHECK_EQ(ofd_init(&options), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+  CHECK(std::string(ofd_last_error_message()).find("backend") != std::string::npos);
+
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  CHECK_EQ(ofd_doc_backend(document), OFD_BACKEND_GDIPLUS);
+  ofd_doc_close(document);
+
+  ofd_shutdown();
+  ofd_shutdown();
+  ofd_shutdown();
+}
+
+TEST(doc_api_answers_a_documents_pages_in_points) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bytes = page_ofd("0 0 141.73 70.87", "0 0 100 50", kLeftHalfPage);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  REQUIRE(document != nullptr);
+
+  CHECK_EQ(ofd_doc_page_count(document), 1);
+  CHECK(ofd_doc_backend(document) == OFD_BACKEND_DIRECT2D ||
+        ofd_doc_backend(document) == OFD_BACKEND_GDIPLUS);
+
+  double width_pt = 0.0;
+  double height_pt = 0.0;
+  CHECK_EQ(ofd_doc_page_size(document, 0, &width_pt, &height_pt), OFD_OK);
+  CHECK(std::fabs(width_pt - 100.0 * 72.0 / 25.4) < 0.01);
+  CHECK(std::fabs(height_pt - 50.0 * 72.0 / 25.4) < 0.01);
+
+  ofd_page* page = nullptr;
+  CHECK_EQ(ofd_page_open(document, 0, &page), OFD_OK);
+  REQUIRE(page != nullptr);
+  CHECK_EQ(ofd_page_size(page, &width_pt, &height_pt), OFD_OK);
+  CHECK(std::fabs(width_pt - 100.0 * 72.0 / 25.4) < 0.01);
+  CHECK_EQ(ofd_page_report(page), std::string());
+
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_api_writes_into_a_surface_the_caller_owns) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+
+  // A buffer with a stride of its own, so a render that walked the rows by width would land
+  // wrong.
+  std::vector<std::uint8_t> bytes_of_pixels(64 * 4 * 64, 0);
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_init(&surface, bytes_of_pixels.data(), 64, 64, 64 * 4 + 8) == OFD_OK);
+  CHECK_EQ(surface.width, 64);
+  CHECK_EQ(surface.stride, 64 * 4 + 8);
+
+  CHECK_EQ(ofd_page_render(page, &surface, 0, 0, 100, 50, 0), OFD_OK);
+  ofd_page_render(page, &surface, 0, 0, 0, 50, 0);
+  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+
+  CHECK_EQ(ofd_page_render(page, &surface, 0, 0, 100, 50, 45), OFD_E_INVALID_ARG);
+  CHECK(std::string(ofd_last_error_message()).find("rotate") != std::string::npos);
+
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_api_allocates_a_surface) {
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_alloc(&surface, 40, 30) == OFD_OK);
+  REQUIRE(surface.pixels != nullptr);
+  CHECK_EQ(surface.width, 40);
+  CHECK_EQ(surface.height, 30);
+  CHECK_EQ(surface.stride, 40 * 4);
+  ofd_surface_free(&surface);
+  CHECK(surface.pixels == nullptr);
+  CHECK_EQ(surface.width, 0);
+  CHECK_EQ(surface.stride, 0);
+
+  CHECK_EQ(ofd_surface_alloc(&surface, 0, 10), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_surface_init(nullptr, nullptr, 1, 1, 0), OFD_E_INVALID_ARG);
+  ofd_surface_free(nullptr);
+}
+
+TEST(doc_api_refuses_a_page_whose_document_closed) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+  ofd_doc_close(document);
+
+  std::vector<std::uint8_t> pixels(4, 0);
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_init(&surface, pixels.data(), 1, 1, 0) == OFD_OK);
+  CHECK_EQ(ofd_page_render(page, &surface, 0, 0, 1, 1, 0), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+  double width_pt = 0.0;
+  double height_pt = 0.0;
+  CHECK_EQ(ofd_page_size(page, &width_pt, &height_pt), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_page_report(page), std::string());
+
+  ofd_page_close(page);
+  ofd_shutdown();
+}
+
+TEST(doc_api_says_why_an_open_failed) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  ofd_doc* document = nullptr;
+  CHECK_EQ(ofd_doc_open(L"no document is called this.ofd", &document), OFD_E_OPEN_FAILED);
+  CHECK(document == nullptr);
+  CHECK_EQ(ofd_last_error(), OFD_E_OPEN_FAILED);
+  CHECK(std::string(ofd_last_error_message()).find("no document is called this.ofd") !=
+        std::string::npos);
+  CHECK_EQ(ofd_doc_open(nullptr, &document), OFD_E_INVALID_ARG);
+
+  const std::vector<std::byte> junk = ofd::test::copy_bytes(ofd::test::as_bytes("not a package"));
+  CHECK_EQ(ofd_doc_open_memory(junk.data(), junk.size(), &document), OFD_E_PARSE_FAILED);
+  CHECK(document == nullptr);
+  CHECK(!std::string(ofd_last_error_message()).empty());
+  ofd_shutdown();
+}
+
+TEST(doc_api_page_report_names_what_was_not_read) {
+  // A Boundary written with three numbers instead of four is what the schema layer reports, and
+  // the page's report is the control's wording: the page, a count, and the first element.
+  const char* unreadable =
+      "<ofd:Layer><ofd:PathObject ID=\"1\" Boundary=\"0 0 10\" Data=\"M 0 0 L 1 1\"/>"
+      "</ofd:Layer>";
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", unreadable);
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+
+  const std::string report(ofd_page_report(page));
+  CHECK(report.find("page 1:") == 0);
+  CHECK(report.find("Boundary") != std::string::npos);
+
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_api_refuses_an_index_that_is_not_a_page) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+
+  ofd_page* page = nullptr;
+  CHECK_EQ(ofd_page_open(document, 1, &page), OFD_E_INVALID_ARG);
+  CHECK(page == nullptr);
+  CHECK_EQ(ofd_page_open(document, -1, &page), OFD_E_INVALID_ARG);
+  double width_pt = 0.0;
+  double height_pt = 0.0;
+  CHECK_EQ(ofd_doc_page_size(document, 1, &width_pt, &height_pt), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_doc_page_count(nullptr), 0);
+
+  ofd_doc_close(document);
+  ofd_shutdown();
 }

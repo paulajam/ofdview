@@ -202,13 +202,14 @@ void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
   }
 }
 
-bool render_surface(DocCore& document, const PageCore& page, const Surface& surface, int left,
-                    int top, int width, int height, int rotate, std::string* error) {
+RenderResult render_surface(DocCore& document, const PageCore& page, const Surface& surface,
+                            int left, int top, int width, int height, int rotate,
+                            std::string* error) {
   const auto fail = [error](std::string why) {
     if (error != nullptr) {
       *error = std::move(why);
     }
-    return false;
+    return RenderResult::InvalidArgument;
   };
   if (error != nullptr) {
     error->clear();
@@ -258,10 +259,13 @@ bool render_surface(DocCore& document, const PageCore& page, const Surface& surf
   std::string reason;
   const DisplayList& list = document.page_list(page.index0);
   if (!document.backend().render_page(list, scale_dip, dpi, &bitmap, &reason)) {
-    return fail(reason.empty() ? "the page could not be rendered" : reason);
+    if (error != nullptr) {
+      *error = reason.empty() ? "the page could not be rendered" : reason;
+    }
+    return RenderResult::BackendFailed;
   }
   copy_into(turn_quarters(bitmap, rotate / 90), surface, left, top);
-  return true;
+  return RenderResult::Drawn;
 }
 
 }  // namespace ofd::doc

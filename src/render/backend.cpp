@@ -8,6 +8,7 @@
 
 #include "render/d2d_backend.hpp"
 #include "render/render_error.hpp"
+#include "ofdview/ofd_status.h"
 #include "render/gdiplus/gdiplus_backend.hpp"
 
 namespace ofd::render {
@@ -78,6 +79,40 @@ std::string_view to_string(BackendKind kind) noexcept {
 }
 
 void set_backend_probe_for_testing(BackendProbe probe) noexcept { backend_probe = probe; }
+
+std::optional<BackendKind> backend_from_environment() noexcept {
+  // Enough for the longest name either backend has and then some: a value that does not fit is not
+  // one of them.
+  constexpr DWORD kCapacity = 16;
+  wchar_t name[kCapacity] = {};
+  const DWORD length = ::GetEnvironmentVariableW(L"OFDVIEW_BACKEND", name, kCapacity);
+  if (length == 0 || length >= kCapacity) {
+    return std::nullopt;
+  }
+  const std::wstring_view configured(name, length);
+  if (configured == L"gdiplus") {
+    return BackendKind::GdiPlus;
+  }
+  if (configured == L"direct2d") {
+    return BackendKind::Direct2D;
+  }
+  return std::nullopt;
+}
+
+BackendChoice choose_backend(std::uint32_t request) noexcept {
+  if (request == static_cast<std::uint32_t>(OFD_BACKEND_DIRECT2D)) {
+    // A caller that named a backend gets that one or a refusal: what it named may be what it is
+    // required to run, so the other backend would be a worse answer than none.
+    return BackendChoice{BackendKind::Direct2D, false};
+  }
+  if (request == static_cast<std::uint32_t>(OFD_BACKEND_GDIPLUS)) {
+    return BackendChoice{BackendKind::GdiPlus, false};
+  }
+  // AUTO, and any value this build does not know. Direct2D is the preferred one, and the fallback
+  // to GDI+ is what a machine without it gets; the environment may name the backend instead, which
+  // is how a test run covers both.
+  return BackendChoice{backend_from_environment().value_or(BackendKind::Direct2D), true};
+}
 
 std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std::string* error) {
   if (error != nullptr) {

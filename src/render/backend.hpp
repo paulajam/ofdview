@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -130,6 +131,24 @@ class Backend {
   virtual bool render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
                            std::string* error) = 0;
 };
+
+// What a caller's `OFD_BACKEND_*` request means -- the enum's own numeric value, so this layer
+// needs no opinion about the public header: the backend to make, and whether the other one will do
+// when it cannot be.
+struct BackendChoice {
+  BackendKind kind{BackendKind::Direct2D};
+  bool allow_fallback{true};
+};
+
+// AUTO, and any value this build does not know -- a caller built against a header that added a
+// backend asks for a document rather than for a refusal -- read the environment and then prefer
+// Direct2D with GDI+ behind it. A named backend means exactly that one and no fallback: what a host
+// named may be what it is required to run.
+BackendChoice choose_backend(std::uint32_t request) noexcept;
+
+// The backend `OFDVIEW_BACKEND` names, or nullopt: the no-API path a test run and a diagnosis in the
+// field take. Lower case, the way an OFD_EVENT_BACKEND_SELECTED message spells the name.
+std::optional<BackendKind> backend_from_environment() noexcept;
 
 // `requested` Direct2D or GdiPlus: exactly that backend, or nullptr -- never the other one.
 // `requested` Direct2D with `allow_fallback`: Direct2D, else GDI+, else nullptr. So GdiPlus is

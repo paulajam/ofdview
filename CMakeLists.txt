@@ -53,7 +53,8 @@ add_library(ofdview STATIC src/ofd/schema/read.cpp src/ofd/schema/page.cpp
                              src/render/gdiplus/gdiplus_fonts.cpp
                              src/render/gdiplus/gdiplus_renderer.cpp
                              src/doc/doc_core.cpp
-                             src/view/view.cpp src/api/ofdview_api.cpp)
+                             src/view/view.cpp src/api/ofdview_api.cpp
+                             src/api/ofd_doc_api.cpp)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
                                         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # xml.hpp is part of this target's public headers, so pugixml is a public dependency.
@@ -101,7 +102,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
-                           tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp)
+                           tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
+                           tests/doc_header_is_c.c)
 target_link_libraries(ofdview_tests PRIVATE ofdview ofd_zlib ofd_pugixml windowscodecs ole32)
 # One of the test cases runs the demo executable, so building the tests has to build it too.
 add_dependencies(ofdview_tests ofdview_demo)
