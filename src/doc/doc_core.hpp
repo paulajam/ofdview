@@ -110,4 +110,16 @@ struct PageCore {
   int index0{0};
 };
 
+// Draws `page` into `surface`: the page's paper and its ink, scaled uniformly -- one factor for
+// both axes -- to fit the `width` x `height` box whose top-left pixel is (`left`, `top`), rotated
+// clockwise by `rotate` degrees (0, 90, 180 or 270), and clipped to the surface. The pixels the
+// page covers are opaque white paper with the page's content on top; the rest of the surface is
+// left exactly as it was, so a caller may tile several pages into one buffer.
+//
+// False with `*error` set when the page cannot be drawn -- a box or a surface with no area, a
+// stride shorter than a row, a rotation that is not a quarter turn, a page of another document,
+// or a backend that failed. Throws PackageError when the page cannot be read at all.
+bool render_surface(DocCore& document, const PageCore& page, const Surface& surface, int left,
+                    int top, int width, int height, int rotate, std::string* error);
+
 }  // namespace ofd::doc

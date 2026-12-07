@@ -1,6 +1,8 @@
 #include "doc/doc_core.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string_view>
@@ -44,6 +46,76 @@ std::vector<std::byte> read_document(const std::wstring& path) {
     }
   }
   return bytes;
+}
+
+// One page's pixels turned clockwise through `quarters` quarter turns, whole pixels onto whole
+// pixels: a quarter turn is a permutation of the buffer, so nothing is interpolated and no pixel is
+// lost. The page bitmap is `source`'s own, which is what makes a turned page exactly the page.
+render::Bitmap turn_quarters(const render::Bitmap& source, int quarters) {
+  if (quarters == 0) {
+    return source;
+  }
+  const bool turned = quarters % 2 == 1;
+  render::Bitmap out;
+  out.width = turned ? source.height : source.width;
+  out.height = turned ? source.width : source.height;
+  out.stride = out.width * 4;
+  out.pixels.assign(static_cast<std::size_t>(out.stride) * static_cast<std::size_t>(out.height),
+                    0);
+  for (int y = 0; y < out.height; ++y) {
+    std::uint8_t* const row =
+        out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(out.stride);
+    for (int x = 0; x < out.width; ++x) {
+      // Where the destination pixel came from: clockwise, so the page's top edge ends up on the
+      // right after one quarter turn.
+      int sx = x;
+      int sy = y;
+      switch (quarters) {
+        case 1:
+          sx = y;
+          sy = source.height - 1 - x;
+          break;
+        case 2:
+          sx = source.width - 1 - x;
+          sy = source.height - 1 - y;
+          break;
+        default:
+          sx = source.width - 1 - y;
+          sy = x;
+          break;
+      }
+      std::memcpy(row + static_cast<std::size_t>(x) * 4,
+                  source.pixels.data() + static_cast<std::size_t>(sy) *
+                                             static_cast<std::size_t>(source.stride) +
+                      static_cast<std::size_t>(sx) * 4,
+                  4);
+    }
+  }
+  return out;
+}
+
+// Copies the page's pixels into the caller's surface at (`left`, `top`), one row at a time, and
+// only where the two overlap: a box that runs off the surface draws what fits, and the surface's
+// own padding is never touched.
+void copy_into(const render::Bitmap& page, const Surface& surface, int left, int top) {
+  const int first_x = std::max(0, left);
+  const int first_y = std::max(0, top);
+  const int last_x = std::min(surface.width, left + page.width);
+  const int last_y = std::min(surface.height, top + page.height);
+  if (last_x <= first_x || last_y <= first_y) {
+    return;
+  }
+  const auto bytes = static_cast<std::size_t>(last_x - first_x) * 4;
+  for (int y = first_y; y < last_y; ++y) {
+    const std::uint8_t* const source =
+        page.pixels.data() + static_cast<std::size_t>(y - top) *
+                                 static_cast<std::size_t>(page.stride) +
+        static_cast<std::size_t>(first_x - left) * 4;
+    std::uint8_t* const destination =
+        surface.pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(surface.stride) +
+        static_cast<std::size_t>(first_x) * 4;
+    std::memcpy(destination, source, bytes);
+  }
 }
 
 }  // namespace
@@ -128,6 +200,68 @@ void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
   if (height_pt != nullptr) {
     *height_pt = static_cast<double>(dip_to_pt(list.height_dip));
   }
+}
+
+bool render_surface(DocCore& document, const PageCore& page, const Surface& surface, int left,
+                    int top, int width, int height, int rotate, std::string* error) {
+  const auto fail = [error](std::string why) {
+    if (error != nullptr) {
+      *error = std::move(why);
+    }
+    return false;
+  };
+  if (error != nullptr) {
+    error->clear();
+  }
+  if (surface.pixels == nullptr) {
+    return fail("the surface has no pixels");
+  }
+  if (surface.width <= 0 || surface.height <= 0) {
+    return fail("the surface has no area");
+  }
+  if (surface.stride < surface.width * 4) {
+    return fail("the surface stride is shorter than a row");
+  }
+  if (width <= 0 || height <= 0) {
+    return fail("the box has no area");
+  }
+  if (rotate < 0 || rotate > 270 || rotate % 90 != 0) {
+    return fail("rotate must be 0, 90, 180 or 270");
+  }
+  if (page.document != &document) {
+    return fail("the page belongs to another document");
+  }
+  if (page.index0 < 0 || page.index0 >= document.page_count()) {
+    return fail("page index out of range");
+  }
+
+  double page_w_pt = 0.0;
+  double page_h_pt = 0.0;
+  document.page_size_pt(page.index0, &page_w_pt, &page_h_pt);
+  if (!(page_w_pt > 0.0) || !(page_h_pt > 0.0)) {
+    return fail("the page has no area");
+  }
+
+  // The box holds the page turned the way it is drawn, so a quarter turn fits the page's height
+  // into the box's width. One factor for both axes keeps the page's shape.
+  const bool turned = rotate == 90 || rotate == 270;
+  const double fit_width = turned ? page_h_pt : page_w_pt;
+  const double fit_height = turned ? page_w_pt : page_h_pt;
+  const double scale_pt = std::min(width / fit_width, height / fit_height);
+  // The backend works in DIP -- the unit the display list is in -- so the scale it is handed is
+  // the caller's pixels per point times points per DIP. It rounds the page's pixel size itself.
+  const auto scale_dip = static_cast<float>(scale_pt * kPtPerDip);
+  const auto dpi = static_cast<unsigned>(std::max<long long>(
+      1, std::llround(scale_pt * 72.0)));
+
+  render::Bitmap bitmap;
+  std::string reason;
+  const DisplayList& list = document.page_list(page.index0);
+  if (!document.backend().render_page(list, scale_dip, dpi, &bitmap, &reason)) {
+    return fail(reason.empty() ? "the page could not be rendered" : reason);
+  }
+  copy_into(turn_quarters(bitmap, rotate / 90), surface, left, top);
+  return true;
 }
 
 }  // namespace ofd::doc
