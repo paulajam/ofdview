@@ -31,7 +31,7 @@
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
-#include "ofd/signature.hpp"
+#include "ofd/page_layout.hpp"
 #include "ofdview/ofdview.h"
 #include "render/backend.hpp"
 
@@ -118,13 +118,11 @@ struct ViewCore {
   // The three most recently laid-out pages, newest last.
   std::vector<CachedPage> page_cache;
 
-  // The document's electronic seals: each signature's StampAnnot, and the little OFD package
-  // the seal is stored as, laid out once when the document opens. `seal_packages` keeps those
-  // packages alive for as long as their layout may be appended, one slot per seal. A seal that
-  // cannot be read is left empty and simply does not draw.
-  std::vector<ofd::SealStamp> seals;
-  std::vector<std::optional<ofd::Package>> seal_packages;
-  std::vector<ofd::DisplayList> seal_lists;
+  // The document's electronic seals: each signature's StampAnnot and the little OFD package it is
+  // stored as, laid out once when the document opens and appended to the pages they belong to. The
+  // reading and the placing are shared with the windowless document API (ofd/page_layout.hpp);
+  // what is the control's here is only when it happens.
+  ofd::SealSet seals;
 
   // Test seam: the next on_paint() reports this result before it paints anything, so a frame
   // that fails -- a real device reset ends one with D2DERR_RECREATE_TARGET, a surface that
@@ -256,11 +254,6 @@ struct ViewCore {
   // cannot be read.
   const ofd::DisplayList& lay_out_page(int index);
 
-  // Reads and lays out the document's seals, and appends those belonging to page `index` on top
-  // of that page's list. Neither throws: a seal the package cannot give up costs its stamp and
-  // nothing else.
-  void load_seals();
-  void append_seals(ofd::DisplayList& list, int index) const;
   // The page's size in DIP: the box its laid-out content was measured with when it has been laid
   // out, and the box Document.xml declares for it otherwise.
   float page_width_dip(int index) const;

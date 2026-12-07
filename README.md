@@ -1,11 +1,12 @@
 # ofdview
 
-An embeddable OFD document viewer control for Windows (C++20): a platform-independent
-parsing/layout static library, a render backend of your choice (Direct2D/DirectWrite or
-GDI+), a Win32 child-window control, and a small C API with a header-only C++ wrapper on
-top. A host creates the control as a child of its own window, hands it an OFD package and
-gets a scrolling, zoomable, DPI-aware page view; printing or saving a page is one more
-call.
+An embeddable OFD document viewer for Windows (C++20): a platform-independent parsing/layout
+static library, a render backend of your choice (Direct2D/DirectWrite or GDI+), and two C APIs
+over it -- a Win32 child-window control with a header-only C++ wrapper, and a windowless
+document API shaped like pdfium's. A host creates the control as a child of its own window,
+hands it an OFD package and gets a scrolling, zoomable, DPI-aware page view; printing or saving
+a page is one more call. A host with no window -- a converter, a service, a test rig -- opens a
+package with the document API and draws a page into a buffer it owns.
 
 ## Requirements
 
@@ -234,6 +235,77 @@ answers every one of those names with the same sans face and would set a 宋体 
 The header documents each call's contract in full, including which failure classes each
 `ofd_status` covers and what the exported pixels are.
 
+## The document API (headless)
+
+`include/ofdview/ofd_doc.h` is the same pages with no window anywhere. Its shape is pdfium's
+document API -- initialise, load, ask the pages, render into your own buffer, close -- because that
+is the sequence a host and its bindings already know, and because none of it needs a window, a
+message pump or the thread that has one.
+
+```c
+ofd_init_options options = {0};
+options.struct_size = sizeof options;
+options.backend = OFD_BACKEND_AUTO;              // the default; a zeroed struct asks for it too
+ofd_init(&options);                              // once per thread that will open a document
+
+ofd_doc* document = NULL;
+ofd_doc_open(L"C:\\docs\\sample.ofd", &document);
+
+double width_pt = 0.0;
+double height_pt = 0.0;
+ofd_doc_page_size(document, 0, &width_pt, &height_pt);   // points: 1/72 inch, like pdfium
+
+ofd_page* page = NULL;
+ofd_page_open(document, 0, &page);
+
+ofd_surface flat = {0};
+ofd_surface_alloc(&flat, (int)(width_pt * 2.0), (int)(height_pt * 2.0));
+ofd_page_render(page, &flat, 0, 0, (int)flat.width, (int)flat.height, 0);
+
+ofd_page_close(page);                            // a page before its document
+ofd_doc_close(document);
+ofd_surface_free(&flat);
+ofd_shutdown();
+```
+
+Every call answers an `ofd_status`, `OFD_OK` and 0 on success and a positive failure otherwise,
+and nothing throws. The reason behind the most recent failure is `ofd_last_error_message()`, in
+UTF-8, and its status is `ofd_last_error()`; both are per thread, and a successful call clears
+them. A document that could not be read at all is `OFD_E_OPEN_FAILED` and bytes that were read
+and are not a package are `OFD_E_PARSE_FAILED`, the way the control's `ofd_view_open` reports the
+two.
+
+`ofd_page_render` draws the page into a box of your surface -- `left`, `top`, `width`, `height`,
+in pixels -- and scales it uniformly to fit that box, so the tighter of the two axes decides and a
+box of the wrong shape leaves paper on one side rather than stretching the page. `rotate` turns it
+clockwise by 0, 90, 180 or 270 degrees, and the box then holds the page the way it is drawn.
+Pixels are 32bpp premultiplied BGRA with the caller's stride, the same layout `ofd_bitmap` uses:
+the page's paper comes back opaque white with its ink on top, and everything the paper does not
+cover -- the surface's padding included -- is left exactly as it was, so pages can be tiled into
+one bitmap.
+
+The page drawn is the page the control shows: the same parser and layout pass, the same template
+and seal handling, and on the same backend the same pixels -- the suite asserts a byte-for-byte
+match against `ofd_view_render_to_bitmap`. The two backends still differ from each other, exactly
+as they do for the control. The control's "Known limitations" below are this API's too: text is
+drawn and cannot be extracted, nothing is edited or saved, and a seal is drawn and not verified.
+
+The rasteriser is the thread's, settled by its first `ofd_init` and answerable per document with
+`ofd_doc_backend`; `OFD_BACKEND_AUTO` reads `OFDVIEW_BACKEND` the way the control does. A document
+and its pages belong to the thread that opened them, several documents may be open at once, and
+nothing is shared between threads but the package format.
+
+| Function group | What it does |
+| --- | --- |
+| `ofd_init` / `ofd_shutdown` / `ofd_init_backend` | initialises the calling thread and settles its backend, which ofd_init_backend answers; the reference is counted per thread |
+| `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | opens a package from a UTF-16 path or from bytes, and closes it |
+| `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | the pages, a page's size in points, and the rasteriser drawing them |
+| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | one page, holding its own layout for every render through the handle |
+| `ofd_page_report` | what the page has that was not read as the standard writes it, in the control's wording |
+| `ofd_page_render` | draws the page into a caller's surface, into a box, turned and clipped |
+| `ofd_surface_init` / `ofd_surface_alloc` / `ofd_surface_free` | the caller's own buffer, or one the library allocates |
+| `ofd_last_error` / `ofd_last_error_message` | the calling thread's most recent failure, status and text |
+
 ## The demo
 
 `build/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
@@ -282,6 +354,9 @@ These are deliberate for this version, not gaps to be discovered later:
   verified, so a seal on screen says nothing about the document.
 - No editing and no saving of documents, and no print dialog: printing is the host's, from
   the bitmap `ofd_view_render_to_bitmap` exports and the DPI it reports.
+- No text extraction, search or selection anywhere -- the display list draws glyphs and keeps no
+  characters to hand back -- so the document API has no text API either, and none is planned here:
+  a host that needs the characters reads the page's `Content.xml` itself.
 - Vertical writing is what the document says and no more. `ReadDirection` is 表 47's clockwise
   angle: 0 reads left to right, 90 one character a row down the page, 180 right to left (the pen
   steps an em to the left when the document wrote no `DeltaX`) and 270 one a row upwards; `1` is

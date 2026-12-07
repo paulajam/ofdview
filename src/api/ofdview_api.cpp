@@ -28,28 +28,6 @@ namespace {
 
 using ofd::ui::ViewCore;
 
-// The backend OFDVIEW_BACKEND names, or nullopt: the no-API path a test run and a diagnosis in the
-// field take, because a control's backend is settled by its options and nothing else. Lower case,
-// the way the OFD_EVENT_BACKEND_SELECTED message spells the name.
-std::optional<ofd::render::BackendKind> backend_from_environment() {
-  // Enough for the longest name either backend has and then some: a value that does not fit is not
-  // one of them.
-  constexpr DWORD kCapacity = 16;
-  wchar_t name[kCapacity] = {};
-  const DWORD length = ::GetEnvironmentVariableW(L"OFDVIEW_BACKEND", name, kCapacity);
-  if (length == 0 || length >= kCapacity) {
-    return std::nullopt;
-  }
-  const std::wstring_view configured(name, length);
-  if (configured == L"gdiplus") {
-    return ofd::render::BackendKind::GdiPlus;
-  }
-  if (configured == L"direct2d") {
-    return ofd::render::BackendKind::Direct2D;
-  }
-  return std::nullopt;
-}
-
 // Reads the caller's options structure, honouring struct_size: a field past the end of what
 // the caller's header knows about is past the end of what it allocated, so it keeps the
 // default instead of being read.
@@ -73,23 +51,11 @@ ofd::ui::ViewOptions resolve_options(const ofd_view_options* options) {
       requested_backend = options->backend;
     }
   }
-  if (requested_backend == static_cast<std::uint32_t>(OFD_BACKEND_DIRECT2D)) {
-    // A host that named a backend gets that one or a refusal: what it named may be what it is
-    // required to run, so the other backend would be a worse answer than none.
-    resolved.backend_kind = ofd::render::BackendKind::Direct2D;
-    resolved.allow_backend_fallback = false;
-  } else if (requested_backend == static_cast<std::uint32_t>(OFD_BACKEND_GDIPLUS)) {
-    resolved.backend_kind = ofd::render::BackendKind::GdiPlus;
-    resolved.allow_backend_fallback = false;
-  } else {
-    // AUTO, and any value this build does not know -- a caller built against a header that added a
-    // backend is given a control rather than a refusal. Direct2D is the preferred one, and the
-    // fallback to GDI+ is what a machine without it gets; the environment may name the backend
-    // instead, which is how a test run covers both.
-    resolved.backend_kind =
-        backend_from_environment().value_or(ofd::render::BackendKind::Direct2D);
-    resolved.allow_backend_fallback = true;
-  }
+  // One reading of OFD_BACKEND_* for the whole library: the control and the document API resolve a
+  // caller's request the same way, the environment variable included.
+  const ofd::render::BackendChoice choice = ofd::render::choose_backend(requested_backend);
+  resolved.backend_kind = choice.kind;
+  resolved.allow_backend_fallback = choice.allow_fallback;
   return resolved;
 }
 
